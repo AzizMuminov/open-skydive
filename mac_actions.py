@@ -1,0 +1,753 @@
+"""Foreground Mac actions: look at the screen, open apps, click, type, press keys, scroll.
+
+Everything happens in front of you: apps are brought to the front, the real mouse
+pointer moves and clicks, and keystrokes go to the app in front.
+
+The app you run this from (Terminal, iTerm, or Claude for its terminal panel) needs, in
+System Settings > Privacy & Security:
+    Screen Recording  to take screenshots
+    Accessibility     to click and type
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+
+import ApplicationServices as AX
+import Foundation
+import Quartz
+import Vision
+
+# ---------------------------------------------------------------- permissions
+
+
+def accessibility_ok() -> bool:
+    return bool(AX.AXIsProcessTrusted())
+
+
+def screen_recording_ok() -> bool:
+    return bool(Quartz.CGPreflightScreenCaptureAccess())
+
+
+def _need_ax() -> None:
+    if not accessibility_ok():
+        raise PermissionError("Accessibility permission is missing, so clicks and keys are "
+                              "blocked (System Settings > Privacy & Security > Accessibility).")
+
+
+# ---------------------------------------------------------------- apps
+
+APP_DIRS = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+            "/Applications/Utilities", os.path.expanduser("~/Applications")]
+
+
+def _run(*cmd: str) -> str:
+    return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
+
+
+def find_app_paths(query: str) -> list[str]:
+    """Installed apps whose name contains `query`, shortest names first."""
+    q = "".join(ch for ch in query if ch not in '"*\\')
+    paths = _run("mdfind", f'kMDItemContentType == "com.apple.application-bundle" '
+                           f'&& kMDItemDisplayName == "*{q}*"cd').splitlines()
+    if not paths:  # Spotlight off or not indexed: scan the usual folders
+        for d in APP_DIRS:
+            if os.path.isdir(d):
+                paths += [os.path.join(d, f) for f in os.listdir(d)
+                          if f.endswith(".app") and q.lower() in f.lower()]
+    return sorted(set(paths), key=lambda p: (len(os.path.basename(p)), p))
+
+
+def installed_apps(limit: int = 250) -> list[str]:
+    """Names of apps in the usual folders, for the decision model to choose from."""
+    names = set()
+    for d in APP_DIRS:
+        if os.path.isdir(d):
+            names |= {f[:-4] for f in os.listdir(d) if f.endswith(".app")}
+    return sorted(names, key=str.lower)[:limit]
+
+
+def exact_app(name: str) -> str | None:
+    """Path of the app called exactly `name` (any case), if installed."""
+    want = name.strip().lower().removesuffix(".app")
+    return next((p for p in find_app_paths(want)
+                 if os.path.basename(p)[:-4].lower() == want), None)
+
+
+def frontmost_app() -> str:
+    out = _run("lsappinfo", "info", "-only", "name", _run("lsappinfo", "front"))
+    return out.split("=", 1)[1].strip('"') if "=" in out else "?"
+
+
+TYPING_ROLES = {"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"}
+AX.AXUIElementSetMessagingTimeout(AX.AXUIElementCreateSystemWide(), 0.25)  # don't hang on a busy app
+
+
+def front_pid() -> int | None:
+    out = _run("lsappinfo", "info", "-only", "pid", _run("lsappinfo", "front"))
+    try:
+        return int(out.split("=", 1)[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def running_apps() -> list[str]:
+    """Names of apps running with a Dock icon."""
+    import AppKit
+    return sorted({str(a.localizedName()) for a in
+                   AppKit.NSWorkspace.sharedWorkspace().runningApplications()
+                   if a.activationPolicy() == 0 and a.localizedName()}, key=str.lower)
+
+
+def focused_field() -> str:
+    """What has keyboard focus in the app in front, in words, e.g. 'a text field (Search)'."""
+    try:
+        app = AX.AXUIElementCreateApplication(front_pid())
+        err, el = AX.AXUIElementCopyAttributeValue(app, "AXFocusedUIElement", None)
+        if err or el is None:
+            return "unknown"
+
+        def get(attr):
+            e, v = AX.AXUIElementCopyAttributeValue(el, attr, None)
+            return str(v) if not e and v else ""
+        role = get("AXRole")
+        label = get("AXTitle") or get("AXDescription") or get("AXPlaceholderValue")
+        label = f" ({label[:60]})" if label else ""
+        if role in TYPING_ROLES:
+            return f"a text field{label}: typed text goes there"
+        return f"not a text field ({role.removeprefix('AX') or 'unknown'}{label})"
+    except Exception:
+        return "unknown"
+
+
+def open_app(name: str, timeout: float = 8.0) -> str:
+    """Launch or switch to an app by name or path; waits until it is in front."""
+    target = name if name.startswith("/") else (exact_app(name) or name)
+    proc = subprocess.run(["open", "-a", target], capture_output=True, text=True)
+    if proc.returncode != 0:
+        options = [os.path.basename(p)[:-4] for p in find_app_paths(name)[:5]]
+        return f"No app called {name!r}." + (f" Close matches: {', '.join(options)}" if options else "")
+    want = os.path.basename(target).removesuffix(".app").lower()
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if frontmost_app().lower() == want:
+            time.sleep(0.4)  # let its window draw
+            return f"{frontmost_app()} is open and in front."
+        time.sleep(0.1)
+    return f"Asked to open {name}; {frontmost_app()} is in front."
+
+
+BROWSERS = {"Safari", "Google Chrome", "Firefox", "Arc", "Microsoft Edge", "Brave Browser",
+            "Opera", "Vivaldi", "Orion", "Zen", "Zen Browser", "DuckDuckGo", "Chromium",
+            "Safari Technology Preview", "Firefox Developer Edition", "Comet", "Dia"}
+
+
+def open_url(url: str) -> str:
+    """Open a web page in the browser in front (a new tab), else in the default browser."""
+    front = frontmost_app()
+    cmd = ["open", "-a", front, url] if front in BROWSERS else ["open", url]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    time.sleep(0.6)
+    if proc.returncode:
+        return f"Failed: {proc.stderr.strip()}"
+    return f"Opened {url} in {front if front in BROWSERS else 'the default browser'}."
+
+
+FOLDERS = {"Desktop": "~/Desktop", "Documents": "~/Documents", "Downloads": "~/Downloads",
+           "Home": "~", "Applications": "/Applications", "Pictures": "~/Pictures",
+           "Music": "~/Music", "Movies": "~/Movies",
+           "iCloud Drive": "~/Library/Mobile Documents/com~apple~CloudDocs", "Trash": "~/.Trash"}
+
+
+def open_folder(name: str) -> str:
+    """Open a usual folder in a Finder window, in front."""
+    path = os.path.expanduser(FOLDERS[name])
+    if not os.path.exists(path):
+        return f"failed: there is no {name} folder"
+    subprocess.run(["open", path], capture_output=True)
+    deadline = time.time() + 4
+    while time.time() < deadline and frontmost_app() != "Finder":
+        time.sleep(0.1)
+    time.sleep(0.3)
+    return f"Opened {name} in Finder."
+
+
+# ---------------------------------------------------------------- screen
+
+
+@dataclass
+class Shot:
+    """One screenshot of the main display. Positions are fractions (0..1) from its top-left."""
+    full: object                               # CGImage at full (Retina) resolution
+    jpeg_b64: str                              # downscaled copy for the decision model
+    width: int                                 # size of the downscaled copy
+    height: int
+    bounds: tuple[float, float, float, float]  # display x, y, w, h in screen points
+    lines: list = field(default_factory=list)  # TextLine list, from read_text()
+    elements: list = field(default_factory=list)  # Element list, from ui_elements()
+    menus: list = field(default_factory=list)  # MenuItem list, from menu_items()
+    app: str = ""                              # app in front when it was taken
+    focus: str = ""                            # what had keyboard focus (focused_field())
+
+    def to_screen(self, fx: float, fy: float) -> tuple[float, float]:
+        x, y, w, h = self.bounds
+        return x + fx * w, y + fy * h
+
+    def full_size(self) -> tuple[int, int]:
+        """Pixel size of the full-resolution screenshot."""
+        return Quartz.CGImageGetWidth(self.full), Quartz.CGImageGetHeight(self.full)
+
+    def crop(self, fx0: float, fy0: float, fx1: float, fy1: float,
+             max_px: int = 1024) -> tuple[str, int, int]:
+        """A region (fractions of the screen) at full resolution, as base64 JPEG."""
+        W, H = Quartz.CGImageGetWidth(self.full), Quartz.CGImageGetHeight(self.full)
+        rect = Quartz.CGRectMake(fx0 * W, fy0 * H, (fx1 - fx0) * W, (fy1 - fy0) * H)
+        return _jpeg(Quartz.CGImageCreateWithImageInRect(self.full, rect), max_px)
+
+
+def _jpeg(img, max_px: int, quality: float = 0.75) -> tuple[str, int, int]:
+    w, h = Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img)
+    f = min(1.0, max_px / max(w, h))
+    data = Foundation.NSMutableData.data()
+    dest = Quartz.CGImageDestinationCreateWithData(data, "public.jpeg", 1, None)
+    Quartz.CGImageDestinationAddImage(dest, img, {
+        Quartz.kCGImageDestinationLossyCompressionQuality: quality,
+        Quartz.kCGImageDestinationImageMaxPixelSize: max_px,
+    })
+    Quartz.CGImageDestinationFinalize(dest)
+    return base64.b64encode(bytes(data)).decode(), round(w * f), round(h * f)
+
+
+@dataclass
+class TextLine:
+    """A line of text recognized on screen; edges are fractions of the screen from top-left."""
+    text: str
+    left: float
+    top: float
+    right: float
+    bottom: float
+    words: list = field(default_factory=list)  # (word, left, right) for each word
+
+    @property
+    def center(self) -> tuple[float, float]:
+        return (self.left + self.right) / 2, (self.top + self.bottom) / 2
+
+
+def read_text(img) -> list[TextLine]:
+    """Every line of text in a screenshot, with its exact position (macOS text recognition,
+    on this Mac, about 0.1 s for a full screen). Sorted top to bottom, left to right."""
+    req = Vision.VNRecognizeTextRequest.alloc().init()
+    req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
+    req.setUsesLanguageCorrection_(False)
+    handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(img, {})
+    ok, _ = handler.performRequests_error_([req], None)
+    lines = []
+    for o in (req.results() or []) if ok else []:
+        best = o.topCandidates_(1)
+        if best and best[0].string().strip():
+            lines += _split_gaps(best[0], o.boundingBox())
+    lines.sort(key=lambda t: (round(t.top, 2), t.left))
+    return lines
+
+
+def _box(b) -> tuple[float, float, float, float]:
+    """Vision rectangle (origin bottom-left) -> left, top, right, bottom from the top-left."""
+    top = 1 - b.origin.y - b.size.height
+    return b.origin.x, top, b.origin.x + b.size.width, top + b.size.height
+
+
+def _split_gaps(cand, whole) -> list[TextLine]:
+    """Vision sometimes reads separate things as one line ("Save Cancel", a row of tabs):
+    split it where the gap between two words is wider than the text is tall."""
+    text = cand.string()
+    l, t, r, b = _box(whole)
+    words = []
+    for m in re.finditer(r"\S+", text):
+        rect, _ = cand.boundingBoxForRange_error_(Foundation.NSMakeRange(m.start(), m.end() - m.start()), None)
+        if rect is None:
+            return [TextLine(text.strip(), l, t, r, b)]
+        words.append((m.start(), m.end(), _box(rect.boundingBox())))
+    out, first = [], 0
+    for i in range(1, len(words) + 1):
+        if i == len(words) or words[i][2][0] - words[i - 1][2][2] > (b - t) * 1.2:
+            seg = words[first:i]
+            out.append(TextLine(text[seg[0][0]:seg[-1][1]], seg[0][2][0], t, seg[-1][2][2], b,
+                                [(text[w0:w1], wb[0], wb[2]) for w0, w1, wb in seg]))
+            first = i
+    return out
+
+
+def screenshot(max_px: int = 1024) -> Shot:
+    """Capture the main display; the copy for the model has its longest side at `max_px`."""
+    path = os.path.join(tempfile.gettempdir(), f"mac-agent-{os.getpid()}.jpg")
+    proc = subprocess.run(["screencapture", "-x", "-m", "-t", "jpg", path],
+                          capture_output=True, text=True)
+    if proc.returncode != 0 or not os.path.exists(path):
+        raise PermissionError("Could not capture the screen. Screen Recording permission is "
+                              "missing (System Settings > Privacy & Security > Screen Recording).")
+    try:
+        return load_shot(path, max_px)
+    finally:
+        os.remove(path)
+
+
+def load_shot(path: str, max_px: int = 1024) -> Shot:
+    src = Quartz.CGImageSourceCreateWithURL(Foundation.NSURL.fileURLWithPath_(path), None)
+    full = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
+    b64, w, h = _jpeg(full, max_px)
+    b = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+    return Shot(full, b64, w, h, (b.origin.x, b.origin.y, b.size.width, b.size.height))
+
+
+# ---------------------------------------------------------------- mouse
+# Positions are fractions of the screenshot (what the decision model's boxes give).
+
+
+def _mouse(kind: int, x: float, y: float, button: int, clicks: int = 1) -> None:
+    ev = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), button)
+    Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, clicks)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+
+
+def _point(shot: Shot, fx: float, fy: float) -> tuple[float, float]:
+    if not (0 <= fx <= 1 and 0 <= fy <= 1):
+        raise ValueError(f"({fx:.2f}, {fy:.2f}) is off the screen.")
+    return shot.to_screen(fx, fy)
+
+
+def click(shot: Shot, fx: float, fy: float, button: str = "left", count: int = 1) -> str:
+    """Move the pointer there and click (count 2 = double-click, 3 = triple-click)."""
+    _need_ax()
+    x, y = _point(shot, fx, fy)
+    if button == "right":
+        down, up, btn = Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight
+    else:
+        down, up, btn = Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft
+    _mouse(Quartz.kCGEventMouseMoved, x, y, btn)
+    time.sleep(0.05)
+    for n in range(1, count + 1):
+        _mouse(down, x, y, btn, n)
+        time.sleep(0.03)
+        _mouse(up, x, y, btn, n)
+        time.sleep(0.05)
+    what = "Right-clicked" if button == "right" else {1: "Clicked", 2: "Double-clicked",
+                                                      3: "Triple-clicked"}.get(count, "Clicked")
+    return f"{what} at ({x:.0f}, {y:.0f})."
+
+
+def drag(shot: Shot, start: tuple[float, float], end: tuple[float, float],
+         slow: bool = False) -> str:
+    """Press at `start`, move to `end`, release: selects text, or with `slow` drags files
+    and other things (apps need a moment to start a drag and to see where it is dropped)."""
+    _need_ax()
+    x0, y0 = _point(shot, *start)
+    x1, y1 = _point(shot, *end)
+    btn = Quartz.kCGMouseButtonLeft
+    _mouse(Quartz.kCGEventMouseMoved, x0, y0, btn)
+    time.sleep(0.05)
+    _mouse(Quartz.kCGEventLeftMouseDown, x0, y0, btn)
+    moves = 30 if slow else 12
+    time.sleep(0.25 if slow else 0)
+    for i in range(1, moves + 1):
+        t = i / moves
+        _mouse(Quartz.kCGEventLeftMouseDragged, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, btn)
+        time.sleep(0.02 if slow else 0.012)
+    time.sleep(0.3 if slow else 0)
+    _mouse(Quartz.kCGEventLeftMouseUp, x1, y1, btn)
+    return f"Dragged from ({x0:.0f}, {y0:.0f}) to ({x1:.0f}, {y1:.0f})."
+
+
+def scroll(shot: Shot, fx: float, fy: float, direction: str = "down", lines: int = 8) -> str:
+    """Scroll whatever is under that point."""
+    _need_ax()
+    x, y = _point(shot, fx, fy)
+    _mouse(Quartz.kCGEventMouseMoved, x, y, Quartz.kCGMouseButtonLeft)
+    lines = max(1, min(int(lines), 60))
+    dy = {"up": lines, "down": -lines}.get(direction, 0)
+    dx = {"left": lines, "right": -lines}.get(direction, 0)
+    ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 2, dy, dx)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+    return f"Scrolled {direction} {lines} lines at ({x:.0f}, {y:.0f})."
+
+
+# ---------------------------------------------------------------- keyboard
+
+KEYCODES = {
+    **{c: k for c, k in zip("asdfhgzxcv", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])},
+    "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
+    "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28,
+    "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38,
+    "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47,
+    "`": 50, "return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51,
+    "backspace": 51, "escape": 53, "esc": 53, "forwarddelete": 117, "home": 115,
+    "end": 119, "pageup": 116, "pagedown": 121, "left": 123, "right": 124,
+    "down": 125, "up": 126,
+    **{f"f{n}": k for n, k in zip(range(1, 13),
+                                  [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111])},
+}
+MODIFIERS = {
+    "cmd": Quartz.kCGEventFlagMaskCommand, "command": Quartz.kCGEventFlagMaskCommand,
+    "shift": Quartz.kCGEventFlagMaskShift, "ctrl": Quartz.kCGEventFlagMaskControl,
+    "control": Quartz.kCGEventFlagMaskControl, "alt": Quartz.kCGEventFlagMaskAlternate,
+    "option": Quartz.kCGEventFlagMaskAlternate, "opt": Quartz.kCGEventFlagMaskAlternate,
+    "fn": Quartz.kCGEventFlagMaskSecondaryFn,
+}
+
+
+def parse_keys(keys: str) -> list[tuple[int, int]]:
+    """'cmd+shift+t down return' -> [(keycode, flags), ...]; raises on unknown keys."""
+    out = []
+    for combo in keys.lower().split():
+        *mods, key = combo.split("+")
+        if key not in KEYCODES or any(m not in MODIFIERS for m in mods):
+            raise ValueError(f"Unknown key {combo!r}.")
+        flags = 0
+        for m in mods:
+            flags |= MODIFIERS[m]
+        out.append((KEYCODES[key], flags))
+    return out
+
+
+def _key(code: int, flags: int = 0, text: str | None = None) -> None:
+    for down in (True, False):
+        ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
+        Quartz.CGEventSetFlags(ev, flags)
+        if text is not None:
+            Quartz.CGEventKeyboardSetUnicodeString(ev, len(text.encode("utf-16-le")) // 2, text)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)  # goes to the app in front
+        time.sleep(0.003)
+
+
+def type_text(text: str) -> str:
+    """Type into whatever has keyboard focus in the app in front."""
+    _need_ax()
+    for ch in text:
+        if ch == "\n":
+            _key(KEYCODES["return"])
+        elif ch == "\t":
+            _key(KEYCODES["tab"])
+        else:
+            _key(0, text=ch)
+    return f"Typed {text!r} into {frontmost_app()}."
+
+
+def press_keys(keys: str) -> str:
+    """Press shortcuts in the app in front, e.g. 'cmd+t' or 'down down return'."""
+    _need_ax()
+    for code, flags in parse_keys(keys):
+        _key(code, flags)
+        time.sleep(0.05)
+    return f"Pressed {keys} in {frontmost_app()}."
+
+
+# ---------------------------------------------------------------- media keys
+
+NX_KEYS = {"volume_up": 0, "volume_down": 1, "mute": 7, "play_pause": 16,
+           "next_track": 17, "previous_track": 18}
+
+
+def system_key(name: str, times: int = 1) -> str:
+    """Press a media key (volume, mute, play/pause, next, previous), like the keyboard's."""
+    import AppKit
+    _need_ax()
+    code = NX_KEYS[name]
+    for _ in range(max(1, min(times, 16))):
+        for state in (0xA, 0xB):  # key down, key up
+            ev = AppKit.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+                AppKit.NSEventTypeSystemDefined, (0, 0), state << 8, 0, 0, None, 8,
+                (code << 16) | (state << 8), -1)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev.CGEvent())
+        time.sleep(0.06)
+    return f"Pressed {name.replace('_', ' ')}" + (f" {times} times." if times > 1 else ".")
+
+
+# ---------------------------------------------------------------- accessibility
+# Buttons, fields, tabs, menus... of the app in front, with exact positions. Read only;
+# the agent still clicks them with the real pointer.
+
+
+def _ok(v):
+    """Missing attributes come back as an AXValue holding an error: treat them as None."""
+    if v is not None and type(v).__name__ == "AXValueRef" \
+            and AX.AXValueGetType(v) == AX.kAXValueAXErrorType:
+        return None
+    return v
+
+
+def _attrs(el, names: list[str]) -> list:
+    err, vals = AX.AXUIElementCopyMultipleAttributeValues(el, names, 0, None)
+    return [None] * len(names) if err or vals is None else [_ok(v) for v in vals]
+
+
+def _get(el, name: str):
+    err, v = AX.AXUIElementCopyAttributeValue(el, name, None)
+    return None if err else _ok(v)
+
+
+def _frame(pos, size) -> tuple[float, float, float, float] | None:
+    """Screen-point frame -> fractions of the main display (left, top, right, bottom)."""
+    if pos is None or size is None:
+        return None
+    ok1, p = AX.AXValueGetValue(pos, AX.kAXValueCGPointType, None)
+    ok2, z = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
+    if not (ok1 and ok2) or z.width < 2 or z.height < 2:
+        return None
+    b = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+    l, t = (p.x - b.origin.x) / b.size.width, (p.y - b.origin.y) / b.size.height
+    r, bt = l + z.width / b.size.width, t + z.height / b.size.height
+    if r <= 0 or bt <= 0 or l >= 1 or t >= 1:
+        return None  # off this display
+    return max(l, 0.0), max(t, 0.0), min(r, 1.0), min(bt, 1.0)
+
+
+@dataclass
+class Element:
+    """Something you can click or type into, read through Accessibility."""
+    role: str            # button, link, tab, text field, checkbox, item, menu, ...
+    label: str
+    left: float          # fractions of the screen from the top-left
+    top: float
+    right: float
+    bottom: float
+    state: str = ""      # "on" / "off" for checkboxes and switches
+
+    @property
+    def center(self) -> tuple[float, float]:
+        return (self.left + self.right) / 2, (self.top + self.bottom) / 2
+
+
+ROLES = {"AXButton": "button", "AXLink": "link", "AXTextField": "text field",
+         "AXSearchField": "search field", "AXTextArea": "text area", "AXComboBox": "text field",
+         "AXCheckBox": "checkbox", "AXRadioButton": "option", "AXPopUpButton": "pop-up menu",
+         "AXMenuButton": "menu button", "AXRow": "item", "AXCell": "item",
+         "AXDisclosureTriangle": "disclosure triangle", "AXSlider": "slider",
+         "AXImage": "icon", "AXMenuBarItem": "menu", "AXTab": "tab", "AXDockItem": "dock item"}
+_WANT = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp",
+         "AXValue", "AXPosition", "AXSize", "AXChildren"]
+
+
+def _row_label(el, depth: int = 0) -> str:
+    """Text inside a list row or cell (Finder file names, sidebar items)."""
+    out = []
+    for ch in (_get(el, "AXChildren") or [])[:8]:
+        role, title, value, desc = _attrs(ch, ["AXRole", "AXTitle", "AXValue", "AXDescription"])
+        if role in ("AXStaticText", "AXTextField") and value:
+            out.append(str(value))
+        elif role in ("AXButton", "AXImage") and (title or desc):
+            continue
+        elif depth < 2:
+            out.append(_row_label(ch, depth + 1))
+        if sum(map(len, out)) > 60:
+            break
+    return " ".join(x for x in out if x).strip()
+
+
+_AWAKE: set[int] = set()
+
+
+def _wake(app, pid: int) -> None:
+    """Chrome, Edge, Brave, Slack, VS Code and other Chromium or Electron apps build their
+    accessibility tree only when asked to. Ask once per process; other apps ignore it."""
+    if pid in _AWAKE:
+        return
+    _AWAKE.add(pid)
+    try:
+        AX.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
+    except Exception:
+        pass
+
+
+def ink(img, box) -> tuple[float, float, float] | None:
+    """The colour of the writing in part of a picture (box as fractions of it): the pixels
+    least like the background around them, averaged; (r, g, b) from 0 to 1."""
+    W, H = Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img)
+    l, t, r, b = box
+    x, y = int(l * W), int(t * H)
+    w, h = max(1, int((r - l) * W)), max(1, int((b - t) * H))
+    part = Quartz.CGImageCreateWithImageInRect(img, Quartz.CGRectMake(x, y, w, h))
+    if part is None:
+        return None
+    w, h = min(w, 400), min(h, 60)
+    buf = bytearray(w * h * 4)
+    ctx = Quartz.CGBitmapContextCreate(buf, w, h, 8, w * 4, Quartz.CGColorSpaceCreateDeviceRGB(),
+                                       Quartz.kCGImageAlphaPremultipliedLast)
+    if ctx is None:
+        return None
+    Quartz.CGContextDrawImage(ctx, Quartz.CGRectMake(0, 0, w, h), part)
+    px = [(buf[i], buf[i + 1], buf[i + 2]) for i in range(0, len(buf), 4)]
+    edge = px[:w] + px[-w:]
+    bg = tuple(sorted(c[k] for c in edge)[len(edge) // 2] for k in range(3))
+    far = sorted(px, key=lambda c: -sum(abs(c[k] - bg[k]) for k in range(3)))[:max(4, len(px) // 12)]
+    if sum(abs(far[-1][k] - bg[k]) for k in range(3)) < 60:
+        return None  # hardly any writing here
+    return tuple(sum(c[k] for c in far) / len(far) / 255 for k in range(3))
+
+
+def ui_elements(budget: float = 0.15, limit: int = 150) -> list[Element]:
+    """Clickable things in the front app's window and its menu bar, with labels and frames."""
+    pid = front_pid()
+    if pid is None:
+        return []
+    app = AX.AXUIElementCreateApplication(pid)
+    _wake(app, pid)
+    out: list[Element] = []
+    for item in (_get(_get(app, "AXMenuBar"), "AXChildren") or []) if _get(app, "AXMenuBar") else []:
+        title, pos, size = _attrs(item, ["AXTitle", "AXPosition", "AXSize"])
+        f = _frame(pos, size)
+        if title and f and str(title) != "Apple":
+            out.append(Element("menu", str(title), *f))
+    win = _get(app, "AXFocusedWindow") or _get(app, "AXMainWindow")
+    if win is None:
+        return out
+    t0 = time.time()
+    stack = [(win, "", 0)]
+    seen = 0
+    visited: set = set()  # with no window, an app gives itself, and lists itself as its own child
+    while stack and time.time() - t0 < budget and len(out) < limit:
+        el, parent, depth = stack.pop()
+        try:
+            if el in visited:
+                continue
+            visited.add(el)
+        except TypeError:
+            pass
+        role, sub, title, desc, placeholder, help_, value, pos, size, kids = _attrs(el, _WANT)
+        seen += 1
+        role = str(role or "")
+        if role == "AXMenuBar" or (role == "AXApplication" and depth > 0):
+            continue  # the menu bar was read above
+        f = _frame(pos, size)
+        if role != "AXWindow" and pos is not None and f is None:
+            continue  # off screen: skip it and everything inside
+        kind = ROLES.get(role)
+        if kind == "option" and parent == "AXTabGroup":
+            kind = "tab"
+        if sub == "AXSwitch":
+            kind = "switch"
+        if sub == "AXTabButton":
+            kind = "tab"
+        if kind and f:
+            if kind == "item":
+                label = _row_label(el)
+            else:
+                label = str(title or desc or placeholder or help_ or "")
+                if not label and kind in ("link", "button"):
+                    label = _row_label(el)
+            label = " ".join(label.split())[:70]
+            state = ""
+            if kind in ("checkbox", "switch") and value is not None:
+                state = "on" if str(value) in ("1", "True") else "off"
+            if label or kind in ("text field", "search field", "text area"):
+                out.append(Element(kind, label, *f, state=state))
+            if kind in ("item", "link", "button", "tab", "icon"):
+                continue  # their insides are covered by the label
+        if kids and depth < 40:
+            stack.extend((k, role, depth + 1) for k in reversed(list(kids)))
+    return out
+
+
+@dataclass
+class MenuItem:
+    path: str            # "View > Show Sidebar"
+    keys: str            # its keyboard shortcut, e.g. "cmd+alt+s", or ""
+    ref: object = None   # the AXUIElement, to press it when it has no shortcut
+
+
+_SKIP_MENUS = {"Apple", "Services", "Open Recent", "Recent Items", "Recent Folders",
+               "Profiles", "Bookmarks Bar", "Favorites"}
+_LISTS = {"Window", "History", "Bookmarks"}  # end with your windows / pages: cut those off
+_GLYPH_KEYS = {"\x7f": "delete", "\x08": "delete", "\x1b": "escape", "\r": "return",
+               "\t": "tab", " ": "space", "\uf700": "up", "\uf701": "down", "\uf702": "left",
+               "\uf703": "right", "\uf728": "forwarddelete", "\uf729": "home", "\uf72b": "end",
+               "\uf72c": "pageup", "\uf72d": "pagedown",
+               **{chr(0xF704 + i): f"f{i + 1}" for i in range(12)}}
+_menu_cache: dict[int, tuple[float, list[MenuItem]]] = {}
+
+
+def _shortcut(char, mods) -> str:
+    if not char:
+        return ""
+    char = str(char)
+    key = _GLYPH_KEYS.get(char, char.lower())
+    if key not in KEYCODES:
+        return ""
+    m = int(mods or 0)
+    parts = (["ctrl"] if m & 4 else []) + (["alt"] if m & 2 else []) + \
+            (["shift"] if m & 1 else []) + ([] if m & 8 else ["cmd"])
+    return "+".join(parts + [key])
+
+
+def menu_items(max_age: float = 15.0) -> list[MenuItem]:
+    """Enabled menu commands of the app in front (cached for each app for `max_age` s)."""
+    pid = front_pid()
+    if pid is None:
+        return []
+    cached = _menu_cache.get(pid)
+    if cached and time.time() - cached[0] < max_age:
+        return cached[1]
+    app = AX.AXUIElementCreateApplication(pid)
+    bar = _get(app, "AXMenuBar")
+    out: list[MenuItem] = []
+
+    def walk(menu_el, path: list[str], depth: int, top: str) -> None:
+        items = []
+        for ch in (_get(menu_el, "AXChildren") or []):
+            role, title, enabled, char, mods, kids = _attrs(
+                ch, ["AXRole", "AXTitle", "AXEnabled", "AXMenuItemCmdChar",
+                     "AXMenuItemCmdModifiers", "AXChildren"])
+            if role == "AXMenu":
+                walk(ch, path, depth, top)
+                continue
+            if role not in ("AXMenuItem", "AXMenuBarItem"):
+                continue
+            items.append((str(title or ""), enabled, char, mods, kids, ch))
+        if top in _LISTS and depth == 1:  # drop the list of windows / pages after the last separator
+            seps = [i for i, it in enumerate(items) if not it[0]]
+            if seps:
+                items = items[:seps[-1]]
+        for title, enabled, char, mods, kids, ch in items:
+            if not title or title in _SKIP_MENUS:
+                continue
+            if kids and depth < 3:
+                walk(ch, path + [title], depth + 1, top or title)
+            elif depth >= 1 and enabled:
+                out.append(MenuItem(" > ".join(path + [title]), _shortcut(char, mods), ch))
+
+    if bar is not None:
+        walk(bar, [], 0, "")
+    _menu_cache[pid] = (time.time(), out)
+    return out
+
+
+def press_menu(item: MenuItem) -> str:
+    """Use a menu command: its keyboard shortcut if it has one, else press it."""
+    _need_ax()
+    if item.keys:
+        press_keys(item.keys)
+        return f"Chose {item.path} ({item.keys})."
+    err = AX.AXUIElementPerformAction(item.ref, "AXPress")
+    if err:
+        raise RuntimeError(f"could not choose {item.path} (error {err})")
+    return f"Chose {item.path}."
+
+
+def resolve_names(module_name: str) -> None:
+    """pyobjc looks up framework names on first use, and two threads doing that at once can
+    fail (KeyError). look() reads the screen on several threads, so look up every name a
+    module uses now, once."""
+    import inspect
+    src = inspect.getsource(sys.modules[module_name])
+    for mod, prefix in ((Quartz, "Quartz"), (Vision, "Vision"), (Foundation, "Foundation"), (AX, "AX")):
+        for name in set(re.findall(rf"\b{prefix}\.(\w+)", src)):
+            getattr(mod, name, None)
+
+
+resolve_names(__name__)
+

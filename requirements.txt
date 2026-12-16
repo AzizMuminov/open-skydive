@@ -1,0 +1,11 @@
+pyobjc-framework-ApplicationServices
+pyobjc-framework-Quartz
+pyobjc-framework-Cocoa
+pyobjc-framework-Vision
+# voice mode (python agent.py --voice)
+sounddevice
+numpy
+mlx-whisper
+# offline tests (tests/render.py, tests/run.py)
+pyobjc-framework-WebKit
+pyobjc-framework-CoreText

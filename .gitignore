@@ -1,0 +1,14 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Your own runs: screenshots of your screen and what you said
+logs/
+
+# Made by the tests: rendered screens (tests/render.py) and test runs (tests/run.py)
+tests/screens/
+tests/out/
+
+# macOS
+.DS_Store

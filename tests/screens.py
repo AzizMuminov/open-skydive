@@ -269,17 +269,42 @@ NEWTAB = """
 </div>"""
 
 
+VIDEOS = """
+<div style="display:flex;align-items:center;gap:22px;padding:12px 28px;border-bottom:1px solid #e3e3e6">
+  <b style="font-size:20px">YouTube</b>
+  <div class="field" id="yt-search" data-ax="search field|Search" style="width:520px">%s Search</div>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:22px;padding:22px 28px">
+  <div id="v1" data-ax="link|How to bake sourdough bread at home" style="width:300px"><div style="height:168px;border-radius:12px;background:#d9d9de;margin-bottom:8px"></div><b style="font-size:14px">How to bake sourdough bread at home</b><div style="font-size:12px;color:#606060">Bake Club · 1.2M views</div></div>
+  <div id="v2" data-ax="link|Ten minute morning stretch" style="width:300px"><div style="height:168px;border-radius:12px;background:#cfd8dc;margin-bottom:8px"></div><b style="font-size:14px">Ten minute morning stretch</b><div style="font-size:12px;color:#606060">Move Daily · 830K views</div></div>
+  <div id="v3" data-ax="link|The history of the bicycle" style="width:300px"><div style="height:168px;border-radius:12px;background:#e0d7cc;margin-bottom:8px"></div><b style="font-size:14px">The history of the bicycle</b><div style="font-size:12px;color:#606060">Old Things · 2.4M views</div></div>
+</div>"""
+
+WEBMAIL = """
+<div style="display:flex;min-height:100%">
+ <div style="width:180px;padding:18px;font-size:14px;line-height:2.2;border-right:1px solid #e3e3e6">
+  <div id="wm-compose" data-ax="button|Compose" style="height:36px;border-radius:18px;background:#c2e7ff;display:grid;place-items:center;margin-bottom:10px">Compose</div>
+  <div id="wm-inbox" data-ax="link|Inbox" style="font-weight:600">Inbox 3</div><div id="wm-sent" data-ax="link|Sent">Sent</div><div id="wm-drafts" data-ax="link|Drafts">Drafts</div>
+ </div>
+ <div style="flex:1;font-size:14px">
+  <div id="m1" data-ax="link|Anna Berg – Lunch on Friday?" style="display:flex;gap:24px;padding:12px 20px;border-bottom:1px solid #eee;font-weight:600"><span style="width:160px">Anna Berg</span><span>Lunch on Friday? – Are you free around noon?</span></div>
+  <div id="m2" data-ax="link|Team Updates – Weekly report" style="display:flex;gap:24px;padding:12px 20px;border-bottom:1px solid #eee;font-weight:600"><span style="width:160px">Team Updates</span><span>Weekly report – Numbers for this week are in.</span></div>
+  <div id="m3" data-ax="link|City Bank – Your statement is ready" style="display:flex;gap:24px;padding:12px 20px;border-bottom:1px solid #eee;font-weight:600"><span style="width:160px">City Bank</span><span>Your statement is ready – View it online.</span></div>
+ </div>
+</div>"""
+
+
 def browser(content: str = "wiki", tab: str = "tab-flavour", url: str = "en.wikipedia.org/wiki/Flavour",
-            selected: str = "", app: str = "Safari") -> str:
+            selected: str = "", app: str = "Safari", closed: str = "") -> str:
     body = {"wiki": WIKI % ((svg("search"),) + tuple(";background:#b4d5fe" if selected == f"p{i}" else "" for i in (1, 2, 3))),
             "results": RESULTS, "login": LOGIN, "newtab": NEWTAB, "blank": "",
-            "anyresults": RESULTS_ANY}[content]
-    tabs = list(TABS)
+            "anyresults": RESULTS_ANY, "videos": VIDEOS % (svg("search"),), "webmail": WEBMAIL}[content]
+    tabs = [t for t in TABS if t[0] != closed]
     if content == "newtab":
         tabs.append(("tab-new", "Start Page"))
         tab = "tab-new"
     tabbar = "".join(
-        f'<div id="{tid}" data-ax="tab|{t}" style="flex:1;max-width:260px;height:30px;display:flex;align-items:center;justify-content:center;'
+        f'<div id="{tid}" data-ax="tab|{t}"{' data-state="in front"' if tid == tab else ''} style="flex:1;max-width:260px;height:30px;display:flex;align-items:center;justify-content:center;'
         f'border-radius:7px;font-size:12px;{"background:#fff;box-shadow:0 0 0 .5px #ccc" if tid == tab else "color:#555"}">{t}</div>'
         for tid, t in tabs)
     bar = (f'<div class="bar">{LIGHTS}{btn("sidebar", "Show Sidebar", "sidebar")}{btn("back", "Back", "back")}'
@@ -464,6 +489,14 @@ SCREENS = {
     "chrome_blank": browser("blank", url="", app="Google Chrome"),
     "safari_search": browser("anyresults", url=""),  # any search's results: the test writes them in
     "chrome_search": browser("anyresults", url="", app="Google Chrome"),
+    # other tabs in front, and the tabs left after one is closed
+    "safari_youtube": browser("videos", tab="tab-youtube", url="youtube.com"),
+    "safari_inbox": browser("webmail", tab="tab-inbox", url="mail.example.com/inbox"),
+    "chrome_youtube": browser("videos", tab="tab-youtube", url="youtube.com", app="Google Chrome"),
+    "safari_no_youtube": browser("webmail", tab="tab-inbox", url="mail.example.com/inbox", closed="tab-youtube"),
+    "safari_no_inbox": browser("videos", tab="tab-youtube", url="youtube.com", closed="tab-inbox"),
+    "safari_no_flavour": browser("videos", tab="tab-youtube", url="youtube.com", closed="tab-flavour"),
+    "chrome_no_youtube": browser("webmail", tab="tab-inbox", url="mail.example.com/inbox", app="Google Chrome", closed="tab-youtube"),
     "notes": notes(),
     "notes_new": notes(new=True),
     "textedit": textedit(),

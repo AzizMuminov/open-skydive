@@ -12,7 +12,9 @@ System Settings > Privacy & Security:
 from __future__ import annotations
 
 import base64
+import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -127,6 +129,77 @@ def focused_field() -> str:
         return "unknown"
 
 
+def dialog_text(kind: str, buttons: list[str], default: str = "", cancel: str = "") -> str:
+    """A dialog or sheet in front, in words for the decision model."""
+    s = f"A {kind} is open in front" + (
+        f", with the buttons {', '.join(f'«{b}»' for b in buttons)}" if buttons else "") + ". "
+    s += (f"Return presses «{default}», its default button" if default else
+          "None of its buttons is marked as the default, so Return may press none of them")
+    return s + (f"; Escape presses «{cancel}»." if cancel else ".")
+
+
+def _clip(s: str, n: int = 300) -> str:
+    s = " ".join(s.split())
+    return s if len(s) <= n else f"{s[:n - 70]} … {s[-60:]}"
+
+
+def _dialog(el, kind: str) -> str:
+    def name(b) -> str:
+        if b is None:
+            return ""
+        title, desc = _attrs(b, ["AXTitle", "AXDescription"])
+        return " ".join(str(title or desc or "").split())
+    buttons: list[str] = []
+    queue, visited = list(_get(el, "AXChildren") or []), 0
+    while queue and len(buttons) < 8 and visited < 80:
+        child, visited = queue.pop(0), visited + 1
+        role = _get(child, "AXRole")
+        if role == "AXButton" and name(child):
+            buttons.append(name(child))
+        elif role in ("AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXSheet"):
+            queue.extend(_get(child, "AXChildren") or [])
+    return dialog_text(kind, buttons, name(_get(el, "AXDefaultButton")),
+                       name(_get(el, "AXCancelButton")))
+
+
+def app_context() -> dict:
+    """What the app in front says about itself that a list of names on screen can't: its
+    window's title, the selected text or items, and a dialog or sheet in front with what Return
+    and Escape press. It goes with every request, so the decision model knows these without
+    seeing the screenshot."""
+    pid = front_pid()
+    if pid is None:
+        return {}
+    out: dict = {}
+    try:
+        app = AX.AXUIElementCreateApplication(pid)
+        win = _get(app, "AXFocusedWindow") or _get(app, "AXMainWindow")
+        if win is not None:
+            title, sub, kids = _attrs(win, ["AXTitle", "AXSubrole", "AXChildren"])
+            if title:
+                out["window_title"] = _clip(str(title), 100)
+            sheet = next((k for k in kids or [] if _get(k, "AXRole") == "AXSheet"), None)
+            if sheet is not None:
+                out["dialog"] = _dialog(sheet, "sheet")
+            elif str(sub or "") in ("AXDialog", "AXSystemDialog"):
+                out["dialog"] = _dialog(win, "dialog")
+        focus = _get(app, "AXFocusedUIElement")
+        if focus is not None:
+            sel = _get(focus, "AXSelectedText")
+            if sel and str(sel).strip():
+                out["selected_text"] = _clip(str(sel))
+            else:
+                rows = _get(focus, "AXSelectedRows") or _get(focus, "AXSelectedChildren") or []
+                # each cut like the names on screen: a row can hold a whole message preview
+                names = [n[:70] for n in (" ".join(_row_label(r).split())
+                                          for r in list(rows)[:12]) if n]
+                if names:
+                    out["selected_items"] = names
+    except Exception:
+        pass
+    return out
+
+
 def open_app(name: str, timeout: float = 8.0) -> str:
     """Launch or switch to an app by name or path; waits until it is in front."""
     target = name if name.startswith("/") else (exact_app(name) or name)
@@ -195,6 +268,7 @@ class Shot:
     menus: list = field(default_factory=list)  # MenuItem list, from menu_items()
     app: str = ""                              # app in front when it was taken
     focus: str = ""                            # what had keyboard focus (focused_field())
+    context: dict = field(default_factory=dict)  # what the app says of itself (app_context())
 
     def to_screen(self, fx: float, fy: float) -> tuple[float, float]:
         x, y, w, h = self.bounds
@@ -212,14 +286,27 @@ class Shot:
         return _jpeg(Quartz.CGImageCreateWithImageInRect(self.full, rect), max_px)
 
 
-def _jpeg(img, max_px: int, quality: float = 0.75) -> tuple[str, int, int]:
+# What is sent to Jev: on a busy connection the picture is nearly all of a request's time, so
+# it is kept small. Jev also gets every element and line of text by name with its exact
+# position, so it rarely needs to read small print from the picture itself.
+SHOT_PX = 768        # longest side of the screenshot sent
+SHOT_QUALITY = 0.5   # JPEG quality: about a third of the bytes of 1024 px at 0.75
+MIN_SIDE = 288       # Jev takes sides of 280 px or more: a 32:9 display at 768 px is 216 high
+
+
+def _jpeg(img, max_px: int, quality: float | None = None) -> tuple[str, int, int]:
+    """`img` as base64 JPEG with its longest side at most `max_px`, but its shortest side no
+    less than MIN_SIDE (a very wide display gets a longer side instead), and never enlarged."""
+    quality = SHOT_QUALITY if quality is None else quality
     w, h = Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img)
     f = min(1.0, max_px / max(w, h))
+    if min(w, h) * f < MIN_SIDE:
+        f = min(1.0, MIN_SIDE / min(w, h))
     data = Foundation.NSMutableData.data()
     dest = Quartz.CGImageDestinationCreateWithData(data, "public.jpeg", 1, None)
     Quartz.CGImageDestinationAddImage(dest, img, {
         Quartz.kCGImageDestinationLossyCompressionQuality: quality,
-        Quartz.kCGImageDestinationImageMaxPixelSize: max_px,
+        Quartz.kCGImageDestinationImageMaxPixelSize: round(max(w, h) * f),
     })
     Quartz.CGImageDestinationFinalize(dest)
     return base64.b64encode(bytes(data)).decode(), round(w * f), round(h * f)
@@ -284,7 +371,7 @@ def _split_gaps(cand, whole) -> list[TextLine]:
     return out
 
 
-def screenshot(max_px: int = 1024) -> Shot:
+def screenshot(max_px: int = SHOT_PX) -> Shot:
     """Capture the main display; the copy for the model has its longest side at `max_px`."""
     path = os.path.join(tempfile.gettempdir(), f"mac-agent-{os.getpid()}.jpg")
     proc = subprocess.run(["screencapture", "-x", "-m", "-t", "jpg", path],
@@ -298,7 +385,7 @@ def screenshot(max_px: int = 1024) -> Shot:
         os.remove(path)
 
 
-def load_shot(path: str, max_px: int = 1024) -> Shot:
+def load_shot(path: str, max_px: int = SHOT_PX) -> Shot:
     src = Quartz.CGImageSourceCreateWithURL(Foundation.NSURL.fileURLWithPath_(path), None)
     full = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
     b64, w, h = _jpeg(full, max_px)
@@ -326,6 +413,7 @@ def click(shot: Shot, fx: float, fy: float, button: str = "left", count: int = 1
     """Move the pointer there and click (count 2 = double-click, 3 = triple-click)."""
     _need_ax()
     x, y = _point(shot, fx, fy)
+    _went(x, y, {"click": [x, y], "n": count, "button": button})
     if button == "right":
         down, up, btn = Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight
     else:
@@ -349,6 +437,7 @@ def drag(shot: Shot, start: tuple[float, float], end: tuple[float, float],
     _need_ax()
     x0, y0 = _point(shot, *start)
     x1, y1 = _point(shot, *end)
+    _went(x1, y1, {"drag": [[x0, y0], [x1, y1]]})
     btn = Quartz.kCGMouseButtonLeft
     _mouse(Quartz.kCGEventMouseMoved, x0, y0, btn)
     time.sleep(0.05)
@@ -368,6 +457,7 @@ def scroll(shot: Shot, fx: float, fy: float, direction: str = "down", lines: int
     """Scroll whatever is under that point."""
     _need_ax()
     x, y = _point(shot, fx, fy)
+    _went(x, y)
     _mouse(Quartz.kCGEventMouseMoved, x, y, Quartz.kCGMouseButtonLeft)
     lines = max(1, min(int(lines), 60))
     dy = {"up": lines, "down": -lines}.get(direction, 0)
@@ -375,6 +465,80 @@ def scroll(shot: Shot, fx: float, fy: float, direction: str = "down", lines: int
     ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 2, dy, dx)
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
     return f"Scrolled {direction} {lines} lines at ({x:.0f}, {y:.0f})."
+
+
+def move_mouse(shot: Shot, fx: float, fy: float) -> str:
+    """Move the pointer there without clicking: what is under it shows its hover state or
+    tooltip."""
+    _need_ax()
+    x, y = _point(shot, fx, fy)
+    _went(x, y)
+    _mouse(Quartz.kCGEventMouseMoved, x, y, Quartz.kCGMouseButtonLeft)
+    return f"Moved the mouse to ({x:.0f}, {y:.0f})."
+
+
+# ---------------------------------------------------------------- the agent's own pointer
+# A big gold arrow (overlay.py, a small process of its own) shows the user where the agent's
+# mouse goes. Screenshots leave it out, so it never covers what the agent reads there; the
+# decision model is told in words where its tip is. SKYDIVE_POINTER=off leaves the arrow out;
+# the real pointer still moves and clicks, and is then the agent's pointer.
+
+
+def gold_on() -> bool:
+    return os.environ.get("SKYDIVE_POINTER", "").strip().lower() not in ("off", "0", "no")
+
+
+class _Gold:
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen | None = None
+        self.at: tuple[float, float] | None = None  # its tip, screen points from the top-left
+
+    def send(self, msg: dict) -> None:
+        if not gold_on():
+            return
+        try:
+            if self.proc is None or self.proc.poll() is not None:
+                here = os.path.dirname(os.path.abspath(__file__))
+                # a session of its own: Ctrl-C in the terminal stops only the agent, and the
+                # arrow quits as soon as the agent's pipe closes, so it can't be left on screen
+                self.proc = subprocess.Popen([sys.executable, os.path.join(here, "overlay.py")],
+                                             stdin=subprocess.PIPE, text=True,
+                                             start_new_session=True)
+            self.proc.stdin.write(json.dumps(msg) + "\n")
+            self.proc.stdin.flush()
+        except (OSError, ValueError):
+            self.proc = None
+
+
+GOLD = _Gold()
+
+
+def _went(x: float, y: float, msg: dict | None = None) -> None:
+    GOLD.at = (x, y)
+    GOLD.send(msg or {"to": [x, y]})
+
+
+def _real_pointer() -> tuple[float, float]:
+    loc = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+    return loc.x, loc.y
+
+
+def show_pointer() -> None:
+    """Show the gold arrow where the mouse pointer is now (at start, so it is ready)."""
+    GOLD.at = _real_pointer()
+    GOLD.send({"show": True})
+
+
+def pointer(shot: Shot) -> tuple[float, float] | None:
+    """Where the agent's pointer is, as fractions of `shot`: the gold arrow's tip, or with the
+    arrow off (SKYDIVE_POINTER=off) the real pointer, wherever the user last moved it. None
+    when it is on another display (only the main one is seen)."""
+    x, y = (GOLD.at if gold_on() else None) or _real_pointer()
+    bx, by, bw, bh = shot.bounds
+    fx, fy = (x - bx) / bw, (y - by) / bh
+    if not (-0.005 <= fx <= 1.005 and -0.005 <= fy <= 1.005):
+        return None
+    return min(1.0, max(0.0, fx)), min(1.0, max(0.0, fy))
 
 
 # ---------------------------------------------------------------- keyboard
@@ -644,6 +808,8 @@ def ui_elements(budget: float = 0.15, limit: int = 150) -> list[Element]:
             state = ""
             if kind in ("checkbox", "switch") and value is not None:
                 state = "on" if str(value) in ("1", "True") else "off"
+            elif kind == "tab" and str(value) in ("1", "True"):
+                state = "in front"  # the selected tab of a tab bar
             if label or kind in ("text field", "search field", "text area"):
                 out.append(Element(kind, label, *f, state=state))
             if kind in ("item", "link", "button", "tab", "icon"):
@@ -660,9 +826,33 @@ class MenuItem:
     ref: object = None   # the AXUIElement, to press it when it has no shortcut
 
 
+# Left out of the menu list, in any language: the Apple menu (the first one), Services, and
+# lists of your own files, folders, pages and windows. Menus are told apart by AppKit's own
+# names for them in every language macOS has ("Open Recent" is "Benutzte Dokumente" on a Mac
+# in German), by the Clear Menu item such lists end with, and by shortcuts. Chrome's names
+# (Profiles, Bookmarks Bar) are known in English only.
 _SKIP_MENUS = {"Apple", "Services", "Open Recent", "Recent Items", "Recent Folders",
                "Profiles", "Bookmarks Bar", "Favorites"}
-_LISTS = {"Window", "History", "Bookmarks"}  # end with your windows / pages: cut those off
+_APPKIT_NAMES = ("Open Recent", "Recent Items", "Services", "Clear Menu", "Window")
+_appkit_names: dict[str, set[str]] = {}
+# Browsers list your pages in History and Bookmarks: recently closed and visited pages, day by
+# day, bookmark folders. A browser's menu with one of these shortcuts (Back, Show History, Add
+# Bookmark...) is such a menu, whatever its name. Only its commands with a shortcut are kept,
+# and these without one; never a submenu, a section under a disabled heading (Chrome's
+# "Recently Closed"), or ⇧⌘T unless it is one of these (Chrome gives it to the last closed page).
+_PAGE_LISTS = {"History", "Bookmarks"}  # in any app
+_PAGE_LIST_KEYS = {"cmd+y", "cmd+[", "cmd+]", "shift+cmd+h", "alt+cmd+b", "cmd+d",
+                   "shift+cmd+d", "shift+cmd+o"}
+_PAGE_LIST_COMMANDS = {"Show History", "Show Full History", "Show All History",
+                       "Clear History…", "Clear Browsing Data…", "Clear Recent History…",
+                       "Return to Search Results", "Reopen Last Closed Tab",
+                       "Reopen Last Closed Window", "Reopen All Windows from Last Session",
+                       "Restore Previous Session", "Search History", "Search Tabs",
+                       "Show Start Page", "Bookmark Manager", "Manage Bookmarks",
+                       "Show Bookmarks", "Show All Bookmarks", "Edit Bookmarks",
+                       "Search Bookmarks", "Add Bookmark…", "Add Bookmark Folder"}
+_PAGE_LIST_PREFIXES = ("Add Bookmark for These ", "Add Bookmarks for These ")
+_browser_ids: set[str] | None = None
 _GLYPH_KEYS = {"\x7f": "delete", "\x08": "delete", "\x1b": "escape", "\r": "return",
                "\t": "tab", " ": "space", "\uf700": "up", "\uf701": "down", "\uf702": "left",
                "\uf703": "right", "\uf728": "forwarddelete", "\uf729": "home", "\uf72b": "end",
@@ -684,6 +874,64 @@ def _shortcut(char, mods) -> str:
     return "+".join(parts + [key])
 
 
+def _names(key: str) -> set[str]:
+    """`key` and AppKit's word for it in every language macOS has: "Window", "Fenster"..."""
+    if not _appkit_names:
+        found = {k: {k} for k in _APPKIT_NAMES}
+        for table in ("MenuCommands", "Menus", "Services"):
+            try:
+                with open(f"/System/Library/Frameworks/AppKit.framework/Resources/{table}"
+                          ".loctable", "rb") as f:
+                    languages = plistlib.load(f)
+            except (OSError, ValueError):
+                continue
+            for strings in languages.values():
+                if isinstance(strings, dict):
+                    for k in _APPKIT_NAMES:
+                        if isinstance(strings.get(k), str):
+                            found[k].add(strings[k])
+        _appkit_names.update(found)
+    return _appkit_names.get(key) or {key}
+
+
+def _is_browser(pid: int) -> bool:
+    """Is this app a web browser: one of BROWSERS, or one macOS can open web links with?"""
+    global _browser_ids
+    import AppKit
+    app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    if app is None:
+        return False
+    name = str(app.localizedName() or "")
+    if name in BROWSERS or any(name.startswith(b + " ") for b in BROWSERS):  # "Firefox Nightly"
+        return True
+    if _browser_ids is None:
+        urls = AppKit.NSWorkspace.sharedWorkspace().URLsForApplicationsToOpenURL_(
+            Foundation.NSURL.URLWithString_("https://example.com")) or []
+        bundles = (Foundation.NSBundle.bundleWithURL_(u) for u in urls)
+        _browser_ids = {str(b.bundleIdentifier()) for b in bundles
+                        if b is not None and b.bundleIdentifier()}
+    return str(app.bundleIdentifier() or "") in _browser_ids
+
+
+def _page_list_commands(items: list) -> list:
+    """The commands of a browser's History or Bookmarks menu, without your pages."""
+    kept, heading = [], False
+    for i, it in enumerate(items):
+        title, enabled, char, mods, kids, _ = it
+        if not title:  # a separator: a new section
+            heading = False
+            continue
+        keys = _shortcut(char, mods)
+        command = title in _PAGE_LIST_COMMANDS or title.startswith(_PAGE_LIST_PREFIXES)
+        if (i == 0 or not items[i - 1][0]) and not (enabled or keys or kids or command):
+            heading = True  # "Recently Closed", "Recently Visited": pages follow
+        if heading or kids:
+            continue
+        if command or (keys and keys != "shift+cmd+t"):
+            kept.append(it)
+    return kept
+
+
 def menu_items(max_age: float = 15.0) -> list[MenuItem]:
     """Enabled menu commands of the app in front (cached for each app for `max_age` s)."""
     pid = front_pid()
@@ -695,6 +943,8 @@ def menu_items(max_age: float = 15.0) -> list[MenuItem]:
     app = AX.AXUIElementCreateApplication(pid)
     bar = _get(app, "AXMenuBar")
     out: list[MenuItem] = []
+    browser = _is_browser(pid)
+    skip = _SKIP_MENUS | _names("Open Recent") | _names("Recent Items") | _names("Services")
 
     def walk(menu_el, path: list[str], depth: int, top: str) -> None:
         items = []
@@ -708,12 +958,19 @@ def menu_items(max_age: float = 15.0) -> list[MenuItem]:
             if role not in ("AXMenuItem", "AXMenuBarItem"):
                 continue
             items.append((str(title or ""), enabled, char, mods, kids, ch))
-        if top in _LISTS and depth == 1:  # drop the list of windows / pages after the last separator
-            seps = [i for i, it in enumerate(items) if not it[0]]
-            if seps:
-                items = items[:seps[-1]]
+        titles = [it[0] for it in items if it[0]]
+        keys = {_shortcut(it[2], it[3]) for it in items}
+        seps = [i for i, it in enumerate(items) if not it[0]]
+        if depth == 0:
+            items = items[1:]  # the Apple menu: Recent Items, Restart, Shut Down...
+        elif depth == 1 and (top in _PAGE_LISTS or (browser and keys & _PAGE_LIST_KEYS)):
+            items = _page_list_commands(items)  # no pages, and no submenus (they hold pages)
+        elif depth == 1 and seps and (top in _names("Window") or "cmd+m" in keys):
+            items = items[:seps[-1]]  # it ends with the list of your windows
+        elif depth >= 2 and titles and titles[-1] in _names("Clear Menu"):
+            return  # recent files or folders, under any name
         for title, enabled, char, mods, kids, ch in items:
-            if not title or title in _SKIP_MENUS:
+            if not title or title in skip:
                 continue
             if kids and depth < 3:
                 walk(ch, path + [title], depth + 1, top or title)

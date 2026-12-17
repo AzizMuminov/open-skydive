@@ -43,6 +43,8 @@ def Click(target, to=None, focus=None): return Step("click", target, to=to, focu
 def Double(target, to=None): return Step("double", target, to=to)
 def Right(target, to=None): return Step("right", target, to=to)
 def Drag(source, dest, to=None): return Step("drag", source, dest, to=to)
+def Move(target, to=None): return Step("move", target, to=to)    # the mouse, without clicking
+def Nudge(way): return Step("nudge", way)                         # the mouse, a short way
 def Type(text, to=None): return Step("type", text, to=to)
 def Menu(path, to=None): return Step("menu", path, to=to)
 def Sys(name, times=1): return Step("sys", name, times)
@@ -100,6 +102,10 @@ BACK = Any(Keys("cmd+["), Click("back"), Menu("History > Back"), Menu("Go > Back
 DOWNLOADS = Any(Click("side-downloads"), Folder("Downloads"), Menu("Go > Downloads"),
                 Keys("alt+cmd+l"), to="finder_downloads")
 NEW_NOTE = Any(Keys("cmd+n"), Click("newnote"), Menu("File > New Note"), to="notes_new")
+CLOSE_TAB = Any(Keys("cmd+w"), Menu("File > Close Tab"))
+
+
+def CLOSE(to): return Any(Keys("cmd+w"), Menu("File > Close Tab"), to=to)  # a tab, and what's left
 
 CASES = [
     # ------------------------------------------------------------ apps
@@ -225,7 +231,7 @@ CASES = [
     C("dlg-cancel", "textedit_sheet", "cancel", [Any(Click("dlg-cancel"), Keys("escape"), to="textedit")]),
     C("dlg-save", "textedit_sheet", "save it", [Any(Click("dlg-save"), Keys("return"), to="textedit")]),
     C("dlg-close", "textedit_sheet", "close this dialog", [Any(Click("dlg-cancel"), Keys("escape"), to="textedit")]),
-    C("dlg-deny", "alert", "don't allow", [Click("deny", to="desktop")]),
+    C("dlg-deny", "alert", "don't allow", [Any(Click("deny"), Keys("escape"), to="desktop")]),
     C("dlg-allow", "alert", "allow it", [Click("allow", to="desktop")]),
     C("dlg-esc", "alert", "press escape", [Keys("escape", to="desktop")]),
     C("dlg-missing", "alert", "click the help button", [Opt(Menu("Help > Snapcam Help"))]),
@@ -273,6 +279,65 @@ CASES = [
     C("win-close", "textedit", "close the window", [Any(Keys("cmd+w"), Menu("File > Close"), Click("win-close"), to="desktop")]),
     C("win-full", "safari_wiki", "make it full screen", [Any(Keys("ctrl+cmd+f"), Menu("View > Enter Full Screen"), Click("win-zoom"))]),
     C("win-new", "finder", "open a new finder window", [Any(Keys("cmd+n"), Menu("File > New Finder Window"))]),
+    # the agent's own gold mouse pointer
+    C("mouse-move", "finder", "move the mouse to the Downloads folder in the sidebar", [Move("side-downloads")]),
+    C("mouse-hover", "safari_wiki", "hover over the link to the taste article", [Move("link-taste")]),
+    C("mouse-point", "finder", "put the pointer on the share button", [Move("share")]),
+    C("mouse-nudge", "finder", "move the mouse a little to the left", [Nudge("left")]),
+    # ------------------------------------------------------------ expansion: first get to what the
+    # command is about (a tab, file, paragraph, app or field), then act on it
+    C("exp-close-tab2", "safari_wiki", "close the second tab",
+      [Any(Click("tab-youtube"), Keys("ctrl+tab"), to="safari_youtube"), CLOSE("safari_no_youtube")]),
+    C("exp-close-tab3", "safari_wiki", "close the third tab",
+      [Any(Click("tab-inbox"), Keys("ctrl+tab", 2), Keys("ctrl+shift+tab"), to="safari_inbox"),
+       CLOSE("safari_no_inbox")]),
+    C("exp-close-yt", "safari_wiki", "close the youtube tab",
+      [Any(Click("tab-youtube"), Keys("ctrl+tab"), to="safari_youtube"), CLOSE("safari_no_youtube")]),
+    C("exp-close-tab1-here", "safari_wiki", "close the first tab", [CLOSE("safari_no_flavour")]),
+    C("exp-close-this", "safari_youtube", "close this tab", [CLOSE("safari_no_youtube")]),
+    C("exp-close-tab1-away", "safari_youtube", "close the first tab",
+      [Any(Click("tab-flavour"), Keys("ctrl+shift+tab"), to="safari_wiki"), CLOSE("safari_no_flavour")]),
+    C("exp-close-tab2-chrome", "chrome_wiki", "close the second tab",
+      [Any(Click("tab-youtube"), Keys("ctrl+tab"), to="chrome_youtube"), CLOSE("chrome_no_youtube")]),
+    C("exp-go-tab2", "safari_wiki", "go to the second tab",
+      [Any(Click("tab-youtube"), Keys("ctrl+tab"), to="safari_youtube")]),
+    C("exp-play-v2", "safari_youtube", "play the second video", [Click("v2")]),
+    C("exp-open-anna", "safari_inbox", "open the email from anna", [Click("m1")]),
+    C("exp-trash-report", "finder", "move report.pdf to the trash",
+      [Click("f-report"), Any(Keys("cmd+delete"), Menu("File > Move to Trash"))]),
+    C("exp-rename-notes", "finder", "rename notes.txt to todo",
+      [Click("f-notes"), Any(Keys("return"), Menu("File > Rename")), Type("todo"), Opt(Keys("return"))]),
+    C("exp-info-budget", "finder", "get info on the budget file",
+      [Click("f-budget"), Any(Keys("cmd+i"), Menu("File > Get Info"))]),
+    C("exp-look-vacation", "finder", "quick look vacation.jpg",
+      [Click("f-vacation"), Any(Keys("space"), Keys("cmd+y"), Menu("File > Quick Look"))]),
+    C("exp-bold-p2", "textedit", "make the second paragraph bold",
+      [Select("p2", to="textedit_p2"), Any(Keys("cmd+b"), Menu("Format > Font > Bold"))]),
+    C("exp-delete-p3", "textedit", "delete the third paragraph",
+      [Select("p3"), Any(Keys("delete"), Keys("forwarddelete"), Keys("cmd+x"), Menu("Edit > Delete"), Menu("Edit > Cut"))]),
+    C("exp-min-notes", "safari_wiki", "minimize notes",
+      [App("Notes", to="notes"), Any(Keys("cmd+m"), Menu("Window > Minimize"), Click("win-min"), to="safari_wiki")]),
+    C("exp-quit-notes", "safari_wiki", "quit notes",
+      [App("Notes", to="notes"), Any(Keys("cmd+q"), Menu("Notes > Quit Notes"), to="safari_wiki")]),
+    C("exp-hide-notes", "safari_wiki", "hide notes",
+      [App("Notes", to="notes"), Any(Keys("cmd+h"), Menu("Notes > Hide Notes"), to="safari_wiki")]),
+    C("exp-close-notes", "safari_wiki", "close the notes window",
+      [App("Notes", to="notes"), Any(Keys("cmd+w"), Menu("File > Close"), Click("win-close"), to="safari_wiki")]),
+    C("exp-newnote-away", "safari_wiki", "make a new note", [App("Notes", to="notes"), NEW_NOTE]),
+    C("exp-dup-notes", "finder", "duplicate notes.txt",
+      [Click("f-notes"), Any(Keys("cmd+d"), Menu("File > Duplicate"))]),
+    C("exp-yt-search", "safari_youtube", "search youtube for cats",
+      [Click("yt-search"), Type("cats"), Opt(Keys("return"))]),
+    C("exp-copy-address", "safari_wiki", "copy the address of this page",
+      [Any(Keys("cmd+l"), Click("address")), Opt(Keys("cmd+a")), COPY]),
+    C("exp-note-milk", "safari_wiki", "write buy milk in notes",
+      [App("Notes", to="notes"), Opt(NEW_NOTE), Type("buy milk")]),
+    C("mouse-here", "finder", "move the mouse to Report.pdf", [Move("f-report")],
+      then=[("double-click here", [Double("f-report")], False)]),
+    C("mouse-scroll-here", "finder", "move the mouse to the Downloads folder in the sidebar",
+      [Move("side-downloads")], then=[("scroll down here", [Scroll("down", "side-downloads")], False)]),
+    C("mouse-drop-here", "finder", "move the mouse to the Downloads folder in the sidebar",
+      [Move("side-downloads")], then=[("drag report.pdf there", [Drag("f-report", "side-downloads")], False)]),
     C("win-hide", "notes", "hide notes", [Any(Keys("cmd+h"), Menu("Notes > Hide Notes"), to="desktop")]),
     C("win-fill", "safari_wiki", "make the window fill the screen", [Any(Menu("Window > Fill"), Menu("Window > Zoom"), Keys("ctrl+cmd+f"), Menu("View > Enter Full Screen"), Click("win-zoom"))]),
     C("win-cycle", "finder", "switch to the next finder window", [Any(Keys("cmd+`"), Menu("Window > Cycle Through Windows"))]),
@@ -299,6 +364,13 @@ CASES = [
       [Any([Type("dear John I hope you are well")], [Type("dear John"), Type("I hope you are well")])]),
     C("sp-polite", "desktop", ["Could you please open the Notes app for me?"], [App("Notes", to="notes")]),
     C("sp-hey", "desktop", ["Hey computer, open Safari"], [App("Safari", to="safari_wiki")]),
+    # From a live run: the browser was already in front, and "open it. close the tab" closed
+    # two tabs (the first command acted on answers about both); one tab must close.
+    C("sp-open-close", "chrome_wiki", ["Open Google Chrome. Close the tab."],
+      [Opt(App("Google Chrome", to="chrome_wiki")), CLOSE_TAB]),
+    # The same request said again is a new request, not more words for the last one
+    C("sp-again", "chrome_wiki", "close the tab", [CLOSE_TAB],
+      then=[("can you close the tab", [CLOSE_TAB], False)]),
 
     # ------------------------------------------------------------ icon-only buttons
     C("icon-newnote", "notes", "click the new note button",  # the same new note either way
@@ -353,6 +425,9 @@ SCREEN_INFO = {  # screen: (app in front, keyboard focus)
     "safari_login": ("Safari", "not a text field (web page)"),
     "safari_newtab": ("Safari", FIELD.format("Address and Search")),
     "chrome_wiki": ("Google Chrome", "not a text field (web page)"),
+    **{k: ("Safari", "not a text field (web page)") for k in (
+        "safari_youtube", "safari_inbox", "safari_no_youtube", "safari_no_inbox", "safari_no_flavour")},
+    **{k: ("Google Chrome", "not a text field (web page)") for k in ("chrome_youtube", "chrome_no_youtube")},
     "notes": ("Notes", FIELD.format("note")),
     "notes_new": ("Notes", FIELD.format("note")),
     "textedit": ("TextEdit", FIELD.format("document")),
@@ -371,6 +446,12 @@ SCREEN_INFO = {  # screen: (app in front, keyboard focus)
     "settings": ("System Settings", "not a text field (Sound)"),
     "spotlight": ("Finder", FIELD.format("Spotlight Search")),
     "spotlight_budget": ("Finder", FIELD.format("Spotlight Search")),
+}
+# What the pretend apps say about themselves through Accessibility (mac_actions.app_context)
+DRAWN_SELECTED = {"textedit_p2": ["p2"], "safari_wiki_p2": ["p2"], "finder_report": ["f-report"]}  # drawn selected
+DIALOGS = {  # screen: (kind, buttons, default button, cancel button)
+    "textedit_sheet": ("sheet", ["Don’t Save", "Cancel", "Save"], "Save", "Cancel"),
+    "alert": ("dialog", ["Don’t Allow", "Allow"], "", "Don’t Allow"),
 }
 STATES = {"startup-sound": "on", "ui-sounds": "off", "feedback": "on", "mute": "off",
           "remember": "off"}

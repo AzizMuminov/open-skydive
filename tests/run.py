@@ -40,8 +40,11 @@ import Foundation  # noqa: E402
 import agent  # noqa: E402
 import decide  # noqa: E402
 import mac_actions as mac  # noqa: E402
-from scenarios import (CASES, FIELD, HELD_OUT, INSTALLED, RUNNING, SCREEN_INFO, STATES,  # noqa: E402
-                       Case, Step, menu_list)
+from scenarios import (CASES, DIALOGS, FIELD, HELD_OUT, INSTALLED, RUNNING, SCREEN_INFO,  # noqa: E402
+                       DRAWN_SELECTED, STATES, Case, Step, menu_list)
+from screens import FILES  # noqa: E402
+
+FILE_NAMES = {fid: name for files in FILES.values() for name, _, fid in files}
 from steplog import StepLog  # noqa: E402
 
 SCREENS = os.path.join(HERE, "screens")
@@ -244,6 +247,12 @@ def matches(step: Step, a: Action, fake: "FakeMac") -> bool:
         return a.kind == k and inside(fake.box(step.a), a.point)
     if k == "drag":
         return a.kind == "drag" and inside(fake.box(step.a), a.point) and inside(fake.box(step.b), a.end)
+    if k == "move":
+        return a.kind == "move" and inside(fake.box(step.a), a.point)
+    if k == "nudge":  # a short move that way from where the gold pointer was
+        dx, dy = a.point[0] - fake.mouse[0], a.point[1] - fake.mouse[1]
+        along, across = {"left": (-dx, dy), "right": (dx, dy), "up": (-dy, dx), "down": (dy, dx)}[step.a]
+        return a.kind == "move" and 0.005 < along < 0.25 and abs(across) < 0.005
     if k == "select":
         return selects(step, a, fake)
     if k == "type":
@@ -306,7 +315,7 @@ def load_screen(name: str) -> Screen:
             continue
         if box[2] - box[0] > 0.001 and box[3] - box[1] > 0.001:
             elements.append(mac.Element(e["role"], e["label"] or "", *box,
-                                        state=STATES.get(e.get("id") or "", "")))
+                                        state=e.get("state") or STATES.get(e.get("id") or "", "")))
     return Screen(name, shot, lines, elements, boxes)
 
 
@@ -315,6 +324,7 @@ class FakeMac:
 
     def __init__(self, screens: dict[str, Screen], case: Case):
         self.screens = screens
+        self.mouse = (0.5, 0.5)  # the agent's gold pointer, as fractions of the screen
         self.go(case.screen)
         self.app = case.app or self.app
         self.focus = case.focus or self.focus
@@ -361,6 +371,8 @@ class FakeMac:
             if self.expect is None:
                 raise Mismatch(f"did {a} with nothing expected")
             step, to = self.expect.take(a, self)
+            if a.point:
+                self.mouse = tuple(a.end[:2]) if a.end else tuple(a.point)
             self._after(step, to, a)
 
     def _after(self, step: Step, to: str | None, a: Action) -> None:
@@ -435,6 +447,15 @@ class FakeMac:
             select([(t.left, t.top, t.right, t.bottom) for t in self._lines() if inside((t.left, t.top, t.right, t.bottom), a.point, 0.003)][:1])
         elif a.kind == "click" and self.app == "Finder" and file_at(a.point):
             select([files[file_at(a.point)]])
+        elif "address" in boxes and self.app in mac.BROWSERS and (
+                (a.kind == "keys" and a.name == "cmd+l")
+                or (a.kind == "click" and inside(boxes["address"], a.point, 0))):
+            select([boxes["address"]])  # the browser selects the whole address
+        elif self.app == "Finder" and ((a.kind == "keys" and a.name == "cmd+delete") or (
+                a.kind == "menu" and a.name.endswith("Move to Trash"))):  # selected files go
+            sel = [b for b, kind in self.marks if kind == "select"] or [
+                boxes[i] for i in DRAWN_SELECTED.get(self.screen, []) if i in boxes]
+            self.marks += [(b, "erase") for b in sel if b in files.values()]
         elif a.kind == "type" and self._field_box():
             self.marks.append((self._field_box(), "text:" + a.name))
         elif a.kind == "type" and self._area_line():  # a document: a new line of text
@@ -514,6 +535,28 @@ class FakeMac:
     def focused_field(self) -> str:
         return self.focus
 
+    def app_context(self) -> dict:
+        """What the real app would say through Accessibility: the selected text or files (as
+        drawn, or as the test's own steps selected them) and the dialog in front."""
+        s = self.screens[self.screen]
+        sel = [b for b, kind in self.marks if kind == "select"]
+        if not sel:
+            sel = [s.boxes[i] for i in DRAWN_SELECTED.get(self.screen, []) if i in s.boxes]
+        out: dict = {}
+        if self.app == "Finder":
+            names = [FILE_NAMES[i] for i, b in s.boxes.items()
+                     if i in FILE_NAMES and b in sel and b not in self._gone()]
+            if names:
+                out["selected_items"] = names
+        elif sel:
+            hit = lambda b, t: b[0] < t.right and t.left < b[2] and b[1] < t.bottom and t.top < b[3]
+            text = " ".join(t.text for t in self._lines() if any(hit(b, t) for b in sel))
+            if text.strip():
+                out["selected_text"] = mac._clip(text)
+        if self.screen in DIALOGS:
+            out["dialog"] = mac.dialog_text(*DIALOGS[self.screen])
+        return out
+
     def installed_apps(self, limit: int = 250) -> list[str]:
         return INSTALLED[:limit]
 
@@ -537,6 +580,13 @@ class FakeMac:
         kind = "right" if button == "right" else {1: "click", 2: "double"}.get(count, "triple")
         self._act(Action(kind, point=(fx, fy)))
         return f"{kind.title()}ed at ({fx:.3f}, {fy:.3f})."
+
+    def move_mouse(self, shot, fx: float, fy: float) -> str:
+        self._act(Action("move", point=(fx, fy)))
+        return f"Moved the mouse to ({fx:.3f}, {fy:.3f})."
+
+    def pointer(self, shot) -> tuple:
+        return self.mouse
 
     def drag(self, shot, start, end, slow: bool = False) -> str:
         self._act(Action("drag", point=tuple(start), end=tuple(end)))
@@ -733,16 +783,24 @@ def summary(results: list[dict], took: float) -> str:
     passed = sum(r["verdict"] == "pass" for r in results)
     errors = sum(r["verdict"] == "error" for r in results)
     calls = [c for r in results for c in r["calls"]]
-    ms = sorted(c["ms"] for c in calls if c["images"])
-    first = sorted(r["calls"][0]["ms"] for r in results if r["calls"])
     lines = [f"PASSED {passed}/{len(results)} ({100 * passed / max(1, len(results)):.0f}%)"
              + (f", {errors} errors" if errors else "") + f" in {took:.0f}s", *out]
-    if ms:
-        lines.append(f"Jev: {len(calls)} requests, with screenshot median {ms[len(ms) // 2]} ms, "
-                     f"90th percentile {ms[int(len(ms) * 0.9)]} ms, slowest {ms[-1]} ms; "
-                     f"first request of each scenario median {first[len(first) // 2]} ms; "
-                     f"median request {sorted(c['chars'] for c in calls)[len(calls) // 2]:,} characters "
-                     f"+ screenshot, {sorted(c['options'] for c in calls)[len(calls) // 2]} choice options")
+    if calls:
+        def med(xs):
+            return sorted(xs)[len(xs) // 2] if xs else 0
+
+        def p90(xs):
+            return sorted(xs)[int(len(xs) * 0.9)] if xs else 0
+
+        pic = [c["ms"] for c in calls if c["images"]]
+        txt = [c["ms"] for c in calls if not c["images"]]
+        per = [sum(c["ms"] for c in r["calls"]) for r in results if r["calls"]]
+        lines.append(f"Jev: {len(calls)} requests, {len(pic)} with a screenshot. Without one: "
+                     f"median {med(txt)} ms, 90th percentile {p90(txt)} ms. With one: median "
+                     f"{med(pic)} ms, 90th percentile {p90(pic)} ms. All of a scenario's requests "
+                     f"together: median {med(per)} ms, 90th percentile {p90(per)} ms. Median "
+                     f"request {med([c['chars'] for c in calls]):,} characters, "
+                     f"{med([c['options'] for c in calls])} choice options")
     bad = [r for r in results if r["verdict"] != "pass"]
     if bad:
         lines.append("\nNot passed:")
@@ -789,7 +847,7 @@ def main() -> None:
         key = decide.api_key()
     except decide.DecisionError as e:
         raise SystemExit(str(e))
-    if not key:
+    if not key and decide.on_openrouter(decide.URL):
         raise SystemExit("No OpenRouter key in the Keychain or OPENROUTER_API_KEY.")
     stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
     out_dir = os.path.join(OUT, stamp)

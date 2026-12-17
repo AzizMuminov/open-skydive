@@ -16,14 +16,32 @@ import os
 import queue
 from typing import Iterator
 
-os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")  # quiet model-cache messages
-
-import mlx_whisper  # noqa: E402
-import numpy as np
-import sounddevice as sd
-
 # whisper-base: 144 MB, about 0.13 s per partial on Apple Silicon (small: 481 MB, ~0.4 s).
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "mlx-community/whisper-base-mlx")
+
+
+def _downloaded(model: str) -> bool:
+    """Is the speech model on this Mac already (a folder, or in the Hugging Face cache)?"""
+    if os.path.isdir(model):
+        return True
+    home = os.environ.get("HF_HOME") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "huggingface")
+    snapshots = os.path.join(os.environ.get("HF_HUB_CACHE") or os.path.join(home, "hub"),
+                             "models--" + model.replace("/", "--"), "snapshots")
+    try:
+        return any(os.path.exists(os.path.join(snapshots, s, "config.json"))
+                   for s in os.listdir(snapshots))
+    except OSError:
+        return False
+
+
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")  # quiet model-cache messages
+if _downloaded(WHISPER_MODEL):  # Hugging Face is asked only for the first download
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+import mlx_whisper  # noqa: E402
+import numpy as np  # noqa: E402
+import sounddevice as sd  # noqa: E402
 RATE = 16_000
 BLOCK_S = 0.05          # 50 ms audio blocks
 PAUSE_S = float(os.environ.get("PAUSE_S", 0.5))  # quiet this long: transcribe, ask Jev
@@ -35,10 +53,16 @@ LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "en")  # fixed language: no guessi
 _prompt = ""
 
 
+# Things on a screen people name: "close the tab" was heard as "close the step". Plain nouns,
+# not commands, so noise that Whisper fills with its prompt can't become something to do.
+SCREEN_WORDS = "Tabs, windows, folders, files, links, buttons, menus, the address bar."
+
+
 def set_vocabulary(words: list[str]) -> None:
-    """Names Whisper should expect (app names), so "Firefox" isn't heard as "fire forks"."""
+    """Names Whisper should expect (app names, and words for things on screen), so "Firefox"
+    isn't heard as "fire forks" or "tab" as "step"."""
     global _prompt
-    _prompt = "Open " + ", ".join(words)[:600] + "."
+    _prompt = "Open " + ", ".join(words)[:600] + ". " + SCREEN_WORDS
 
 
 def warm_up() -> None:

@@ -1,0 +1,107 @@
+{
+ "sp-calc": {
+  "said": "Open Calculator. What's 8 plus 5?",
+  "heard": "Open Calculator, What's 8 Plus 5?",
+  "whisper_ms": 110,
+  "whisper_runs_ms": [
+   119,
+   117,
+   110,
+   111,
+   112
+  ],
+  "same_words": true,
+  "whisper": "whisper-base-mlx",
+  "voice": "elevenlabs/eleven-v4-turbo, voice sarah"
+ },
+ "web-search": {
+  "said": "search the web for best pizza near me",
+  "heard": "Search the web for Best Pizza Near Me.",
+  "whisper_ms": 104,
+  "whisper_runs_ms": [
+   105,
+   104,
+   108,
+   104,
+   104
+  ],
+  "same_words": true,
+  "whisper": "whisper-base-mlx",
+  "voice": "elevenlabs/eleven-v4-turbo, voice sarah"
+ },
+ "finder-drag": {
+  "said": "drag report.pdf to the downloads folder",
+  "heard": "Drag Report.PDF to the Downloads folder.",
+  "whisper_ms": 116,
+  "whisper_runs_ms": [
+   116,
+   122,
+   126,
+   119,
+   118
+  ],
+  "same_words": true,
+  "whisper": "whisper-base-mlx",
+  "voice": "elevenlabs/eleven-v4-turbo, voice sarah"
+ },
+ "mouse-scroll-here": {
+  "said": "move the mouse to the Downloads folder in the sidebar",
+  "heard": "Move the mouse to the Downloads folder in the sidebar.",
+  "whisper_ms": 115,
+  "whisper_runs_ms": [
+   121,
+   119,
+   116,
+   115,
+   116
+  ],
+  "same_words": true,
+  "whisper": "whisper-base-mlx",
+  "voice": "elevenlabs/eleven-v4-turbo, voice sarah"
+ },
+ "mouse-scroll-here-2": {
+  "said": "scroll down here",
+  "heard": "Scroll down here.",
+  "whisper_ms": 89,
+  "whisper_runs_ms": [
+   97,
+   93,
+   95,
+   95,
+   89
+  ],
+  "same_words": true,
+  "whisper": "whisper-base-mlx",
+  "voice": "elevenlabs/eleven-v4-turbo, voice sarah"
+ },
+ "text-copy2": {
+  "said": "copy the second paragraph",
+  "heard": "Copy the second paragraph.",
+  "whisper_ms": 98,
+  "whisper_runs_ms": [
+   99,
+   103,
+   98,
+   99,
+   100
+  ],
+  "same_words": true,
+  "whisper": "whisper-base-mlx",
+  "voice": "elevenlabs/eleven-v4-turbo, voice sarah"
+ },
+ "sp-three": {
+  "said": "Open Notes, make a new note and type buy milk",
+  "heard": "Open Notes, Make a new note and type Buy Milk.",
+  "whisper_ms": 123,
+  "whisper_runs_ms": [
+   126,
+   123,
+   124,
+   130,
+   127
+  ],
+  "same_words": true,
+  "whisper": "whisper-base-mlx",
+  "voice": "elevenlabs/eleven-v4-turbo, voice sarah"
+ }
+}

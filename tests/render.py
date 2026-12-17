@@ -28,7 +28,7 @@ OUT = os.path.join(os.path.dirname(__file__), "screens")
 W, H = 1440, 900
 JS = """JSON.stringify([...document.querySelectorAll('[id],[data-ax]')].map(e => {
   const r = e.getBoundingClientRect(), ax = e.dataset.ax ? e.dataset.ax.split('|') : null;
-  return {id: e.id || null, role: ax ? ax[0] : null, label: ax ? ax.slice(1).join('|') : null,
+  return {id: e.id || null, role: ax ? ax[0] : null, label: ax ? ax.slice(1).join('|') : null, state: e.dataset.state || null,
           box: [r.left / %d, r.top / %d, r.right / %d, r.bottom / %d]};
 }))""" % (W, H, W, H)
 

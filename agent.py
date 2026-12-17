@@ -1,31 +1,42 @@
-"""Control your Mac by voice, with TypeSafe's Jev decision model making every decision.
+"""Control your Mac by voice, with a decision model making every decision: TypeSafe's Jev
+through OpenRouter, or an open model on this Mac behind the same API (--local).
 
 How one sentence is handled (PLAN.md has the details):
   - When you start talking, the agent looks: a screenshot, the text on it (macOS text
-    recognition), and the front app's buttons, fields, tabs and menus (Accessibility).
-  - At every half-second pause, what you said so far goes to Jev with the screenshot in ONE
-    request that asks all of these at once ("fan-out"):
+    recognition), the front app's buttons, fields, tabs and menus (Accessibility), and what
+    the app says of itself: its window title, the selected text or files, and an open dialog
+    with what Return and Escape press.
+  - At every half-second pause, what you said so far goes to the decision model in ONE request
+    WITHOUT the screenshot (the names of what is on screen go as text), asking all of these at
+    once ("fan-out"):
         finished, has_command, split_N   done talking? a command? where does a new one start?
         continues_last, confirms         does it finish the last command / say yes to a risky step?
-        action                           open app/folder/website, search, click, type, keys, menu...
+        action                           open app/folder/website, search, click, type, keys, menu,
+                                         move the mouse...
         steps_needed                     how many actions it takes
-        target, target_box, drop_target  what on screen (a named button/field/text, or a box)
-        select_from, select_to           which lines of text to select
         text                             exactly what to type, visit or search for
         app, folder, shortcut, menu_N, system_key, times, scroll_*   the details
         risky                            would it send, delete for good, buy or submit?
-  - Once you're done, it acts in front of you. Each further action of a command gets a new
-    look and a new fan-out, until Jev says the command is done.
+  - Only when the next step must find something on screen (click, drag, select, move the
+    mouse), or the answers without the picture are unsure, does a second request send the
+    screenshot (768 px wide; wider on a very wide display, so its short side stays 288 px),
+    asking which thing (target, a box, drop_target, select_from/to) and
+    the details that seeing it can change.
+  - Once you're done, it acts in front of you, with its own big gold mouse pointer
+    (overlay.py; screenshots leave it out, and the model is told where it is). Each further action of a command gets a new look and a new fan-out, told
+    what changed after the last step, until the model says the command is done.
 Every request is saved with its screenshot in logs/ (see steplog.py).
 
     python agent.py --voice          # speak
     python agent.py                  # type
     python agent.py "open notes"     # one command
+    python agent.py --local --voice  # an open decision model on this Mac (Ollaya)
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import time
 import urllib.parse
@@ -53,10 +64,41 @@ SMALL = 0.06         # boxes narrower/shorter than this (fraction of screen) get
 BOX_SURE = 0.3       # a box Jev is less sure of is only used to pick a likely thing it touches
 FOLLOW_S = 6.0       # speech this soon after a command may continue it
 CONFIRM_S = 20.0     # a risky step waits this long for "yes"
-REPEATABLE = {"shortcut", "scroll", "system_key"}  # may repeat within a command
+REPEATABLE = {"shortcut", "scroll", "system_key", "nudge_mouse"}  # may repeat within a command
 DONE_FIRST = 0.8     # "done" before any step was taken needs this much; else do the next best
 ALT_SHARE = 0.35     # the next best action is tried if it scores this share of the best
 NOT_SURE = 0.15      # below this probability for the action chosen: ask to say it again
+LOOK_SHARE = 0.25    # Jev this inclined to a step that finds something on screen: send the picture
+
+# Steps that find something on the screen, so Jev has to see the screenshot to decide them.
+# Every other step (apps, folders, websites, keys, menus, typing, sums, media keys) is decided
+# from the words and the names of what is on screen, without uploading the picture: on a busy
+# connection the picture is nearly all of a request's time.
+LOOK_ACTIONS = {"click", "double_click", "right_click", "drag", "select_text", "move_mouse"}
+# The agent's pointer, in the words the model is given: the gold arrow, unless it is off.
+_POINTER = "gold mouse pointer" if mac_actions.gold_on() else "mouse pointer"
+HERE = f"where your {_POINTER} is now"  # a target: 'click here' after moving the mouse
+# Actions that leave the pointer where the user can point at it with 'here' or 'there'. Right
+# after one, each request also asks whether the user means that spot (at_pointer), so 'scroll
+# down here' and 'drag report.pdf there' happen at the pointer.
+POINTER_ACTIONS = {"click", "double_click", "right_click", "drag", "move_mouse", "nudge_mouse"}
+AT_POINTER = 0.5
+NUDGE = 0.04          # a short mouse move: this part of the screen's width or height
+NUDGES = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+PICTURE_QUESTIONS = {"target", "target_box", "target_visible", "drop_target", "select_from",
+                     "select_to"}  # only asked along with the screenshot
+# Asked again with the screenshot when it is needed; the other answers (which app, key, menu
+# command, words...) are kept from the request without it, so the picture travels with a short
+# list of questions.
+LOOK_QUESTIONS = PICTURE_QUESTIONS | {"action", "scroll_direction", "scroll_amount", "times",
+                                      "risky", "command_done", "steps_needed", "last_step"}
+ON_SCREEN_LIMIT = 150  # names of things on screen sent when the picture isn't
+# The details of an action Jev leaned to without the picture (which key, menu command, app,
+# words) are asked again along with it, as seeing the screen can change them.
+DETAILS = {"shortcut": "shortcut", "open_app": "app", "open_folder": "folder",
+           "system_key": "system_key", "type_text": "text", "go_to_website": "text",
+           "web_search": "text", "calculate": "text", "menu_command": "menu_"}
+DETAIL_SHARE = 0.15
 
 ACTIONS = {
     "open_app": "open, launch or switch to any app by name, in one step (no need for "
@@ -77,6 +119,12 @@ ACTIONS = {
     "double_click": "double-click something on `screen`, such as a file or folder to open it",
     "right_click": "right-click something on `screen` to open its menu",
     "drag": "drag something on `screen` onto something else: 'move report.pdf to Downloads'",
+    "move_mouse": f"move your {_POINTER} onto something on `screen` without clicking: "
+                  "to point at it, hover over it or show its tooltip ('move the mouse to the "
+                  "Downloads folder', 'put the pointer on Save', 'hover over the link')",
+    "nudge_mouse": f"move your {_POINTER} a short way from where it is now, without "
+                   "clicking: 'move the mouse up a bit', 'a little more to the left' "
+                   "(scroll_direction says which way, times how many short moves)",
     "type_text": "type words the user dictates into the field with the cursor: 'type hello', "
                  "'write dear John', 'enter my email'",
     "calculate": "work out a sum in Calculator in one step: it types the whole sum and =, "
@@ -84,7 +132,7 @@ ACTIONS = {
                  "from the number shown), 'divide 100 by 4'",
     "shortcut": "press a key or key combination, which does many commands in one step: "
                 "'copy', 'paste', 'undo', 'select all', 'find', 'save', 'print this', 'new "
-                "tab', 'close the window', 'quit', 'hide it', 'minimize', 'full screen', 'go "
+                "tab', 'close the tab', 'close the window', 'quit', 'hide it', 'minimize', 'full screen', 'go "
                 "back', 'reload', 'Quick Look', 'get info', 'take a screenshot', 'lock the "
                 "screen', 'show Spotlight', 'Mission Control', 'press Return', 'Escape', "
                 "'Tab', 'Delete', 'arrow down', 'page down'",
@@ -103,7 +151,8 @@ ACTIONS = {
             "screen shows it is already so (the app asked for is already in front). Never "
             "while a command to type, click, press, select or scroll has had no step yet, "
             "even when the same words are already on screen: 'type milk' types it again "
-            "('click Done' is click)",
+            "('click Done' is click). A request said again after it was done asks for it "
+            "again: 'close the tab' twice closes two tabs",
     "unclear": "the words make no sense as a command, or ask for something none of the "
                "other actions can do",
 }
@@ -190,7 +239,15 @@ TIMES = {"1": "once, or no number said", "2": "twice", "3": "three times, or 'a 
 SCROLL_LEVELS = ["a little, a few lines", "about half a screen", "about one screen",
                  "a lot, several screens"]
 SCROLL_LINES = [3, 8, 15, 40]
-STEP_LEVELS = ["1 action", "2 actions", "3 actions", "4 actions", "5 or more actions"]
+STEP_COUNTS = {"1": "one action does all of it", "2": "two actions", "3": "three actions",
+               "4": "four or more actions"}
+# Without this Jev doubts that opening an app or a website is one step (0.2 to 0.5 sure for
+# 'open Notes'), and the agent asks again after nearly every command whether it is done.
+ONE_ACTION = ("Each of these is ONE action of the agent: opening any app by name, opening a "
+              "folder, going to a website (it types the address itself), searching the web "
+              "(results open at once), a key or key combination, a menu command, typing all "
+              "the words, a whole sum in Calculator, clicking one thing, scrolling, selecting "
+              "one stretch of text, moving the mouse pointer, a media key.")
 
 EXIT_WORDS = {"quit", "exit", "stop listening", "goodbye"}
 CONNECTORS = {"and", "then", "also", "afterwards", "finally", "after"}  # not "next": "next song"
@@ -426,10 +483,11 @@ def paragraphs(lines: list) -> list[list]:
     return blocks
 
 
-def targets(shot: mac_actions.Shot, limit: int = 254) -> dict[str, Target]:
+def targets(shot: mac_actions.Shot, limit: int = 253) -> dict[str, Target]:
     """Elements first, then on-screen text not already covered by an element with the same
     words, then paragraphs; named like 'Save (button)', 'Downloads (item)', 'Flavour or
-    flavor is... (text)', 'The new website... list. (paragraph, 2 lines)'."""
+    flavor is... (text)', 'The new website... list. (paragraph, 2 lines)'. At most 253: the
+    target question adds two options (the pointer's spot and none) and takes 255."""
     if getattr(shot, "_targets", None) is not None:
         return shot._targets
     found: list[tuple] = []  # label, kind, box, first line, last line
@@ -470,6 +528,51 @@ def targets(shot: mac_actions.Shot, limit: int = 254) -> dict[str, Target]:
         out[name] = Target(name, kind.split(",")[0], box, line, last)
     shot._targets = out
     return out
+
+
+def pointer_note(shot: mac_actions.Shot, at: tuple[float, float] | None) -> str:
+    """The agent's pointer, in words: where its tip is and what is under it (screenshots
+    leave the pointer out)."""
+    if at is None:
+        return ("The mouse pointer is on another display, which you can't see: nothing is "
+                "'here' until it is moved onto this screen.")
+    fx, fy = at
+    under = [t for t in targets(shot).values() if _inside(t.box, fx, fy)]
+    t = min(under, key=lambda t: _area(t.box)) if under else None
+    where = (f"Its tip is at x {fx:.2f}, y {fy:.2f} of the screen (from the top-left)"
+             + (f", over «{t.name}»" if t else "") + ".")
+    if mac_actions.gold_on():
+        return ("The big gold arrow is your own mouse pointer, not the user's: it shows where "
+                "your last click, move or drag went. " + where)
+    return "The mouse pointer isn't drawn in `screen`. " + where
+
+
+def changes(before: mac_actions.Shot, after: mac_actions.Shot) -> dict:
+    """What looks different after a step, so Jev can tell without the picture whether it
+    worked: the app in front, the keyboard focus, what the app says of itself, and the things
+    on screen that came or went."""
+    out: dict = {}
+    if before.app != after.app:
+        out["app_in_front"] = f"was {before.app}, now {after.app}"
+    if before.focus != after.focus:
+        out["keyboard_focus"] = f"was {before.focus}, now {after.focus}"
+    for k in ("window_title", "dialog", "selected_text", "selected_items"):
+        was, now = (before.context or {}).get(k), (after.context or {}).get(k)
+        if was != now:
+            out[k] = f"was {was or 'none'}, now {now or 'none'}"
+    b, a = targets(before), targets(after)
+    new, gone = [n for n in a if n not in b], [n for n in b if n not in a]
+    if new:
+        out["new_on_screen"] = new[:10] + ([f"and {len(new) - 10} more"] if len(new) > 10 else [])
+    if gone:
+        out["gone_from_screen"] = gone[:6] + ([f"and {len(gone) - 6} more"] if len(gone) > 6 else [])
+    return out
+
+
+def details_for(a: dict) -> set[str]:
+    """Questions about the details of the actions Jev leaned to without the picture."""
+    probs = (a.get("action") or {}).get("probabilities") or {}
+    return {DETAILS[k] for k, p in probs.items() if k in DETAILS and (p or 0.0) >= DETAIL_SHARE}
 
 
 def top(a: dict, name: str, minimum: float = 0.0) -> tuple[str | None, float]:
@@ -515,6 +618,13 @@ def finishes(a: dict, action: str, ranked: list) -> bool:
     return action == ranked[0][0] and decide.noul(a, "last_step") >= LAST
 
 
+def needed(a: dict) -> int:
+    """How many actions Jev is sure the command takes; MAX_STEPS when it isn't sure or says
+    four or more (then it is asked after each step whether the command is done)."""
+    n, p = decide.choice(a, "steps_needed")
+    return int(n) if n in ("1", "2", "3") and p >= STEPS_SURE else MAX_STEPS
+
+
 def best_sum(a: dict) -> tuple[str | None, float]:
     """The likeliest answer to `text` that is a sum written with symbols (for Calculator)."""
     probs = (a.get("text") or {}).get("probabilities") or {}
@@ -528,7 +638,7 @@ def support(a: dict, action: str, shot: mac_actions.Shot) -> float:
     """How sure Jev is of the details an action needs: its answer to that action's own
     question (which app, which key, what to click...). Used to rank the actions."""
     seen = 0.6 * decide.noul(a, "target_visible", 0.0)
-    if action in ("click", "double_click", "right_click"):
+    if action in ("click", "double_click", "right_click", "move_mouse"):
         return max(top(a, "target")[1], seen)
     if action == "drag":
         return min(max(top(a, "target")[1], seen), top(a, "drop_target")[1])
@@ -542,7 +652,7 @@ def support(a: dict, action: str, shot: mac_actions.Shot) -> float:
         return max((top(a, f"menu_{k}")[1] for k in range(len(menu_chunks(shot)))), default=0.0)
     if action in ("shortcut", "open_app", "open_folder", "system_key"):
         return top(a, action.replace("open_", ""))[1]
-    if action == "scroll":
+    if action in ("scroll", "nudge_mouse"):
         return top(a, "scroll_direction")[1]
     if action == "unclear":
         return 0.5  # when torn, rather try the likeliest real action
@@ -556,6 +666,20 @@ def rank(a: dict, shot: mac_actions.Shot, steps: list[str]) -> list[tuple[str, f
     out = [(act, p, p * support(a, act, shot)) for act, p in probs.items()
            if act in ACTIONS and p and not (act == "done" and not steps and p < DONE_FIRST)]
     return sorted(out, key=lambda x: -x[2]) or [("unclear", 0.0, 0.0)]
+
+
+def leans_to_look(a: dict) -> bool:
+    """Answers given without the screenshot lean to a step that finds something on screen,
+    or aren't sure what to do: ask again with the screenshot."""
+    probs = (a.get("action") or {}).get("probabilities") or {}
+    if not probs:
+        return True
+    best = max(probs, key=lambda k: probs[k] or 0.0)
+    if best == "scroll":  # the middle of the screen, unless one part of it was named
+        return decide.noul(a, "scroll_part") >= 0.5
+    on_screen = sum(probs.get(k) or 0.0 for k in LOOK_ACTIONS)
+    return (best in LOOK_ACTIONS or best == "unclear" or on_screen >= LOOK_SHARE
+            or (probs[best] or 0.0) < NOT_SURE)
 
 
 def menu_chunks(shot: mac_actions.Shot, size: int = 254) -> list[list[str]]:
@@ -574,6 +698,7 @@ class Pending:
     continuing: dict | None = None
     key: object = None
     finishes: bool = False  # Jev said this step finishes the command
+    need: int = MAX_STEPS   # how many steps Jev said the command takes
 
 
 # ---------------------------------------------------------------- the agent
@@ -587,10 +712,11 @@ class Brain:
         self.apps = sorted(list(apps)[:254], key=str.lower)  # a choice takes at most 255 options
         self.history: list[dict] = []  # earlier commands and what was done, newest last
         self.pool = ThreadPoolExecutor(1)     # looks at the screen while you talk
-        self.workers = ThreadPoolExecutor(3)  # text, elements and menus, read in parallel
+        self.workers = ThreadPoolExecutor(4)  # text, elements, menus, app context in parallel
         self._heard: tuple | None = None      # (text, answers, state, ms) of the last pause
         self.last: dict | None = None         # the last command: said, did, end time
         self.pending: Pending | None = None   # a risky step waiting for "yes"
+        self.pointer_placed = False           # the last action left the pointer on something
 
     def look(self) -> mac_actions.Shot:
         """Screenshot, the text on it, the front app's elements and menus (in parallel)."""
@@ -599,8 +725,10 @@ class Brain:
         lines = self.workers.submit(m.read_text, shot.full)
         elements = self.workers.submit(m.ui_elements)
         menus = self.workers.submit(m.menu_items)
+        context = self.workers.submit(m.app_context)
         shot.app, shot.focus = m.frontmost_app(), m.focused_field()
         shot.lines, shot.elements, shot.menus = lines.result(), elements.result(), menus.result()
+        shot.context = context.result()
         return shot
 
     def look_soon(self) -> Future:
@@ -610,16 +738,24 @@ class Brain:
 
     def ask(self, said: str, shot: mac_actions.Shot, steps: list[str], listen: bool = False,
             follow: dict | None = None, pending: Pending | None = None,
-            continuing: dict | None = None):
+            continuing: dict | None = None, look: bool = True, details: bool = True,
+            also: set | None = None, changed: dict | None = None):
+        """One fan-out request. With look=False the screenshot stays home: what is on screen
+        goes by name, and the questions that find a place in the picture are left out. With
+        details=False only LOOK_QUESTIONS are asked, and those named in `also` (the rest was
+        answered without the picture). `changed` says what looks different since the last step."""
         first = " (if they asked for several things, the first one)" if listen else ""
         state = {
             "what_the_user_said": said,
             "steps_already_done_for_this_command": steps or "none yet",
             "earlier_commands": self.history[-5:] or "none",
             "app_in_front": shot.app,
+            **(shot.context or {}),  # window title, selected text or items, a dialog in front
             "keyboard_focus": shot.focus,
             "screen": "`screen` is a screenshot of the user's display right now",
         }
+        if changed:
+            state["changes_after_the_last_step"] = changed
         if listen:
             state["note"] = ("A speech transcript taken when the user paused. They may not have "
                              "finished, and may have given several commands in a row.")
@@ -635,7 +771,12 @@ class Brain:
                                   "what the whole command asks: redo only what the first part "
                                   "got wrong or left out; don't repeat what was done right.")
         T = targets(shot)
-        names = {**{n: None for n in T}, "none": None}
+        here = self.mac.pointer(shot)
+        state["your_mouse_pointer"] = pointer_note(shot, here)
+        names = {**{n: None for n in T},
+                 HERE: f"the spot under your {_POINTER}: 'click here', 'click there', 'double-"
+                       "click it' right after moving the mouse",
+                 "none": None}
         lines = {**{n: None for n, t in T.items() if t.kind in ("text", "paragraph")}, "none": None}
         q: dict = {
             "action": {"type": "choice", "criteria": ACTIONS, "instructions":
@@ -648,8 +789,9 @@ class Brain:
             "target": {"type": "choice", "criteria": names, "instructions":
                        "Things on `screen`, named by label and kind (button, link, tab, item, "
                        "text field, checkbox, menu...; 'text' is a line of text read from the "
-                       "screen). If the next step clicks, double-clicks, right-clicks, drags or "
-                       "scrolls something, which one? none if it isn't listed."},
+                       "screen). If the next step clicks, double-clicks, right-clicks, drags, "
+                       "scrolls or moves the mouse to something, which one? none if it isn't "
+                       "listed."},
             "target_box": {"type": "box", "instructions":
                            "In `screen`: the thing the next step should click, drag, select or "
                            "scroll."},
@@ -673,10 +815,12 @@ class Brain:
             "times": {"type": "choice", "criteria": TIMES, "instructions":
                       "How many times should the key, media key or scroll be repeated? 1 "
                       "unless the user said how many."},
-            "scroll_direction": {"type": "choice", "instructions": "Which way to scroll?",
+            "scroll_direction": {"type": "choice", "instructions":
+                                 "Which way to scroll, or to move the mouse a short way?",
                                  "criteria": {"down": None, "up": None, "left": None,
                                               "right": None,
-                                              "none": "the next step doesn't scroll"}},
+                                              "none": "the next step doesn't scroll or "
+                                                      "move the mouse a short way"}},
             "scroll_amount": {"type": "score", "criteria": SCROLL_LEVELS,
                               "instructions": "How far to scroll?"},
             "risky": {"type": "noul", "instructions":
@@ -731,15 +875,16 @@ class Brain:
                                  "type ('sign in' on an empty sign-in form is done once a field "
                                  "is clicked)."}
         else:
-            q["steps_needed"] = {"type": "score", "criteria": STEP_LEVELS, "instructions":
+            q["steps_needed"] = {"type": "choice", "criteria": STEP_COUNTS, "instructions":
                                  f"How many separate actions does it take to do what the user "
-                                 f"said{first}? 'open Notes' is 1, 'click the next tab' is 1, "
+                                 f"said{first}? {ONE_ACTION} 'open Notes' is 1, 'click the next tab' is 1, "
                                  "'go to github.com' is 1, 'search the web for flights' is 1, "
-                                 "'save the document' is 1, "
+                                 "'save the document' is 1, 'move the mouse to Save' is 1, "
                                  "'select the second paragraph' is 1, '8 plus 5' or "
                                  "'times 2' in Calculator is 1 (the whole sum is typed at once), "
                                  "'copy the second paragraph' is 2 (select it, then copy), "
-                                 "'search Wikipedia for cats' is 3 (click the search box, type, "
+                                 "'find the word cat on this page' is 2 (open Find, then type "
+                                 "the word), 'search Wikipedia for cats' is 3 (click the search box, type, "
                                  "press Return)."}
         q["last_step"] = {"type": "noul", "instructions":
                           f"From what `screen` shows now{', after the steps already done' if steps else ''}, "
@@ -754,19 +899,27 @@ class Brain:
                           "'click the new note button'. No: 'copy the second paragraph' with "
                           "nothing selected yet (select it, then copy), 'search Wikipedia for "
                           "cats' (click the search box, type, press Return), or when nothing "
-                          "is left to do."}
+                          "is left to do. A media key, a key combination or a menu command that "
+                          "does what was asked is the last step; clicking into a field, or "
+                          "opening Find or a search box, is not when there are still words to "
+                          "type."}
         if listen:
             q["finished"] = {"type": "noul", "instructions":
                              "The user has finished speaking: what was said is a complete "
                              "command (or several) that says everything needed, not cut off "
                              "mid-sentence (if it continues the previous command, judge the two "
                              "together). Cut off: 'copy the second', 'open the', 'click on', "
-                             "'go to', 'type'. Complete: 'copy the second paragraph', "
+                             "'go to', 'type'. Complete: 'copy the second paragraph', 'copy that', "
                              "'open Notes', 'scroll down', 'go back', 'take a screenshot'."}
             q["has_command"] = {"type": "noul", "instructions":
                                 "What was said asks the computer to do something (open, click, "
-                                "type, scroll, go to, copy, search, yes to a question...). No "
-                                "for chatter, a question to a person, thinking aloud, or noise."}
+                                "type, scroll, go to, copy, search, yes to a question...). 'That', "
+                                "'it' or 'this' can mean what is selected: 'copy that', 'delete "
+                                "it', 'make this bold'. No for chatter, a question to a person, "
+                                "a question that asks to be told something rather than for "
+                                "something to be done (the agent can only act, it can't speak), "
+                                "thinking aloud, or noise. A sum is a command even when asked as "
+                                "a question: Calculator works it out ('what's 8 times 5')."}
             words = said.split()
             for k, i in enumerate(break_points(words)):
                 before, after = " ".join(words[:i]), " ".join(words[i:])
@@ -783,15 +936,64 @@ class Brain:
                                        "(no)? Yes: 'select the third' then 'paragraph'; 'type dear "
                                        "John' then 'I hope you are well'; 'open the' then "
                                        "'downloads folder'. No: 'open Notes' then 'make a new "
-                                       "note'; 'copy this' then 'paste it in Mail'."}
+                                       "note'; 'copy this' then 'paste it in Mail'; the same "
+                                       "request said again ('close the tab' then 'can you close "
+                                       "the tab'), which asks for it to be done again."}
             if pending:
+                q["has_command"]["instructions"] += (
+                    " A plain answer to the agent's question ('no', 'wait', 'don't', 'cancel', "
+                    "'never mind') is not a command.")
                 q["confirms"] = {"type": "noul", "instructions":
                                  f"The agent asked the user to say yes before it would "
                                  f"{pending.desc}. Does «{said}» say yes, go ahead ('yes', 'do "
                                  "it', 'go ahead', 'send it')? No for 'no', 'wait', 'cancel' or "
                                  "anything else."}
+        if self.pointer_placed:  # asked only then, so no other request changes
+            q["at_pointer"] = {"type": "noul", "instructions":
+                               f"The user means the spot under your {_POINTER} ('here', "
+                               "'there', 'at the pointer'): the next step clicks, scrolls, or "
+                               "drops what it drags right at that spot."}
+        if not look:
+            state["screen"] = ("not sent this time: the things on the user's screen that have a "
+                               "name or text are listed in things_on_screen, top to bottom")
+            state["things_on_screen"] = list(targets(shot))[:ON_SCREEN_LIMIT] or "none readable"
+            # a model that takes no pictures picks what to click by name in every request
+            drop = PICTURE_QUESTIONS if self.jev.sees else {"target_box", "target_visible"}
+            q = {k: v for k, v in q.items() if k not in drop}
+            q["scroll_part"] = {"type": "noul", "instructions":
+                                "If the next step scrolls: the user named one part of the screen "
+                                "to scroll in (a sidebar, list, panel or pane), not just the "
+                                "page or window."}
+            q = json.loads(json.dumps(q).replace("`screen`", "the screen"))
+            return self.jev.ask(state, q), state
+        if not details:
+            also = also or set()
+            q = {k: v for k, v in q.items() if k in LOOK_QUESTIONS or k in also
+                 or ("menu_" in also and k.startswith("menu_"))}
         a = self.jev.ask(state, q, {"screen": Image(shot.jpeg_b64, shot.width, shot.height)})
         return a, state
+
+    def must_look(self, a: dict, command: str, steps: list[str], shot: mac_actions.Shot,
+                  continuing: dict | None, done: set, need: int | None) -> bool:
+        """After answers without the screenshot: does the next step need Jev to see it? Yes
+        when Jev leans to a step that finds something on screen, isn't sure what to do, or
+        none of its answers make a step that can be carried out."""
+        if not self.jev.sees:  # it can't: it picks things by name instead
+            return False
+        if steps and decide.noul(a, "command_done") >= DONE:
+            return False
+        if leans_to_look(a):
+            return True
+        ranked = rank(a, shot, steps)
+        action, conf, _ = ranked[0]
+        if action == "done":
+            return False
+        if action == "unclear" or conf < NOT_SURE:
+            return True
+        if need is None:
+            need = needed(a)
+        _, do, *_ = self.choose(ranked, a, command, steps, shot, continuing, done, need)
+        return isinstance(do, str) and do.startswith("stopped")
 
     def refine(self, said: str, steps: list[str], shot: mac_actions.Shot, b: dict) -> dict:
         """Small target: look again at a zoomed-in crop around it for a precise position."""
@@ -828,7 +1030,8 @@ class Brain:
         if self._heard and self._heard[0] == heard:  # same words as at the last pause
             _, a, state, ms = self._heard
         else:
-            a, state = self.ask(said, shot, [], listen=True, follow=follow, pending=pending)
+            a, state = self.ask(said, shot, [], listen=True, follow=follow, pending=pending,
+                                look=False)
             ms = self.jev.last_ms
             self._heard = (heard, a, state, ms)
         fin, has = decide.noul(a, "finished"), decide.noul(a, "has_command")
@@ -854,17 +1057,25 @@ class Brain:
                                "result": result}, shot)
                 if result.startswith("failed"):
                     self._remember(pending.command, pending.steps + [f"{pending.desc}: {result}"])
-                elif pending.finishes:
+                elif pending.finishes or len(pending.steps) + 1 >= pending.need:
                     self._remember(pending.command, pending.steps + [pending.desc])
                 else:
                     time.sleep(0.15)  # let the screen update
                     self.run(pending.command, continuing=pending.continuing, confirmed=True,
-                             steps=pending.steps + [pending.desc], done={pending.key})
+                             steps=pending.steps + [pending.desc], done={pending.key},
+                             need=pending.need)
                 return True
             if fin >= FINISHED or final:
                 print(f"    Not confirmed, so I didn't {pending.desc}.")
-                self.pending = None
+                self.pending = self.last = None  # what comes next is not more of that command
+                if self.history and self.history[-1]["said"] == pending.command:
+                    self.history[-1] = {"said": pending.command, "did": pending.steps + [
+                        f"did not {pending.desc}: the user said no"]}
                 joins = 0.0  # the reply was about that step, not more of the command
+                if has < HAS_COMMAND:  # just "no": dealt with, or the same words come back
+                    self._heard = None
+                    self.log.save({**record, "decision": f"declined: {pending.desc}"}, shot)
+                    return True
 
         if joins < CONTINUES and has < HAS_COMMAND:
             print(f"  … [{ms:.0f} ms] {said!r}: not a command ({has:.2f})")
@@ -886,7 +1097,10 @@ class Brain:
         for n, command in enumerate(commands, 1):
             if len(commands) > 1:
                 print(f"  command {n}/{len(commands)}: {command}")
-            if not self.run(command, shot if n == 1 else None, first=(a, state, ms) if n == 1 else None):
+            # answers about the whole of what was said are only reused when it is one command:
+            # with several, they mix them up ('open Firefox. close the tab' pressed cmd+w first)
+            if not self.run(command, shot if n == 1 else None,
+                            first=(a, state, ms) if len(commands) == 1 else None):
                 if n < len(commands):
                     print("  Stopped; the rest of what you said was not done.")
                 break
@@ -900,22 +1114,33 @@ class Brain:
 
     def run(self, command: str, shot: mac_actions.Shot | None = None, first=None,
             continuing: dict | None = None, confirmed: bool = False,
-            steps: list[str] | None = None, done: set | None = None) -> bool:
+            steps: list[str] | None = None, done: set | None = None,
+            need: int = MAX_STEPS) -> bool:
         """Carry out one command. Returns False if it stopped without finishing. After a "yes"
         it carries on from `steps` (already done) without asking again (`confirmed`)."""
         start = time.time()
         steps = list(steps or [])
         shot = shot or self.look()
-        need, ok, done = MAX_STEPS, True, set(done or ())
+        ok, done = True, set(done or ())
+        changed = None  # what looks different since the last step
         for step in range(len(steps), MAX_STEPS):
+            # First without the screenshot; it goes up only when the step needs Jev to see it
             if step == 0 and first:
-                a, state, ms = first
+                a, state, ms = first  # asked at the pause in speech
             else:
-                a, state = self.ask(command, shot, steps, continuing=continuing)
+                a, state = self.ask(command, shot, steps, continuing=continuing, look=False,
+                                    changed=changed)
                 ms = self.jev.last_ms
+            looked = self.must_look(a, command, steps, shot, continuing, done,
+                                    need if step else None)
+            if looked:
+                seen, state = self.ask(command, shot, steps, continuing=continuing, details=False,
+                                       also=details_for(a), changed=changed)
+                a, ms = {**a, **seen}, ms + self.jev.last_ms
             ranked = rank(a, shot, steps)
             action, conf, _ = ranked[0]
             record = {"kind": "step", "said": command, "step": step + 1, "ms": round(ms),
+                      "looked": looked,
                       "action": action, "confidence": conf, "state": state, "answers": a,
                       "ranked": [(x, round(p, 2), round(sc, 2)) for x, p, sc in ranked[:4]]}
             if step and decide.noul(a, "command_done") >= DONE:
@@ -923,8 +1148,7 @@ class Brain:
                 self.log.save({**record, "result": "done"}, shot)
                 break
             if step == 0:
-                n, p = decide.level(a, "steps_needed")
-                need = min(MAX_STEPS, n + 1) if n is not None and p >= STEPS_SURE else MAX_STEPS
+                need = needed(a)
             print(f"  [{ms:.0f} ms] {action} ({conf:.2f})" + (
                 f", {need} action{'s' * (need > 1)} needed" if step == 0 and need < MAX_STEPS else ""))
             if action == "done":
@@ -951,7 +1175,8 @@ class Brain:
                         result = do
                     elif not confirmed and decide.noul(a, "risky") >= RISKY:
                         self.pending = Pending(command, desc, do, time.time(), list(steps),
-                                               continuing, key, finishes(a, action, ranked))
+                                               continuing, key, finishes(a, action, ranked),
+                                               need)
                         result = f"waiting for yes: {desc}"
                         print(f"    «{command}» can't be taken back (next: {desc}). "
                               "Say 'yes' to go ahead.")
@@ -960,6 +1185,7 @@ class Brain:
                             print(f"    ({ranked[0][0]} can't be done; {action} instead)")
                         try:
                             result = do()
+                            self.pointer_placed = action in POINTER_ACTIONS
                         except BaseException as e:  # Ctrl-C, or a test stopping it: keep the record
                             if not isinstance(e, (ValueError, RuntimeError, KeyError)):
                                 self.log.save({**record, "did": desc,
@@ -979,7 +1205,8 @@ class Brain:
                 break
             # let the screen update; a web page needs longer before it shows what it is
             time.sleep(1.0 if action in ("go_to_website", "web_search") else 0.15)
-            shot = self.look()
+            before, shot = shot, self.look()
+            changed = changes(before, shot)
         else:
             print("    Too many steps, stopped.")
             ok = False
@@ -1091,13 +1318,31 @@ class Brain:
         def at(p):
             return action, (round(p[0], 2), round(p[1], 2))
 
+        if action == "nudge_mouse":
+            way, _ = decide.choice(a, "scroll_direction")
+            if way not in NUDGES:
+                return "stopped: which way?", None, {}, "move the mouse"
+            here = m.pointer(shot)
+            if here is None:
+                return "stopped: the mouse pointer is on another display", None, {}, "move the mouse"
+            x, y = here
+            d, (dx, dy) = NUDGE * self.times(a), NUDGES[way]
+            p = (min(1.0, max(0.0, x + dx * d)), min(1.0, max(0.0, y + dy * d)))
+            marks["point"] = p
+            return (lambda: m.move_mouse(shot, *p)), at(p), marks, f"move the mouse {way}"
+
         if action == "scroll":
             direction, _ = decide.choice(a, "scroll_direction")
             direction = direction if direction in ("up", "down", "left", "right") else "down"
             n, _ = decide.level(a, "scroll_amount")
             lines = SCROLL_LINES[min(3, max(0, n if n is not None else 1))] * self.times(a)
             name, c = decide.choice(a, "target")
-            if name in T and c >= TARGET_SURE:
+            here = None
+            if decide.noul(a, "at_pointer") >= AT_POINTER or (name == HERE and c >= PICK_SURE):
+                here = m.pointer(shot)  # 'scroll down here' (None: on another display)
+            if here is not None:
+                p = here
+            elif name in T and c >= TARGET_SURE:
                 p = T[name].center
             elif b and visible >= 0.5:
                 p = ((b["left"] + b["right"]) / 2, (b["top"] + b["bottom"]) / 2)
@@ -1134,17 +1379,28 @@ class Brain:
             marks["drag"] = (start, end)
             return (lambda: m.drag(shot, start, end)), at(start), marks, "select text"
 
-        p, what = self.locate(a, "target", command, steps, shot, b, visible, marks, b_sure)
+        name, c = decide.choice(a, "target")
+        if name == HERE and c >= PICK_SURE:
+            p, what = m.pointer(shot), "the spot under the pointer"
+        else:
+            p, what = self.locate(a, "target", command, steps, shot, b, visible, marks, b_sure)
         if p is None:
             return "stopped: I can't see that on screen", None, marks, f"{action.replace('_', ' ')}"
         marks["point"] = p
         if action == "drag":
             dest, c = decide.choice(a, "drop_target")
-            if dest not in T or c < TARGET_SURE:
+            if dest in T and c >= TARGET_SURE:
+                q, onto = T[dest].center, dest
+            elif (dest == HERE and c >= PICK_SURE) or decide.noul(a, "at_pointer") >= AT_POINTER:
+                q, onto = m.pointer(shot), "the spot under the pointer"  # 'drag report.pdf there'
+            else:
+                q = None
+            if q is None or (abs(q[0] - p[0]) < 0.01 and abs(q[1] - p[1]) < 0.01):
                 return "stopped: where should it go?", None, marks, f"drag {what}"
-            q = T[dest].center
             marks["drag"] = (p, q)
-            return (lambda: m.drag(shot, p, q, slow=True)), at(p), marks, f"drag {what} onto {dest}"
+            return (lambda: m.drag(shot, p, q, slow=True)), at(p), marks, f"drag {what} onto {onto}"
+        if action == "move_mouse":
+            return (lambda: m.move_mouse(shot, *p)), at(p), marks, f"move the mouse to {what}"
         if action == "double_click":
             return (lambda: m.click(shot, *p, count=2)), at(p), marks, f"double-click {what}"
         if action == "right_click":
@@ -1249,18 +1505,38 @@ def voice_loop(brain: Brain) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Control your Mac by voice or text, with Jev.")
+    p = argparse.ArgumentParser(description="Control your Mac by voice or text, with a "
+                                            "decision model (Jev, or an open model on this Mac).")
     p.add_argument("--voice", action="store_true", help="speak commands instead of typing them")
+    p.add_argument("--local", action="store_true",
+                   help=f"use an open decision model on this Mac, served by Ollaya at "
+                        f"{decide.LOCAL} (model {decide.LOCAL_MODEL} unless --model or "
+                        "DECISIONS_MODEL says; JEV_URL and JEV_MODEL, the old names, work too)")
+    p.add_argument("--url", help="the decisions endpoint of another Jev-compatible server")
+    p.add_argument("--model", help="the decision model's name")
     p.add_argument("command", nargs="*", help="run one command and exit")
     args = p.parse_args()
 
+    if args.local:  # DECISIONS_URL and DECISIONS_MODEL still apply, but only on this Mac
+        url = args.url or decide.ENV_URL or decide.LOCAL
+        model = args.model or decide.ENV_MODEL or decide.LOCAL_MODEL
+    else:
+        url, model = args.url or decide.URL, args.model or decide.MODEL
     try:
-        key = decide.api_key()
+        decide.check_url(url)
+        if args.local and not decide.on_this_mac(url):
+            raise SystemExit(f"--local keeps everything on this Mac, but the decisions URL (from "
+                             f"{'--url' if args.url else decide.ENV_URL_NAME}) is {url}. Leave "
+                             "out --local to use it.")
+        key = decide.api_key(url)
+        jev = Jev(key, url, model)
     except decide.DecisionError as e:
         raise SystemExit(str(e))
-    if not key:
+    if not key and decide.on_openrouter(url):
         raise SystemExit("No API key. Store your OpenRouter key in the Keychain (it will ask):\n"
-                         f'  security add-generic-password -a "$USER" -s {decide.KEYCHAIN_SERVICE} -w')
+                         f'  security add-generic-password -a "$USER" -s {decide.KEYCHAIN_SERVICE} -w\n'
+                         "Or run an open decision model on this Mac instead: see --local in the "
+                         "README.")
     missing = [n for n, ok in (("Screen Recording", mac_actions.screen_recording_ok()),
                                ("Accessibility", mac_actions.accessibility_ok())) if not ok]
     if missing:
@@ -1268,8 +1544,10 @@ def main() -> None:
                          "you run this from (Terminal, iTerm, or Claude for its terminal panel) in "
                          "System Settings > Privacy & Security, then quit and reopen that app.")
     log = StepLog()
-    brain = Brain(Jev(key), log)
-    print(f"Decision model: {decide.MODEL}")
+    brain = Brain(jev, log)
+    mac_actions.show_pointer()  # the big gold arrow: the agent's own pointer
+    print(f"Decision model: {model}" + ("" if decide.on_openrouter(url) else f" at {jev.host}")
+          + ("" if jev.sees else " (it gets no screenshots: it picks what to click by name)"))
     if log.dir:
         print(f"Saving screenshots and decisions to logs/{log.dir.rsplit('/', 1)[-1]}/ "
               "(AGENT_LOG=0 turns this off)")

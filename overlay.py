@@ -5,7 +5,8 @@ per line on stdin, positions in screen points from the top-left of the main disp
     {"to": [x, y]}                     glide the tip there
     {"click": [x, y], "n": 2}          glide there, then a ripple for each click
     {"click": [x, y], "button": "right"}
-    {"drag": [[x0, y0], [x1, y1]]}     glide to the start, then slowly to the end
+    {"drag": [[x0, y0], [x1, y1]], "secs": 0.8}
+                                       glide to the start, then slowly to the end (in secs)
     {"hide": true} / {"show": true}
 It quits when stdin closes, so it never outlives the agent; the agent starts it in a session
 of its own, so Ctrl-C in the terminal reaches only the agent. Clicks pass straight through the
@@ -150,7 +151,8 @@ class Pointer(Foundation.NSObject):
                                msg.get("button") == "right"))
         elif "drag" in msg:
             (x0, y0), (x1, y1) = msg["drag"]
-            self.queue += [(x0, y0, GLIDE_S, 1, False), (x1, y1, DRAG_S, 0, False)]
+            self.queue += [(x0, y0, GLIDE_S, 1, False),
+                           (x1, y1, float(msg.get("secs") or DRAG_S), 0, False)]
         self.window.orderFrontRegardless()
         if self.timer is None:
             self.timer = Foundation.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(

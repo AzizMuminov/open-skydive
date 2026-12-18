@@ -10,6 +10,8 @@ real apps, where they have no label.
 
 from __future__ import annotations
 
+import html
+
 CSS = """
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { width: 1440px; height: 900px; overflow: hidden; }
@@ -129,22 +131,72 @@ FILES = {
                   ("Notes.txt", "txt", "f-notes"), ("Vacation.jpg", "jpg", "f-vacation")],
     "Downloads": [("Invoice March.pdf", "pdf", "f-invoice"), ("setup.dmg", "dmg", "f-setup"),
                   ("IMG_2041.HEIC", "heic", "f-img"), ("Archive.zip", "zip", "f-archive")],
+    "Pictures": [("Family", "folder", "f-family"), ("Beach.jpg", "jpg", "f-beach"),
+                 ("Birthday.mov", "mov", "f-birthday"), ("Cat.png", "png", "f-cat")],
 }
+KINDS = {"folder": "Folder", "pdf": "PDF document", "xlsx": "Microsoft Excel workbook", "txt": "Plain Text",
+         "jpg": "JPEG image", "heic": "HEIF image", "png": "PNG image", "mov": "QuickTime movie",
+         "zip": "ZIP archive", "dmg": "Disk Image"}
+
+
+FILE_COLORS = {"pdf": "#e5534b", "xlsx": "#2e9e5b", "jpg": "#8a63d2", "heic": "#8a63d2", "zip": "#8a8a90",
+               "dmg": "#6d6d75", "txt": "#5b5b60", "png": "#8a63d2", "mov": "#d6455d"}
 
 
 def file_icon(kind: str) -> str:
     if kind == "folder":
         return ('<svg viewBox="0 0 64 52" width="64" height="52"><path d="M2 8a4 4 0 0 1 4-4h16l6 6h30a4 4 0 0 1 4 4v32a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4z" fill="#5fb0f5"/>'
                 '<path d="M2 16h60v30a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4z" fill="#7cc2fa"/></svg>')
-    color = {"pdf": "#e5534b", "xlsx": "#2e9e5b", "jpg": "#8a63d2", "heic": "#8a63d2",
-             "zip": "#8a8a90", "dmg": "#6d6d75", "txt": "#5b5b60"}.get(kind, "#5b5b60")
+    color = FILE_COLORS.get(kind, "#5b5b60")
     return (f'<svg viewBox="0 0 48 60" width="48" height="60"><path d="M4 2h28l12 12v42a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" fill="#fff" stroke="#c9c9ce"/>'
             f'<path d="M32 2v12h12" fill="#ececf0" stroke="#c9c9ce"/>'
             f'<rect x="6" y="40" width="36" height="12" rx="3" fill="{color}"/>'
             f'<text x="24" y="49.5" font-size="8" font-weight="700" fill="#fff" text-anchor="middle" font-family="-apple-system">{kind.upper()}</text></svg>')
 
 
-def finder(folder: str = "Documents", selected: str = "", new: bool = False) -> str:
+def mini_icon(kind: str) -> str:
+    """A file's icon in a list row."""
+    if kind == "folder":
+        return ('<svg viewBox="0 0 20 16" width="18" height="15"><path d="M1 3a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1z" fill="#6cb8f7"/></svg>')
+    return (f'<svg viewBox="0 0 14 18" width="13" height="17"><path d="M1 1h8l4 4v12H1z" fill="#fff" stroke="#b9b9be"/>'
+            f'<rect x="2" y="11" width="10" height="4" rx="1" fill="{FILE_COLORS.get(kind, "#5b5b60")}"/></svg>')
+
+
+def file_list(entries: list, selected: str = "") -> str:
+    """Finder's list view: one row per file, with its date, size and kind."""
+    dates = ["Today at 09:12", "Yesterday at 17:40", "14 Dec 2026 at 11:05", "12 Dec 2026 at 16:22",
+             "9 Dec 2026 at 08:47", "2 Dec 2026 at 19:30"]
+    head = ('<div style="display:flex;height:26px;align-items:center;padding:0 16px;font-size:12px;color:#6e6e73;border-bottom:1px solid #e3e3e6">'
+            '<span style="flex:none;width:290px">Name</span><span style="flex:none;width:175px">Date Modified</span>'
+            '<span style="flex:none;width:70px;text-align:right">Size</span><span style="padding-left:28px">Kind</span></div>')
+    rows = "".join(
+        f'<div id="{fid}" data-ax="item|{name}" style="display:flex;height:26px;align-items:center;padding:0 16px;font-size:13px;white-space:nowrap;'
+        f'{"background:#2f7cf6;color:#fff" if fid == selected else "background:#f4f4f6" if k % 2 else ""}">'
+        f'<span style="flex:none;width:290px;display:flex;align-items:center;gap:8px">{mini_icon(kind)}{name}</span>'
+        f'<span style="flex:none;width:175px;color:#6e6e73">{dates[k % len(dates)]}</span>'
+        f'<span style="flex:none;width:70px;text-align:right;color:#6e6e73">{"--" if kind == "folder" else f"{(k * 337 + 48) % 900 + 12} KB"}</span>'
+        f'<span style="padding-left:28px;color:#6e6e73">{KINDS.get(kind, "Document")}</span></div>'
+        for k, (name, kind, fid) in enumerate(entries))
+    return f'<div style="padding:4px 0">{head}{rows}</div>'
+
+
+def tab_bar(tabs: list, front: str) -> str:
+    """macOS window tabs (Finder, Terminal): equal widths across the window, the one in front
+    lighter, then the New Tab button."""
+    cells = "".join(
+        f'<div id="{tid}" data-ax="tab|{t}"{' data-state="in front"' if tid == front else ''} style="flex:1;min-width:0;height:28px;'
+        f'display:flex;align-items:center;justify-content:center;font-size:12px;border-right:1px solid #c9c9ce;'
+        f'{"background:#f6f6f8;color:#1d1d1f;font-weight:600" if tid == front else "color:#5b5b60"}">{t}</div>'
+        for tid, t in tabs)
+    return ('<div style="display:flex;flex:none;height:29px;background:#dcdce1;border-top:1px solid #c9c9ce;border-bottom:1px solid #c9c9ce">'
+            f'{cells}<div id="newtab" data-ax="button|New Tab" style="width:34px;display:grid;place-items:center;color:#5b5b60">'
+            f'<svg viewBox="0 0 20 20" style="width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8">{I["plus"]}</svg></div></div>')
+
+
+def finder(folder: str = "Documents", selected: str = "", new: bool = False, tabs: list = (),
+           view: str = "icons", moved_in: list = ()) -> str:
+    """A Finder window on `folder`. tabs: the folders open in its tabs (`folder` in front);
+    view: "icons" or "list"; moved_in: ids of files from other folders now in this one."""
     side = [("AirDrop", "airdrop"), ("Recents", "clock"), ("Applications", "app"),
             ("Desktop", "desktop"), ("Documents", "doc"), ("Downloads", "download")]
     items = "".join(
@@ -154,21 +206,27 @@ def finder(folder: str = "Documents", selected: str = "", new: bool = False) -> 
     items += '<h6>Tags</h6><div class="it"><i style="width:10px;height:10px;border-radius:50%;background:#ff5f57;display:block"></i>Red</div>'
     renaming = ('background:#fff;color:#1d1d1f;outline:3px solid #a9cdfb;border-radius:3px'
                 '"><span style="background:#b3d7ff')  # a new folder's name, selected for typing
+    entries = (FILES[folder] + [e for f in FILES.values() for e in f if e[2] in moved_in]
+               + ([("untitled folder", "folder", "f-untitled")] if new else []))
     files = "".join(
         f'<div id="{fid}" data-ax="item|{name}" style="width:120px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 0">'
         f'<div style="height:64px;display:flex;align-items:end;{"background:#dcdce2;border-radius:6px;padding:2px 6px" if fid in (selected, "f-untitled") else ""}">{file_icon(kind)}</div>'
         f'<span style="font-size:12px;text-align:center;padding:1px 5px;border-radius:4px;{renaming if fid == "f-untitled" else "background:#2f7cf6;color:#fff" if fid == selected else ""}">{name}</span>'
         f'{"</span>" if fid == "f-untitled" else ""}</div>'
-        for name, kind, fid in FILES[folder] + ([("untitled folder", "folder", "f-untitled")] if new else []))
+        for name, kind, fid in entries)
     bar = (f'<div class="bar" style="background:#f6f6f8">{btn("back", "Back", "back")}{btn("forward", "Forward", "forward")}'
            f'<span class="title">{folder}</span><div class="grow"></div>'
            f'{btn("grid", "View as Icons", "view-icons")}{btn("list", "View as List", "view-list")}'
            f'{btn("share", "Share", "share")}{btn("tag", "Edit Tags", "tags")}{btn("more", "Action", "action")}'
            f'{btn("search", "Search", "search")}</div>')
+    if tabs:
+        bar += tab_bar([(f"tab-{t.lower()}", t) for t in tabs], f"tab-{folder.lower()}")
+    content = (file_list(entries, selected) if view == "list" else
+               f'<div style="display:flex;flex-wrap:wrap;align-content:flex-start;gap:10px 18px;padding:20px 24px">{files}</div>')
     inner = (f'<div style="display:flex;flex:1;min-height:0"><div class="side" style="width:190px;padding-top:18px">'
              f'{LIGHTS}<h6 style="padding-top:22px">Favourites</h6>{items}</div>'
              f'<div style="flex:1;display:flex;flex-direction:column">{bar}'
-             f'<div style="display:flex;flex-wrap:wrap;align-content:flex-start;gap:10px 18px;padding:20px 24px">{files}</div></div></div>')
+             f'{content}</div></div>')
     return page(menubar("Finder", ["File", "Edit", "View", "Go", "Window", "Help"])
                 + window(190, 80, 980, 600, inner))
 
@@ -295,11 +353,11 @@ WEBMAIL = """
 
 
 def browser(content: str = "wiki", tab: str = "tab-flavour", url: str = "en.wikipedia.org/wiki/Flavour",
-            selected: str = "", app: str = "Safari", closed: str = "") -> str:
+            selected: str = "", app: str = "Safari", closed: str = "", more_tabs: list = ()) -> str:
     body = {"wiki": WIKI % ((svg("search"),) + tuple(";background:#b4d5fe" if selected == f"p{i}" else "" for i in (1, 2, 3))),
             "results": RESULTS, "login": LOGIN, "newtab": NEWTAB, "blank": "",
             "anyresults": RESULTS_ANY, "videos": VIDEOS % (svg("search"),), "webmail": WEBMAIL}[content]
-    tabs = [t for t in TABS if t[0] != closed]
+    tabs = [t for t in TABS if t[0] != closed] + list(more_tabs)
     if content == "newtab":
         tabs.append(("tab-new", "Start Page"))
         tab = "tab-new"
@@ -473,6 +531,48 @@ def desktop() -> str:
     return page(menubar("Finder", ["File", "Edit", "View", "Go", "Window", "Help"]) + finder_backdrop())
 
 
+# ---------------------------------------------------------------- Terminal, with tabs
+
+TERM_TABS = [("tab-shell", "projects — zsh"), ("tab-server", "site — npm run dev"),
+             ("tab-logs", "logs — tail -f app.log")]
+NEW_TERM_TAB = ("tab-new", "~ — zsh")  # a tab just opened
+TERM_TEXT = {
+    "tab-shell": ["Last login: Wed Dec 16 09:12:44 on ttys002",
+                  "anna@Annas-Mac projects % ls",
+                  "notes.md        site            todo.txt        website.zip",
+                  "anna@Annas-Mac projects % git status",
+                  "On branch main",
+                  "nothing to commit, working tree clean",
+                  "anna@Annas-Mac projects % "],
+    "tab-server": ["anna@Annas-Mac site % npm run dev", "", "> site@1.0.0 dev", "> node server.js", "",
+                   "Server listening on http://localhost:3000",
+                   "GET / 200 14 ms", "GET /about 200 6 ms", "GET /favicon.ico 404 2 ms"],
+    "tab-logs": ["anna@Annas-Mac logs % tail -f app.log",
+                 "09:40:12 INFO  worker started (pid 4121)",
+                 "09:40:15 INFO  synced 24 orders",
+                 "09:41:02 WARN  slow query: 1.8 s (orders by date)",
+                 "09:41:30 ERROR payment service timed out after 30 s",
+                 "09:41:31 INFO  retrying payment in 5 s"],
+    "tab-new": ["Last login: Wed Dec 16 10:41:03 on ttys004", "anna@Annas-Mac ~ % "],
+}
+
+
+def terminal(front: str = "tab-shell", tabs: list = TERM_TABS, text: dict = TERM_TEXT) -> str:
+    """A Terminal window with tabs, `front` in front: its title, then what its shell shows (a
+    block cursor after a prompt waiting for a command)."""
+    lines = text[front]
+    cursor = ('<span style="display:inline-block;width:8px;height:16px;background:#1d1d1f;vertical-align:-3px"></span>'
+              if lines[-1].endswith(("% ", "$ ", ">>> ")) else "")
+    inner = (f'<div class="bar" style="height:30px;justify-content:center;position:relative;border-bottom:none">'
+             f'<div style="position:absolute;left:12px">{LIGHTS}</div><b style="font-size:13px">{dict(tabs)[front]} — 112×34</b></div>'
+             + tab_bar(tabs, front)
+             + f'<div id="term" data-ax="text area|shell" style="flex:1;padding:6px 10px;font:13px/1.45 Menlo, monospace;'
+               f'white-space:pre;background:#fff;color:#1d1d1f">{html.escape(chr(10).join(lines))}{cursor}</div>')
+    return page(menubar("Terminal", ["Shell", "Edit", "View", "Window", "Help"]) + window(150, 70, 1140, 720, inner))
+
+
+FINDER_TABS = ["Documents", "Downloads", "Pictures"]
+
 SCREENS = {
     "desktop": desktop(),
     "finder": finder(),
@@ -515,4 +615,19 @@ SCREENS = {
     "settings": settings(),
     "spotlight": spotlight(),
     "spotlight_budget": spotlight("budget"),
+    # a Finder window with three tabs (each tab's folder in front), and the first in list view
+    "finder_tabs": finder(tabs=FINDER_TABS),
+    "finder_tabs_downloads": finder("Downloads", tabs=FINDER_TABS),
+    "finder_tabs_pictures": finder("Pictures", tabs=FINDER_TABS),
+    "finder_tabs_list": finder(tabs=FINDER_TABS, view="list"),
+    # <tab's screen>_<file>: the file was dragged onto that tab, so it is in that folder now
+    "finder_tabs_downloads_report": finder("Downloads", tabs=FINDER_TABS, moved_in=["f-report"]),
+    # Terminal with three tabs, and with a fourth one just opened
+    "terminal": terminal(),
+    "terminal_server": terminal("tab-server"),
+    "terminal_logs": terminal("tab-logs"),
+    "terminal_new": terminal("tab-new", TERM_TABS + [NEW_TERM_TAB]),
+    "terminal_new_shell": terminal("tab-shell", TERM_TABS + [NEW_TERM_TAB]),
+    "terminal_new_server": terminal("tab-server", TERM_TABS + [NEW_TERM_TAB]),
+    "terminal_new_logs": terminal("tab-logs", TERM_TABS + [NEW_TERM_TAB]),
 }

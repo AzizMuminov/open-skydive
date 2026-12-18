@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import plistlib
 import re
@@ -175,9 +176,13 @@ def app_context() -> dict:
         app = AX.AXUIElementCreateApplication(pid)
         win = _get(app, "AXFocusedWindow") or _get(app, "AXMainWindow")
         if win is not None:
-            title, sub, kids = _attrs(win, ["AXTitle", "AXSubrole", "AXChildren"])
+            title, sub, kids, pos, size = _attrs(win, ["AXTitle", "AXSubrole", "AXChildren",
+                                                       "AXPosition", "AXSize"])
             if title:
                 out["window_title"] = _clip(str(title), 100)
+            frame = _frame(pos, size)
+            if frame:
+                out["window_frame"] = frame  # where an unnamed scroll goes; not sent to Jev
             sheet = next((k for k in kids or [] if _get(k, "AXRole") == "AXSheet"), None)
             if sheet is not None:
                 out["dialog"] = _dialog(sheet, "sheet")
@@ -222,15 +227,18 @@ BROWSERS = {"Safari", "Google Chrome", "Firefox", "Arc", "Microsoft Edge", "Brav
             "Safari Technology Preview", "Firefox Developer Edition", "Comet", "Dia"}
 
 
-def open_url(url: str) -> str:
-    """Open a web page in the browser in front (a new tab), else in the default browser."""
-    front = frontmost_app()
-    cmd = ["open", "-a", front, url] if front in BROWSERS else ["open", url]
+def open_url(url: str, browser: str | None = None) -> str:
+    """Open a web page in a new tab of `browser` (launched if need be, and brought to the
+    front), else of the browser in front, else in the default browser."""
+    if not browser:
+        front = frontmost_app()
+        browser = front if front in BROWSERS else None
+    cmd = ["open", "-a", browser, url] if browser else ["open", url]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     time.sleep(0.6)
     if proc.returncode:
         return f"Failed: {proc.stderr.strip()}"
-    return f"Opened {url} in {front if front in BROWSERS else 'the default browser'}."
+    return f"Opened {url} in {browser or 'the default browser'}."
 
 
 FOLDERS = {"Desktop": "~/Desktop", "Documents": "~/Documents", "Downloads": "~/Downloads",
@@ -269,6 +277,7 @@ class Shot:
     app: str = ""                              # app in front when it was taken
     focus: str = ""                            # what had keyboard focus (focused_field())
     context: dict = field(default_factory=dict)  # what the app says of itself (app_context())
+    window: tuple | None = None                # its front window (fractions), from app_context()
 
     def to_screen(self, fx: float, fy: float) -> tuple[float, float]:
         x, y, w, h = self.bounds
@@ -413,13 +422,13 @@ def click(shot: Shot, fx: float, fy: float, button: str = "left", count: int = 1
     """Move the pointer there and click (count 2 = double-click, 3 = triple-click)."""
     _need_ax()
     x, y = _point(shot, fx, fy)
-    _went(x, y, {"click": [x, y], "n": count, "button": button})
+    wait = _went(x, y, {"click": [x, y], "n": count, "button": button})
     if button == "right":
         down, up, btn = Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight
     else:
         down, up, btn = Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft
     _mouse(Quartz.kCGEventMouseMoved, x, y, btn)
-    time.sleep(0.05)
+    time.sleep(max(0.05, wait))  # pressed when the gold arrow gets there, not before
     for n in range(1, count + 1):
         _mouse(down, x, y, btn, n)
         time.sleep(0.03)
@@ -437,17 +446,19 @@ def drag(shot: Shot, start: tuple[float, float], end: tuple[float, float],
     _need_ax()
     x0, y0 = _point(shot, *start)
     x1, y1 = _point(shot, *end)
-    _went(x1, y1, {"drag": [[x0, y0], [x1, y1]]})
+    moves, pause, step = (30, 0.25, 0.02) if slow else (12, 0.0, 0.012)
+    # the arrow glides to the start, then to the end as long as the real drag takes
+    wait = _went(x1, y1, {"drag": [[x0, y0], [x1, y1]], "secs": pause + moves * step},
+                 via=(x0, y0))
     btn = Quartz.kCGMouseButtonLeft
     _mouse(Quartz.kCGEventMouseMoved, x0, y0, btn)
-    time.sleep(0.05)
+    time.sleep(max(0.05, wait))
     _mouse(Quartz.kCGEventLeftMouseDown, x0, y0, btn)
-    moves = 30 if slow else 12
-    time.sleep(0.25 if slow else 0)
+    time.sleep(pause)
     for i in range(1, moves + 1):
         t = i / moves
         _mouse(Quartz.kCGEventLeftMouseDragged, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, btn)
-        time.sleep(0.02 if slow else 0.012)
+        time.sleep(step)
     time.sleep(0.3 if slow else 0)
     _mouse(Quartz.kCGEventLeftMouseUp, x1, y1, btn)
     return f"Dragged from ({x0:.0f}, {y0:.0f}) to ({x1:.0f}, {y1:.0f})."
@@ -457,8 +468,9 @@ def scroll(shot: Shot, fx: float, fy: float, direction: str = "down", lines: int
     """Scroll whatever is under that point."""
     _need_ax()
     x, y = _point(shot, fx, fy)
-    _went(x, y)
+    wait = _went(x, y)
     _mouse(Quartz.kCGEventMouseMoved, x, y, Quartz.kCGMouseButtonLeft)
+    time.sleep(wait)  # scrolls when the gold arrow is there
     lines = max(1, min(int(lines), 60))
     dy = {"up": lines, "down": -lines}.get(direction, 0)
     dx = {"left": lines, "right": -lines}.get(direction, 0)
@@ -513,9 +525,17 @@ class _Gold:
 GOLD = _Gold()
 
 
-def _went(x: float, y: float, msg: dict | None = None) -> None:
+GLIDE_S = 0.16  # overlay.py's GLIDE_S: the gold arrow's glide to a new place
+
+
+def _went(x: float, y: float, msg: dict | None = None, via=None) -> float:
+    """Send the gold arrow to (x, y) (by `msg`). Returns how long it takes to get there, or
+    to `via` first (a drag's start): press only then, so the user sees move, press, release in
+    that order."""
+    far = GOLD.at is None or math.dist(GOLD.at, via or (x, y)) > 2
     GOLD.at = (x, y)
     GOLD.send(msg or {"to": [x, y]})
+    return GLIDE_S if far and gold_on() else 0.0
 
 
 def _real_pointer() -> tuple[float, float]:
@@ -695,6 +715,10 @@ ROLES = {"AXButton": "button", "AXLink": "link", "AXTextField": "text field",
          "AXImage": "icon", "AXMenuBarItem": "menu", "AXTab": "tab", "AXDockItem": "dock item"}
 _WANT = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp",
          "AXValue", "AXPosition", "AXSize", "AXChildren"]
+# A window's own title-bar buttons, named for what they act on: the app calls the red one
+# "close button", which doesn't say that it closes the whole window with all its tabs
+_WINDOW_BUTTONS = {"AXCloseButton": "close window", "AXMinimizeButton": "minimize window",
+                   "AXZoomButton": "zoom window", "AXFullScreenButton": "full screen window"}
 
 
 def _row_label(el, depth: int = 0) -> str:
@@ -802,6 +826,8 @@ def ui_elements(budget: float = 0.15, limit: int = 150) -> list[Element]:
                 label = _row_label(el)
             else:
                 label = str(title or desc or placeholder or help_ or "")
+                if parent == "AXWindow" and str(sub or "") in _WINDOW_BUTTONS:
+                    label = _WINDOW_BUTTONS[str(sub)]
                 if not label and kind in ("link", "button"):
                     label = _row_label(el)
             label = " ".join(label.split())[:70]
@@ -823,7 +849,8 @@ def ui_elements(budget: float = 0.15, limit: int = 150) -> list[Element]:
 class MenuItem:
     path: str            # "View > Show Sidebar"
     keys: str            # its keyboard shortcut, e.g. "cmd+alt+s", or ""
-    ref: object = None   # the AXUIElement, to press it when it has no shortcut
+    ref: object = None   # the AXUIElement, to press it
+    enabled: bool = True  # False: dimmed when the menus were read (nothing selected for it yet)
 
 
 # Left out of the menu list, in any language: the Apple menu (the first one), Services, and
@@ -933,7 +960,9 @@ def _page_list_commands(items: list) -> list:
 
 
 def menu_items(max_age: float = 15.0) -> list[MenuItem]:
-    """Enabled menu commands of the app in front (cached for each app for `max_age` s)."""
+    """Menu commands of the app in front, dimmed ones marked (cached for each app for
+    `max_age` s): Move to Trash is dimmed until a file is selected, and a request asked before
+    that click still needs to name it."""
     pid = front_pid()
     if pid is None:
         return []
@@ -974,8 +1003,9 @@ def menu_items(max_age: float = 15.0) -> list[MenuItem]:
                 continue
             if kids and depth < 3:
                 walk(ch, path + [title], depth + 1, top or title)
-            elif depth >= 1 and enabled:
-                out.append(MenuItem(" > ".join(path + [title]), _shortcut(char, mods), ch))
+            elif depth >= 1:
+                out.append(MenuItem(" > ".join(path + [title]), _shortcut(char, mods), ch,
+                                    bool(enabled)))
 
     if bar is not None:
         walk(bar, [], 0, "")
@@ -983,16 +1013,45 @@ def menu_items(max_age: float = 15.0) -> list[MenuItem]:
     return out
 
 
+def _menu_title(el) -> tuple[float, float] | None:
+    """The middle of the menu-bar title (File, Edit...) that a menu item is under, in screen
+    points."""
+    for _ in range(8):  # item -> its menu -> (a submenu's item -> its menu ...) -> the title
+        el = _get(el, "AXParent") if el is not None else None
+        if el is None:
+            return None
+        if _get(el, "AXRole") == "AXMenuBarItem":
+            pos, size = _attrs(el, ["AXPosition", "AXSize"])
+            if pos is None or size is None:
+                return None
+            ok1, p = AX.AXValueGetValue(pos, AX.kAXValueCGPointType, None)
+            ok2, z = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
+            return (p.x + z.width / 2, p.y + z.height / 2) if ok1 and ok2 else None
+    return None
+
+
+# AXPress errors after which the shortcut is used instead: the app's Failure, an item that is
+# gone (its menu was built anew), an item that can't be pressed
+_PRESS_FALLBACK = (-25200, -25202, -25206)
+
+
 def press_menu(item: MenuItem) -> str:
-    """Use a menu command: its keyboard shortcut if it has one, else press it."""
+    """Use a menu command where the user sees it: the gold arrow goes to its menu's title in
+    the menu bar, and the command is pressed there through Accessibility (the app does it as
+    if it were clicked). Its keyboard shortcut only when the app won't take the press."""
     _need_ax()
-    if item.keys:
+    err = None
+    if item.ref is not None:
+        at = _menu_title(item.ref)
+        if at:
+            time.sleep(_went(*at))
+        err = AX.AXUIElementPerformAction(item.ref, "AXPress")
+        if err in (0, -25204):  # -25204: no answer in time (it opened a dialog): it was done
+            return f"Chose {item.path}."
+    if item.keys and (err is None or err in _PRESS_FALLBACK):
         press_keys(item.keys)
         return f"Chose {item.path} ({item.keys})."
-    err = AX.AXUIElementPerformAction(item.ref, "AXPress")
-    if err:
-        raise RuntimeError(f"could not choose {item.path} (error {err})")
-    return f"Chose {item.path}."
+    raise RuntimeError(f"could not choose {item.path}" + (f" (error {err})" if err else ""))
 
 
 def resolve_names(module_name: str) -> None:

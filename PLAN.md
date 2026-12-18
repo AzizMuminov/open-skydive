@@ -1,5 +1,9 @@
 # Plan: a voice agent that handles 90% of everyday Mac commands
 
+> This plan and its results are for the previous version (commit 19b1858), before the agent
+> went mouse first. For how it works now, see the [README](README.md#how-it-works); the
+> thresholds are at the top of `agent.py`, each with a comment.
+
 Goal: at least 90% of the scenarios in `tests/scenarios.py` do exactly the right thing, with
 a decision model (Jev, or an open model behind the same API) making every decision, nothing
 hidden in the background, and about one second from the end of speech to the action.

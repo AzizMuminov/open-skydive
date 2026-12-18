@@ -20,6 +20,7 @@ Jev keeps no memory between calls, so history travels in `state`.
 
 from __future__ import annotations
 
+import copy
 import http.client
 import ipaddress
 import json
@@ -164,9 +165,36 @@ class Jev:
         self.errors[404] = self.errors[404].replace("{model}", model)
         pictures = os.environ.get("DECISIONS_PICTURES", "").strip().lower()
         self.sees = openrouter if not pictures else pictures not in ("0", "no", "off")
+        # answers requests side by side (OpenRouter); another server, such as Ollaya on this
+        # Mac, may answer one at a time, so a request sent ahead waits for those before it
+        self.parallel = openrouter
         self.conn: http.client.HTTPConnection | None = None
         self.last_ms = 0.0
         self.last_model = model
+
+    def clone(self) -> Jev:
+        """Another client for the same server, model and key, with a connection of its own. A
+        Jev is for one thread at a time (it keeps one connection, and the last request's time
+        in last_ms), so a request sent from another thread needs its own."""
+        twin = copy.copy(self)
+        twin.conn, twin.last_ms, twin.last_model = None, 0.0, self.model
+        return twin
+
+    def connect(self) -> None:
+        """Open the connection now (with the TLS handshake), so the next request doesn't wait
+        for it. If that fails, the next request opens it again."""
+        try:
+            conn = self._connection()
+            if conn.sock is None:
+                conn.connect()
+        except (http.client.HTTPException, OSError, ValueError):
+            self._drop()
+
+    def _connection(self) -> http.client.HTTPConnection:
+        if self.conn is None:
+            kind = http.client.HTTPSConnection if self.https else http.client.HTTPConnection
+            self.conn = kind(self.hostname, self.port, timeout=30)
+        return self.conn
 
     def _post(self, body: bytes) -> tuple[int, bytes]:
         headers = {"Content-Type": "application/json"}
@@ -176,10 +204,7 @@ class Jev:
             headers["TypeSafe-Danger-Zone-Images"] = "true"  # needed for images and box answers
         for attempt in range(2):  # reuse one connection: saves a TLS handshake on every call
             try:
-                if self.conn is None:
-                    kind = http.client.HTTPSConnection if self.https else http.client.HTTPConnection
-                    self.conn = kind(self.hostname, self.port, timeout=30)
-                self.conn.request("POST", self.path, body, headers)
+                self._connection().request("POST", self.path, body, headers)
                 r = self.conn.getresponse()
                 return r.status, r.read()
             except (http.client.HTTPException, OSError):
@@ -197,6 +222,8 @@ class Jev:
         if self.conn is not None:
             self.conn.close()
         self.conn = None
+
+    close = _drop  # close the connection; the next request opens one again
 
     def ask(self, state, questions: dict, images: dict[str, Image] | None = None) -> dict:
         """Ask all `questions` at once; returns {name: answer}. Images are referenced by

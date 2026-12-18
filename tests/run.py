@@ -11,6 +11,31 @@ expected steps the moment it happens, and the pretend screen changes as the scen
 
 Writes tests/out/<time>/report.txt and report.json, and for each scenario the agent's log
 (screenshots with its marks, Jev's answers) in tests/out/<time>/<scenario>/.
+
+Expansion and contraction are measured per scenario (report.json): `acts` actions taken,
+`requests` Jev requests, `best` the fewest actions any accepted way needs (optional steps left
+out, summed over the turns), `extra` = acts - best when it passed, `over_budget` = requests over
+the scenario's max_req (None without one), and `fail_slot`: where a failure went wrong, the slot
+of the first expected step it didn't do (window, thing, act, text, submit: its mark, else a
+guess), "extra" for an action when nothing more was expected, "confirm" for waiting, or not, for
+a spoken yes. The summary gives these per group (actions and requests averaged over the runs
+that didn't hit an error) and, with --repeat, the scenarios that failed at least once.
+
+App hotkeys are counted too: `keys` (report.json, each scenario's line, and per group in the
+summary, averaged like actions) is how many key presses a scenario made outside UNIVERSAL_KEYS,
+the keys that mean the same in every app (copy, cut, paste, undo, redo, select all; Return,
+Escape, Tab, Space, Delete, the arrows, Page Up/Down, Home, End and the text moves; Spotlight,
+the app used before, screenshots, Mission Control, the app's windows, show desktop, Force Quit,
+lock screen, emoji). Menu commands, typing (a character key is typing), clicks and media keys
+don't count. `hotkeys` lists them.
+
+Window tabs (a browser's, Finder's, Terminal's) work as on the real Mac: a click on a tab shows
+it, so do the next and previous tab keys and the Window menu's Show Next/Previous Tab, and
+Command-1 to 9 in a browser or Terminal; in Finder Command-1 to 4 change the view (as icons,
+list, columns, gallery: the screen <name>_list shows <name> as a list) and leave the tab alone.
+A tab shows what it showed when it was left. A file dragged onto a Finder tab moves into that
+tab's folder (the screen <that tab's screen>_<file> shows it there), and Finder's Undo puts back
+what the last move or trash took away.
 """
 
 from __future__ import annotations
@@ -28,7 +53,7 @@ import threading
 import time
 import traceback
 import urllib.parse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,6 +85,16 @@ KEY_ALIAS = {"command": "cmd", "control": "ctrl", "option": "alt", "opt": "alt",
              "enter": "return", "esc": "escape", "backspace": "delete"}
 TEXT_ROLES = {"text field", "search field", "text area"}
 SELECTED = (0.70, 0.84, 1.0)  # macOS text selection blue, multiplied over the picture
+DEFAULT_BROWSER = "Safari"    # the test Mac's default browser: web pages open there from other apps
+BROWSER_ALIAS = {"chrome": "Google Chrome", "edge": "Microsoft Edge", "brave": "Brave Browser"}
+NEXT_TAB, PREV_TAB = "ctrl+tab", "ctrl+shift+tab"
+TAB_STEP = {NEXT_TAB: 1, "shift+cmd+]": 1, PREV_TAB: -1, "shift+cmd+[": -1}  # next, previous tab
+CHROME_STEP = {"alt+cmd+right": 1, "alt+cmd+left": -1}
+TAB_APPS = set(mac.BROWSERS) | {"Finder", "Terminal"}  # apps with window tabs
+NUMBERED_TABS = set(mac.BROWSERS) | {"Terminal"}  # Command-1 to 9 pick a tab (Finder: the view)
+VIEWS = {"cmd+1": "icons", "cmd+2": "list", "cmd+3": "columns", "cmd+4": "gallery"}  # Finder
+SLOTS = ("window", "thing", "act", "text", "submit")
+FAIL_SLOTS = SLOTS + ("extra", "confirm")  # the order failures are listed in
 Quartz = mac.Quartz
 
 
@@ -129,7 +164,12 @@ def paint(base: mac.Shot, marks: list) -> mac.Shot:
 
 
 class Mismatch(BaseException):
-    """An action the scenario doesn't allow. BaseException, so the agent can't catch it."""
+    """An action the scenario doesn't allow. BaseException, so the agent can't catch it.
+    `slot`: the slot of the expected step it didn't match ("extra": nothing more was expected)."""
+
+    def __init__(self, message: str, slot: str = "extra"):
+        super().__init__(message)
+        self.slot = slot
 
 
 class ScenarioError(BaseException):
@@ -142,6 +182,37 @@ def norm_keys(combo: str) -> str:
     *mods, key = [KEY_ALIAS.get(p, p) for p in combo.lower().split("+")]
     return "+".join(sorted(set(mods), key=lambda m: MOD_ORDER.index(m) if m in MOD_ORDER else 9)
                     + [key])
+
+
+# Keys that mean the same in every app, so they may stay keys: editing; plain keys and text moves
+# (fn+ the same physical keys on a laptop); system-wide keys with nothing on screen to click.
+# Every other key combination is an app hotkey: a mouse action on what is on screen, or the app's
+# own menu command, does the same in a way that is right for that app.
+UNIVERSAL_KEYS = {norm_keys(k) for k in """
+    cmd+c cmd+x cmd+v cmd+z shift+cmd+z cmd+a
+    return escape tab shift+tab space delete forwarddelete fn+delete up down left right
+    pageup pagedown home end fn+up fn+down fn+left fn+right
+    cmd+up cmd+down cmd+left cmd+right alt+left alt+right alt+delete
+    shift+up shift+down shift+left shift+right
+    shift+cmd+up shift+cmd+down shift+cmd+left shift+cmd+right shift+alt+left shift+alt+right
+    cmd+space cmd+tab shift+cmd+3 shift+cmd+4 shift+cmd+5 ctrl+up ctrl+down f11
+    alt+cmd+escape ctrl+cmd+q ctrl+cmd+space""".split()}
+
+
+def app_hotkey(combo: str) -> bool:
+    """A key press that is an app hotkey: not a universal key, and not a character typed (a
+    letter, digit or sign with no modifier but Shift)."""
+    keys = norm_keys(combo)
+    *mods, key = keys.split("+")
+    return keys not in UNIVERSAL_KEYS and not (len(key) == 1 and set(mods) <= {"shift"})
+
+
+def tab_keys(app: str) -> set:
+    """The keys that show another tab in `app`."""
+    if app not in TAB_APPS:
+        return set()
+    keys = set(TAB_STEP) | (set(CHROME_STEP) if app == "Google Chrome" else set())
+    return keys | ({f"cmd+{n}" for n in range(1, 10)} if app in NUMBERED_TABS else set())
 
 
 def norm_text(s: str) -> str:
@@ -169,6 +240,19 @@ def inside(box, p, pad: float = PAD) -> bool:
     return p is not None and box[0] - pad <= p[0] <= box[2] + pad and box[1] - pad <= p[1] <= box[3] + pad
 
 
+def browser_name(name: str) -> str:
+    """A browser's full name: "chrome" -> "Google Chrome", "safari" -> "Safari"."""
+    n = norm_app(name)
+    full = next((b for b in sorted(mac.BROWSERS) if norm_app(b) == n), None)
+    return full or BROWSER_ALIAS.get(n, name.strip())
+
+
+def in_browser(step: Step, a: "Action") -> bool:
+    """A url or search step that names a browser takes only a page opened in that browser."""
+    want = getattr(step, "browser", None)
+    return not want or norm_app(browser_name(want)) == norm_app(a.via)
+
+
 @dataclasses.dataclass
 class Action:
     kind: str            # app url folder click double right triple drag type keys menu sys scroll
@@ -178,9 +262,13 @@ class Action:
     times: int = 1
     keys: str = ""       # a menu command's shortcut
     hit: str = ""        # what is under the point (for the report)
+    browser: str = ""    # url: the browser the agent asked for ("": none)
+    via: str = ""        # url: the browser it opened in (asked, else the one in front, else Safari)
 
     def __repr__(self) -> str:
         bits = [repr(self.name)] if self.name else []
+        if self.via:
+            bits.append(f"in {self.via}")
         if self.point:
             bits.append(f"at {self.hit or '(%.3f, %.3f)' % self.point}")
         if self.end:
@@ -191,13 +279,18 @@ class Action:
 
 
 def expand(steps: list) -> list[list[tuple[Step, str | None]]]:
-    """Every sequence of steps the scenario accepts: (step, screen after it)."""
+    """Every sequence of steps the scenario accepts: (step, screen after it). The steps of an
+    Any(...) marked with a slot get its mark unless they have their own."""
     seqs: list[list] = [[]]
     for s in steps:
         if s.kind == "any":
+            mark = getattr(s, "slot", None)
             options = []
             for alt in s.alts:
                 for sub in expand(alt):
+                    if mark:
+                        sub = [(x if getattr(x, "slot", None) else dataclasses.replace(x, slot=mark), to)
+                               for x, to in sub]
                     if sub and s.to:
                         sub = sub[:-1] + [(sub[-1][0], s.to)]
                     options.append(sub)
@@ -207,6 +300,42 @@ def expand(steps: list) -> list[list[tuple[Step, str | None]]]:
             options = options + [[]]
         seqs = [a + b for a in seqs for b in options]
     return seqs
+
+
+def fewest(steps: list) -> int:
+    """The fewest actions any accepted way of doing a turn's steps takes."""
+    return min(len(seq) for seq in expand(steps))
+
+
+def step_keys(step: Step, app: str) -> str:
+    """The keys a keys step presses, or a menu step's shortcut in `app` ("" if none)."""
+    if step.kind == "keys":
+        return norm_keys(step.a)
+    if step.kind == "menu":
+        return next((norm_keys(k) for p, k in menu_list(app) if k and norm_menu(p) == norm_menu(step.a)), "")
+    return ""
+
+
+def slot_at(seq: list, i: int, app: str) -> str:
+    """The slot step i of an accepted sequence serves: its mark, else a guess. `app` is the app
+    in front when it is due."""
+    step = seq[i][0]
+    if getattr(step, "slot", None):
+        return step.slot
+    before = seq[i - 1][0] if i > 0 else None
+    after = seq[i + 1][0] if i + 1 < len(seq) else None
+    keys = step_keys(step, app)
+    if step.kind == "app" or (step.kind == "click" and str(step.a).startswith("tab-")) \
+            or keys in tab_keys(app):
+        return "window"  # getting to the app or tab
+    if step.kind in ("click", "double", "select") \
+            or (keys in ("cmd+l", "cmd+f") and after is not None and after.kind == "type"):
+        return "thing"   # picking the item, text or field
+    if step.kind == "type":
+        return "text"
+    if keys == "return" and before is not None and before.kind == "type":
+        return "submit"
+    return "act"
 
 
 class Expect:
@@ -221,7 +350,8 @@ class Expect:
         ok = [c for c in self.cands if len(c) > i and matches(c[i][0], a, fake)]
         if not ok:
             wanted = list(dict.fromkeys(repr(c[i][0]) for c in self.cands if len(c) > i))
-            raise Mismatch(f"did {a}; expected " + (" or ".join(wanted) if wanted else "nothing more"))
+            raise Mismatch(f"did {a}; expected " + (" or ".join(wanted) if wanted else "nothing more"),
+                           self.slot(fake))
         self.cands = ok
         self.n += 1
         return ok[0][i]
@@ -232,15 +362,22 @@ class Expect:
     def missing(self) -> list[str]:
         return list(dict.fromkeys(repr(c[self.n][0]) for c in self.cands if len(c) > self.n))
 
+    def slot(self, fake: "FakeMac") -> str:
+        """The slot of the first expected step not done yet (of the first way still open, as
+        written); "extra" if nothing more was expected."""
+        left = [c for c in self.cands if len(c) > self.n]
+        return slot_at(left[0], self.n, fake.app) if left else "extra"
+
 
 def matches(step: Step, a: Action, fake: "FakeMac") -> bool:
     k = step.kind
     if k == "app":
         return a.kind == "app" and norm_app(a.name) == norm_app(step.a)
     if k == "url":
-        return a.kind == "url" and search_query(a.name) is None and step.a.lower() in a.name.lower()
+        return (a.kind == "url" and search_query(a.name) is None and step.a.lower() in a.name.lower()
+                and in_browser(step, a))
     if k == "search":
-        return a.kind == "url" and search_query(a.name) == norm_text(step.a)
+        return a.kind == "url" and search_query(a.name) == norm_text(step.a) and in_browser(step, a)
     if k == "folder":
         return a.kind == "folder" and a.name == step.a
     if k in ("click", "double", "right"):
@@ -296,6 +433,8 @@ class Screen:
     lines: list           # text read from the picture (macOS text recognition, as for real)
     elements: list        # what Accessibility shows (mac.Element)
     boxes: dict           # id or "role:label" -> (left, top, right, bottom), every marked thing
+    tabs: tuple = ()      # a browser's tabs (tab-* ids), left to right
+    front: str | None = None  # the tab in front
 
 
 def load_screen(name: str) -> Screen:
@@ -303,6 +442,8 @@ def load_screen(name: str) -> Screen:
     lines = mac.read_text(shot.full)
     with open(os.path.join(SCREENS, name + ".json")) as f:
         data = json.load(f)["elements"]
+    tabs = sorted((e for e in data if str(e.get("id") or "").startswith("tab-")), key=lambda e: e["box"][0])
+    front = next((e["id"] for e in tabs if e.get("state") == "in front"), None)
     elements, boxes = [], {}
     for e in data:
         box = tuple(max(0.0, min(1.0, v)) for v in e["box"])
@@ -316,7 +457,7 @@ def load_screen(name: str) -> Screen:
         if box[2] - box[0] > 0.001 and box[3] - box[1] > 0.001:
             elements.append(mac.Element(e["role"], e["label"] or "", *box,
                                         state=e.get("state") or STATES.get(e.get("id") or "", "")))
-    return Screen(name, shot, lines, elements, boxes)
+    return Screen(name, shot, lines, elements, boxes, tuple(e["id"] for e in tabs), front)
 
 
 class FakeMac:
@@ -325,6 +466,10 @@ class FakeMac:
     def __init__(self, screens: dict[str, Screen], case: Case):
         self.screens = screens
         self.mouse = (0.5, 0.5)  # the agent's gold pointer, as fractions of the screen
+        self.tab_pages: dict = {}  # (app, its tabs, tab in front) -> the screen it last showed
+        self.tab_marks: dict = {}  # (app, its tabs, tab) -> (screen, marks, labels) when it was left
+        self.undo: list = []       # Finder: what the screen was before each move or trash
+        self.screen = ""
         self.go(case.screen)
         self.app = case.app or self.app
         self.focus = case.focus or self.focus
@@ -333,11 +478,21 @@ class FakeMac:
         self.lock = threading.Lock()
 
     def go(self, screen: str) -> None:
+        old, new = self.screens.get(self.screen), self.screens.get(screen)
+        if old and old.front:  # back on that tab later, it shows this page again
+            self.tab_pages[(SCREEN_INFO[old.name][0], old.tabs, old.front)] = old.name
+        switch = bool(old and new and old.front and new.front and old.tabs == new.tabs
+                      and old.front != new.front and SCREEN_INFO[old.name][0] == SCREEN_INFO[screen][0])
+        if switch:  # another tab of the same window: this one keeps what it shows
+            self.tab_marks[(SCREEN_INFO[old.name][0], old.tabs, old.front)] = (old.name, self.marks, self.labels)
         self.screen = screen
         self.app, self.focus = SCREEN_INFO[screen]
         self.marks: list = []     # (box, "select" | "erase") painted on this screen
         self.painted: dict = {}   # id(picture) -> (picture, text lines on it)
         self.labels: dict = {}    # box -> the label of an element written in by the test
+        saved = self.tab_marks.get((self.app, new.tabs, new.front)) if switch else None
+        if saved and saved[0] == screen:  # the tab as it was left
+            self.marks, self.labels = list(saved[1]), dict(saved[2])
 
     def box(self, target: str) -> tuple:
         boxes = self.screens[self.screen].boxes
@@ -377,6 +532,7 @@ class FakeMac:
 
     def _after(self, step: Step, to: str | None, a: Action) -> None:
         """Change the pretend screen, app and keyboard focus the way the real Mac would."""
+        moved = bool(to)
         if to:
             self.go(to)
         elif a.kind == "app":
@@ -386,8 +542,9 @@ class FakeMac:
                 self.app, self.focus = a.name, "unknown"
         elif a.kind == "url" and search_query(a.name):  # a search: its results, loaded
             query = search_query(a.name)
-            page = "chrome_search" if self.app == "Google Chrome" else "safari_search"
+            page = "chrome_search" if a.via == "Google Chrome" else "safari_search"
             self.go(page)
+            self.app = a.via  # the browser it opened in is in front
             B = self.screens[page].boxes
             self.marks += [(B["address"], "center:" + query), (B["g-search"], "text:" + query),
                            (B["tab-flavour"], "center:" + f"{query} - Google Search")]
@@ -395,19 +552,31 @@ class FakeMac:
                 self.marks.append((B[rid], "link:" + title))
                 self.labels[B[rid]] = title
         elif a.kind == "url":  # another page: shown loading, with its address
-            blank = "chrome_blank" if self.app == "Google Chrome" else "safari_blank"
+            blank = "chrome_blank" if a.via == "Google Chrome" else "safari_blank"
             self.go(blank)
+            self.app = a.via
             host = re.sub(r"^(https?://)?(www\.)?", "", a.name).split("/")[0]
             self.marks.append((self.screens[blank].boxes["address"], "center:" + host))
         elif a.kind == "click":
+            page = self._tab_page(self._tab_at(a.point)) or self._view_page(a)
             under = [e for e in self.screens[self.screen].elements if inside((e.left, e.top, e.right, e.bottom), a.point, 0)]
-            if under:
+            if page:  # a tab: that tab in front; a view button: the folder in that view
+                self.go(page)
+                moved = True
+            elif under:
                 e = min(under, key=lambda e: (e.right - e.left) * (e.bottom - e.top))
                 if e.role in TEXT_ROLES:
                     self.focus = FIELD.format(e.label or e.role)
         elif a.kind in ("keys", "menu"):
             keys = a.name if a.kind == "keys" else a.keys
-            if keys == "cmd+l" and self.app in mac.BROWSERS:
+            page = self._tab_page(self._tab_for(keys)) or self._view_page(a)
+            if page:  # another tab (next, previous, Command-number); in Finder, another view
+                self.go(page)
+                moved = True
+            elif self.app == "Finder" and keys == "cmd+z" and self.undo:  # Undo: the last move or trash
+                self._undo()
+                moved = True
+            elif keys == "cmd+l" and self.app in mac.BROWSERS:
                 self.focus = FIELD.format("Address and Search")
             elif keys == "cmd+f":
                 self.focus = FIELD.format("Find")
@@ -415,8 +584,107 @@ class FakeMac:
                 self.focus = FIELD.format("file name")
         if step.focus:
             self.focus = step.focus
-        if not to:
+        if not moved:
             self._show(a)
+
+    def _tab_at(self, p) -> str | None:
+        """The window tab at a point on the screen (a browser's, Finder's, Terminal's)."""
+        s = self.screens[self.screen]
+        if p is None or self.app not in TAB_APPS:
+            return None
+        return next((t for t in s.tabs if inside(s.boxes[t], p, 0)), None)
+
+    def _tab_for(self, keys: str) -> str | None:
+        """The tab keys go to in the app in front: Command-n the n-th from the left where
+        Command-number picks tabs (in a browser Command-9 the last), the next and previous tab
+        keys the next and previous one, round the end."""
+        s = self.screens[self.screen]
+        if not s.tabs or keys not in tab_keys(self.app):
+            return None
+        m = re.fullmatch(r"cmd\+([1-9])", keys)
+        if m:
+            n = int(m.group(1))
+            if n == 9 and self.app in mac.BROWSERS:
+                return s.tabs[-1]
+            return s.tabs[n - 1] if n <= len(s.tabs) else None
+        step = {**TAB_STEP, **CHROME_STEP}[keys]
+        return s.tabs[(s.tabs.index(s.front) + step) % len(s.tabs)] if s.front in s.tabs else None
+
+    def _view_page(self, a: Action) -> str | None:
+        """Finder: the screen showing this folder in the view asked for (Command-1 to 4, the View
+        menu's as Icons/List/Columns/Gallery, the toolbar's view buttons): <screen>_list shows
+        <screen> as a list. None: no screen shows it, or it shows already."""
+        if self.app != "Finder":
+            return None
+        boxes = self.screens[self.screen].boxes
+        if a.kind == "click":
+            view = next((v for v in ("icons", "list") if f"view-{v}" in boxes and inside(boxes[f"view-{v}"], a.point, 0)), None)
+        else:
+            m = re.fullmatch(r"view > as (icons|list|columns|gallery)", norm_menu(a.name)) if a.kind == "menu" else None
+            view = m.group(1) if m else VIEWS.get(a.name if a.kind == "keys" else a.keys)
+        if not view:
+            return None
+        base = re.sub(r"_(list|columns|gallery)$", "", self.screen)
+        page = base if view == "icons" else f"{base}_{view}"
+        return page if page in self.screens and page != self.screen else None
+
+    def _move_in(self, fid: str, tab: str) -> None:
+        """A file dragged onto a Finder tab is in that tab's folder now: back where it was if it
+        came from there, else the screen <that tab's screen>_<file> shows it there."""
+        s = self.screens[self.screen]
+        key = (self.app, s.tabs, tab)
+        saved = self.tab_marks.get(key)
+        if saved:
+            box = self.screens[saved[0]].boxes.get(fid)
+            if box is not None and (box, "erase") in saved[1]:
+                self.tab_marks[key] = (saved[0], [m for m in saved[1] if m != (box, "erase")], saved[2])
+                return
+        page = self._tab_page(tab)
+        if page and f"{page}_{fid[2:]}" in self.screens:
+            self.tab_pages[key] = f"{page}_{fid[2:]}"
+            self.tab_marks.pop(key, None)
+
+    def _keep(self) -> None:
+        """Finder, before a move or trash: what Undo goes back to."""
+        self.undo.append((self.screen, list(self.marks), dict(self.tab_pages),
+                          {k: (v[0], list(v[1]), dict(v[2])) for k, v in self.tab_marks.items()}))
+
+    def _undo(self) -> None:
+        """Finder's Undo: the last move or trash undone, also when it was done in another tab
+        of this window (that tab shows the file again, this one what it showed before)."""
+        screen, marks, tab_pages, tab_marks = self.undo.pop()
+        s, here = self.screens[screen], self.screens[self.screen]
+        if screen != self.screen and s.front and here.front and s.tabs == here.tabs:
+            page = (tab_pages.get((self.app, here.tabs, here.front)) or self._usual_page(here.front)
+                    if here.front != s.front else screen)
+            if page and page != self.screen:
+                self.go(page)
+            self.tab_pages, self.tab_marks = tab_pages, tab_marks
+            if here.front != s.front:
+                self.tab_marks[(self.app, s.tabs, s.front)] = (screen, marks, {})
+                self.tab_pages[(self.app, s.tabs, s.front)] = screen
+            else:
+                self.marks = marks
+            return
+        self.tab_pages, self.tab_marks = tab_pages, tab_marks
+        if screen == self.screen:
+            self.marks = marks
+
+    def _tab_page(self, tab: str | None) -> str | None:
+        """The screen that shows `tab` in front, with the same tabs open as now: the page it
+        last showed here, else the app's usual screen for it. None: no screen shows it, or it
+        is in front already."""
+        s = self.screens[self.screen]
+        if not tab or tab == s.front:
+            return None
+        return self.tab_pages.get((SCREEN_INFO[self.screen][0], s.tabs, tab)) or self._usual_page(tab)
+
+    def _usual_page(self, tab: str) -> str | None:
+        """The app's usual screen for `tab` in front, with the same tabs open as now."""
+        s, app = self.screens[self.screen], SCREEN_INFO[self.screen][0]
+        names = [n for n, x in self.screens.items()
+                 if SCREEN_INFO.get(n, ("",))[0] == app and x.tabs == s.tabs and x.front == tab]
+        return min(names, key=lambda n: (n != APP_SCREEN.get(app), len(n), n)) if names else None
 
     def _show(self, a: Action) -> None:
         """What the real screen would now show: selected text or files, files moved away."""
@@ -430,7 +698,12 @@ class FakeMac:
             self.marks = [m for m in self.marks if m[1] != "select"] + [(b, "select") for b in new]
 
         if a.kind == "drag" and self.app == "Finder" and file_at(a.point):
-            self.marks.append((files[file_at(a.point)], "erase"))  # moved into the folder
+            fid, tab = file_at(a.point), self._tab_at(a.end[:2])
+            if tab != self.screens[self.screen].front or not tab:  # (onto its own tab: it stays)
+                self._keep()
+                self.marks.append((files[fid], "erase"))  # moved into the folder
+                if tab:
+                    self._move_in(fid, tab)
         elif a.kind == "drag":
             p, q = sorted([a.point, a.end[:2]], key=lambda x: (x[1], x[0]))
             lo, hi = min(p[0], q[0]) - 0.01, max(p[0], q[0]) + 0.01
@@ -455,6 +728,7 @@ class FakeMac:
                 a.kind == "menu" and a.name.endswith("Move to Trash"))):  # selected files go
             sel = [b for b, kind in self.marks if kind == "select"] or [
                 boxes[i] for i in DRAWN_SELECTED.get(self.screen, []) if i in boxes]
+            self._keep()
             self.marks += [(b, "erase") for b in sel if b in files.values()]
         elif a.kind == "type" and self._field_box():
             self.marks.append((self._field_box(), "text:" + a.name))
@@ -568,9 +842,13 @@ class FakeMac:
         self._act(Action("app", name))
         return f"{name} is open and in front."
 
-    def open_url(self, url: str) -> str:
-        self._act(Action("url", url))
-        return f"Opened {url}."
+    def open_url(self, url: str, browser: str | None = None) -> str:
+        """In the browser asked for, else the one in front, else the default (Safari); the answer
+        says it as mac_actions.open_url does."""
+        front = self.app in mac.BROWSERS
+        via = browser_name(browser) if browser else (self.app if front else DEFAULT_BROWSER)
+        self._act(Action("url", url, browser=browser or "", via=via))
+        return f"Opened {url} in {via if browser or front else 'the default browser'}."
 
     def open_folder(self, name: str) -> str:
         self._act(Action("folder", name))
@@ -692,8 +970,9 @@ def run_case(case: Case, screens: dict, folder: str | None, key: str) -> dict:
     _local.out = io.StringIO()
     log = StepLog(folder) if folder else NoLog()
     brain = agent.Brain(jev, log, env=fake)
-    verdict, why, t0 = "pass", "", time.time()
+    verdict, why, slot, t0 = "pass", "", None, time.time()
     turn_actions: list[list[str]] = []
+    blocked = False
     try:
         for said, steps, blocked in case.turns:
             fake.expect = Expect(steps)
@@ -704,14 +983,18 @@ def run_case(case: Case, screens: dict, folder: str | None, key: str) -> dict:
                 turn_actions.append([repr(a) for a in fake.actions[start:]])
             if not fake.expect.complete():
                 verdict, why = "fail", "did not do " + " or ".join(fake.expect.missing())
+                if blocked is False and brain.pending is not None:  # it stopped for a yes instead
+                    why, slot = why + f"; waited for a yes before: {brain.pending.desc}", "confirm"
+                else:
+                    slot = fake.expect.slot(fake)
             elif blocked is True and brain.pending is None:
-                verdict, why = "fail", "did not wait for a yes before a risky step"
+                verdict, why, slot = "fail", "did not wait for a yes before a risky step", "confirm"
             elif blocked is False and brain.pending is not None:
-                verdict, why = "fail", f"waited for a yes before: {brain.pending.desc}"
+                verdict, why, slot = "fail", f"waited for a yes before: {brain.pending.desc}", "confirm"
             if verdict != "pass":
                 break
-    except Mismatch as e:
-        verdict, why = "fail", str(e)
+    except Mismatch as e:  # acting where it had to wait for a yes is not waiting
+        verdict, why, slot = "fail", str(e), "confirm" if e.slot == "extra" and blocked is True else e.slot
     except ScenarioError as e:
         verdict, why = "error", f"scenario: {e}"
     except decide.DecisionError as e:
@@ -725,9 +1008,17 @@ def run_case(case: Case, screens: dict, folder: str | None, key: str) -> dict:
         brain.workers.shutdown(wait=False)
         transcript = _local.out.getvalue()
         _local.out = None
+    acts, best = len(fake.actions), sum(fewest(steps) for _, steps, _ in case.turns)
+    max_req = getattr(case, "max_req", None)
+    hotkeys = [a.name for a in fake.actions if a.kind == "keys" and app_hotkey(a.name)]
     return {"id": case.id, "group": case.group, "screen": case.screen, "said": case.said,
             "expected": [repr(s) for s in case.steps], "blocked": case.blocked,
             "verdict": verdict, "why": why, "actions": turn_actions,
+            "acts": acts, "requests": len(jev.calls), "keys": len(hotkeys), "hotkeys": hotkeys,
+            "best": best,
+            "extra": acts - best if verdict == "pass" else None, "max_req": max_req,
+            "over_budget": len(jev.calls) > max_req if max_req is not None else None,
+            "fail_slot": slot if verdict == "fail" else None,
             "seconds": round(time.time() - t0, 2), "calls": jev.calls, "transcript": transcript}
 
 
@@ -738,9 +1029,11 @@ def check(cases: list[Case], screens: dict) -> list[str]:
         if case.screen not in screens:
             problems.append(f"{case.id}: no screen {case.screen!r}")
             continue
+        starts = {case.screen}  # a turn starts where the one before may have left the screen
         for said, steps, _ in case.turns:
-            for seq in expand(steps):
-                screen = case.screen
+            ends = set()
+            for seq, start in ((q, st) for st in sorted(starts) for q in expand(steps)):
+                screen = start
                 for step, to in seq:
                     names = [step.a] if step.kind in ("click", "double", "right", "select") else []
                     names += [step.b] if step.kind in ("drag", "select", "scroll") and step.b else []
@@ -750,7 +1043,13 @@ def check(cases: list[Case], screens: dict) -> list[str]:
                             problems.append(f"{case.id}: {n!r} is not on the {screen} screen")
                     if to and to not in screens:
                         problems.append(f"{case.id}: no screen {to!r}")
+                    if getattr(step, "browser", None) and browser_name(step.browser) not in mac.BROWSERS:
+                        problems.append(f"{case.id}: {step.browser!r} is not a browser")
+                    if getattr(step, "slot", None) not in (None, *SLOTS):
+                        problems.append(f"{case.id}: no slot {step.slot!r}")
                     screen = to if to in screens else (APP_SCREEN.get(step.a, screen) if step.kind == "app" else screen)
+                ends.add(screen)
+            starts = ends or starts
     return sorted(set(problems))
 
 
@@ -772,14 +1071,32 @@ def pick(args) -> list[Case]:
     return cases
 
 
-def summary(results: list[dict], took: float) -> str:
-    out = []
+def stats(rs: list[dict]) -> str:
+    """Passed/runs; actions, Jev requests and app hotkeys per run (runs without an error); extra
+    actions per passing run; runs over their request budget, of those with one; failures by slot."""
+    ok = [r for r in rs if r["verdict"] == "pass"]
+    ran = [r for r in rs if r["verdict"] != "error"]
+    budgeted = [r for r in ran if r.get("over_budget") is not None]
+    slots = Counter(r.get("fail_slot") or "?" for r in rs if r["verdict"] == "fail")
+    slots["error"] = sum(r["verdict"] == "error" for r in rs)
+
+    def mean(xs: list, digits: int = 1) -> str:
+        return f"{sum(xs) / len(xs):.{digits}f}" if xs else "-"
+
+    failed = ", ".join(f"{s} {slots[s]}" for s in (*FAIL_SLOTS, "?", "error") if slots[s]) or "-"
+    budget = f"{sum(r['over_budget'] for r in budgeted)}/{len(budgeted)} over budget" if budgeted \
+        else "no budget"
+    return (f"{len(ok):>3}/{len(rs):<3}  {mean([r['acts'] for r in ran]):>4} act  "
+            f"{mean([r['requests'] for r in ran]):>4} req  {mean([r.get('keys', 0) for r in ran]):>4} keys  "
+            f"{mean([r['extra'] for r in ok], 2):>5} extra  "
+            f"{budget}  failed at: {failed}")
+
+
+def summary(results: list[dict], took: float, repeat: int = 1) -> str:
     groups = defaultdict(list)
     for r in results:
         groups[r["group"]].append(r)
-    for g, rs in groups.items():
-        ok = sum(r["verdict"] == "pass" for r in rs)
-        out.append(f"  {g:<8} {ok:>3}/{len(rs):<3}")
+    out = [f"  {g:<8} {stats(rs)}" for g, rs in groups.items()] + [f"  {'all':<8} {stats(results)}"]
     passed = sum(r["verdict"] == "pass" for r in results)
     errors = sum(r["verdict"] == "error" for r in results)
     calls = [c for r in results for c in r["calls"]]
@@ -801,13 +1118,28 @@ def summary(results: list[dict], took: float) -> str:
                      f"together: median {med(per)} ms, 90th percentile {p90(per)} ms. Median "
                      f"request {med([c['chars'] for c in calls]):,} characters, "
                      f"{med([c['options'] for c in calls])} choice options")
+    pressed = Counter(k for r in results for k in r.get("hotkeys", []))
+    lines.append("App hotkeys pressed: " + (", ".join(f"{k} {n}" for k, n in pressed.most_common(16))
+                                            + (", ..." if len(pressed) > 16 else "") if pressed else "none"))
+    if repeat > 1:  # each scenario that failed at least once: passes/runs
+        shaky = []
+        for g, rs in groups.items():
+            runs = defaultdict(list)
+            for r in rs:
+                runs[r["id"]].append(r["verdict"] == "pass")
+            bits = [f"{i} {sum(v)}/{len(v)}" for i, v in runs.items() if not all(v)]
+            if bits:
+                shaky.append(f"  {g:<8} " + ", ".join(bits))
+        if shaky:
+            lines += ["Failed at least once (passes/runs):", *shaky]
     bad = [r for r in results if r["verdict"] != "pass"]
     if bad:
         lines.append("\nNot passed:")
         for r in bad:
             said = r["said"] if isinstance(r["said"], str) else " / ".join(r["said"])
+            how = f"fail at {r['fail_slot']}" if r.get("fail_slot") else r["verdict"]
             lines.append(f"  {r['id']:<20} [{r['screen']}] «{said}»")
-            lines.append(f"      {r['verdict']}: {r['why'].strip().splitlines()[-1] if r['why'] else ''}")
+            lines.append(f"      {how}: {r['why'].strip().splitlines()[-1] if r['why'] else ''}")
             lines.append(f"      did: {' | '.join('; '.join(t) or '-' for t in r['actions']) or 'nothing'}")
     return "\n".join(lines)
 
@@ -864,12 +1196,13 @@ def main() -> None:
             r = f.result()
             results.append(r)
             mark = {"pass": "ok  ", "fail": "FAIL", "error": "ERR "}[r["verdict"]]
-            print(f"{mark} {r['id']:<22} {r['seconds']:>5.1f}s  {len(r['calls'])} req"
+            print(f"{mark} {r['id']:<22} {r['seconds']:>5.1f}s  {len(r['calls'])} req {r['acts']} act "
+                  f"{r['keys']} keys" + (f" ({' '.join(r['hotkeys'])})" if r["hotkeys"] else "")
                   + (f"  {r['why'].strip().splitlines()[-1][:110]}" if r["verdict"] != "pass" else ""),
                   flush=True)
     order = {c.id: i for i, c in enumerate(CASES + HELD_OUT)}
     results.sort(key=lambda r: order.get(r["id"], 0))
-    text = summary(results, time.time() - t0)
+    text = summary(results, time.time() - t0, args.repeat)
     print("\n" + text)
     with open(os.path.join(out_dir, "report.txt"), "w") as f:
         f.write(text + "\n")

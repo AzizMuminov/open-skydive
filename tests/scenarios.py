@@ -8,11 +8,20 @@ only if every action matches, in order, and nothing extra is done.
 
 `said` is what Whisper would hear; a list means the user paused after each item (each item is
 everything said so far). Cases are grouped by the start of their id.
+
+Expansion and contraction (tests/atom_cases.py): a step can be marked with the part of the
+request it serves, its slot: Win(step) gets to the app or tab the request is about, Thing(step)
+picks the item, text or field in it, Act(step) is the step that does it, Text(step) types the
+words, Submit(step) presses Return. The report says at which slot a failed case went wrong
+(unmarked steps are guessed). A case's max_req is how many decision-model requests it should
+take at most; the report counts those over it, but they still pass. Opt(...) and the marks
+return copies, so a shared step (NEW_TAB, COPY...) stays as it is in the other cases. Url(...)
+and Search(...) with browser="Safari" take only a page opened in that browser.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass
@@ -24,11 +33,14 @@ class Step:
     focus: str | None = None  # keyboard focus after this step
     optional: bool = False
     alts: list = field(default_factory=list)
+    slot: str | None = None   # window, thing, act, text or submit (see the top of this file)
+    browser: str | None = None  # url and search: the browser it must open in
 
     def __repr__(self) -> str:
         if self.kind == "any":
             return "any(" + " | ".join(map(repr, self.alts)) + ")"
         extra = f", {self.b}" if self.b not in (None, 1) else ""
+        extra += f", in {self.browser}" if self.browser else ""
         return f"{'opt ' if self.optional else ''}{self.kind}({self.a!r}{extra})"
 
 
@@ -36,8 +48,8 @@ def App(name, to=None): return Step("app", name, to=to)
 FIELD = "a text field ({}): typed text goes there"
 
 
-def Url(part, to=None): return Step("url", part, to=to)
-def Search(words, to=None): return Step("search", words, to=to)
+def Url(part, to=None, browser=None): return Step("url", part, to=to, browser=browser)
+def Search(words, to=None, browser=None): return Step("search", words, to=to, browser=browser)
 def Folder(name, to=None): return Step("folder", name, to=to)
 def Click(target, to=None, focus=None): return Step("click", target, to=to, focus=focus)
 def Double(target, to=None): return Step("double", target, to=to)
@@ -59,9 +71,18 @@ def Keys(keys, times=1, to=None):
     return steps if times > 1 else steps[0]
 
 
-def Opt(step):
-    step.optional = True
-    return step
+def Opt(step):  # a copy: shared steps (NEW_NOTE, COPY...) stay required in other cases
+    return replace(step, optional=True)
+
+
+def _slot(name):
+    def mark(step):  # marked copies, as for Opt
+        return [mark(s) for s in step] if isinstance(step, list) else replace(step, slot=name)
+    mark.__name__ = name.title()
+    return mark
+
+
+Win, Thing, Act, Text, Submit = (_slot(n) for n in ("window", "thing", "act", "text", "submit"))
 
 
 def _flat(steps):
@@ -81,6 +102,7 @@ class Case:
     then: list = field(default_factory=list)  # more turns: (said, steps, blocked)
     app: str | None = None
     focus: str | None = None
+    max_req: int | None = None  # decision-model requests it should take at most (reported, not failed)
 
     def __post_init__(self):
         self.steps = _flat(self.steps)
@@ -128,16 +150,16 @@ CASES = [
     C("apps-hide", "safari_wiki", "hide safari", [Any(Keys("cmd+h"), Menu("Safari > Hide Safari"), to="desktop")]),
 
     # ------------------------------------------------------------ browser
-    C("web-youtube", "safari_wiki", "go to youtube.com", [Any(Url("youtube.com"), Click("tab-youtube"))]),
+    C("web-youtube", "safari_wiki", "go to youtube.com", [Any(Url("youtube.com"), Click("tab-youtube"), Keys("cmd+2"))]),
     C("web-wikiorg", "safari_newtab", "open wikipedia dot org", [Any(Url("wikipedia.org"), Click("fav-wiki"), to="safari_wiki")]),
     C("web-newtab", "safari_wiki", "open a new tab", [NEW_TAB]),
     C("web-close", "safari_wiki", "close this tab", [Any(Keys("cmd+w"), Menu("File > Close Tab"))]),
     C("web-reload", "safari_wiki", "reload the page", [Any(Keys("cmd+r"), Menu("View > Reload Page"))]),
     C("web-back", "safari_wiki", "go back", [BACK]),
     C("web-forward", "safari_wiki", "go forward", [Any(Keys("cmd+]"), Click("forward"), Menu("History > Forward"))]),
-    C("web-tab", "safari_wiki", "switch to the youtube tab", [Any(Click("tab-youtube"), Keys("ctrl+tab"), Menu("Window > Show Next Tab"))]),
-    C("web-inbox", "safari_wiki", "go to the inbox tab", [Click("tab-inbox")]),
-    C("web-nexttab", "safari_wiki", "next tab", [Any(Keys("ctrl+tab"), Keys("shift+cmd+]"), Menu("Window > Show Next Tab"), Click("tab-youtube"))]),
+    C("web-tab", "safari_wiki", "switch to the youtube tab", [Any(Click("tab-youtube"), Keys("ctrl+tab"), Menu("Window > Show Next Tab"), Keys("cmd+2"))]),
+    C("web-inbox", "safari_wiki", "go to the inbox tab", [Any(Click("tab-inbox"), Keys("cmd+3"), Keys("cmd+9"))]),
+    C("web-nexttab", "safari_wiki", "next tab", [Any(Keys("ctrl+tab"), Keys("shift+cmd+]"), Menu("Window > Show Next Tab"), Click("tab-youtube"), Keys("cmd+2"))]),
     C("web-toc", "safari_wiki", "click on taste in the contents", [Click("toc-taste")]),
     C("web-inline", "safari_wiki", "click the smell link in the first paragraph", [Click("link-smell")]),
     C("web-refs", "safari_wiki", "click on references", [Click("toc-refs")]),
@@ -219,7 +241,7 @@ CASES = [
     C("finder-drag", "finder", "drag report.pdf to the downloads folder", [Drag("f-report", "side-downloads")]),
     C("finder-pathbar", "finder", "show the path bar", [Any(Menu("View > Show Path Bar"), Keys("alt+cmd+p"))]),
     C("finder-sort", "finder", "sort the files by name", [Menu("View > Sort By > Name")]),
-    C("finder-rename", "finder_report", "rename it to final report", [Any(Keys("return"), Menu("File > Rename")), Type("final report"), Opt(Keys("return"))]),
+    C("finder-rename", "finder_report", "rename it to final report", [Any(Keys("return"), Menu("File > Rename")), Type("final report"), Keys("return")]),
     C("finder-trash", "finder_report", "move it to the trash", [Any(Keys("cmd+delete"), Menu("File > Move to Trash"))]),
     C("finder-goto", "finder", "press command shift G", [Any(Keys("shift+cmd+g"), Menu("Go > Go to Folder…"))]),
     C("finder-viewopts", "finder", "show the view options", [Any(Keys("cmd+j"), Menu("View > Show View Options"))]),
@@ -287,26 +309,26 @@ CASES = [
     # ------------------------------------------------------------ expansion: first get to what the
     # command is about (a tab, file, paragraph, app or field), then act on it
     C("exp-close-tab2", "safari_wiki", "close the second tab",
-      [Any(Click("tab-youtube"), Keys("ctrl+tab"), to="safari_youtube"), CLOSE("safari_no_youtube")]),
+      [Any(Click("tab-youtube"), Keys("ctrl+tab"), Keys("cmd+2"), to="safari_youtube"), CLOSE("safari_no_youtube")]),
     C("exp-close-tab3", "safari_wiki", "close the third tab",
-      [Any(Click("tab-inbox"), Keys("ctrl+tab", 2), Keys("ctrl+shift+tab"), to="safari_inbox"),
+      [Any(Click("tab-inbox"), Keys("ctrl+tab", 2), Keys("ctrl+shift+tab"), Keys("cmd+3"), Keys("cmd+9"), to="safari_inbox"),
        CLOSE("safari_no_inbox")]),
     C("exp-close-yt", "safari_wiki", "close the youtube tab",
-      [Any(Click("tab-youtube"), Keys("ctrl+tab"), to="safari_youtube"), CLOSE("safari_no_youtube")]),
+      [Any(Click("tab-youtube"), Keys("ctrl+tab"), Keys("cmd+2"), to="safari_youtube"), CLOSE("safari_no_youtube")]),
     C("exp-close-tab1-here", "safari_wiki", "close the first tab", [CLOSE("safari_no_flavour")]),
     C("exp-close-this", "safari_youtube", "close this tab", [CLOSE("safari_no_youtube")]),
     C("exp-close-tab1-away", "safari_youtube", "close the first tab",
-      [Any(Click("tab-flavour"), Keys("ctrl+shift+tab"), to="safari_wiki"), CLOSE("safari_no_flavour")]),
+      [Any(Click("tab-flavour"), Keys("ctrl+shift+tab"), Keys("cmd+1"), to="safari_wiki"), CLOSE("safari_no_flavour")]),
     C("exp-close-tab2-chrome", "chrome_wiki", "close the second tab",
-      [Any(Click("tab-youtube"), Keys("ctrl+tab"), to="chrome_youtube"), CLOSE("chrome_no_youtube")]),
+      [Any(Click("tab-youtube"), Keys("ctrl+tab"), Keys("cmd+2"), to="chrome_youtube"), CLOSE("chrome_no_youtube")]),
     C("exp-go-tab2", "safari_wiki", "go to the second tab",
-      [Any(Click("tab-youtube"), Keys("ctrl+tab"), to="safari_youtube")]),
+      [Any(Click("tab-youtube"), Keys("ctrl+tab"), Keys("cmd+2"), to="safari_youtube")]),
     C("exp-play-v2", "safari_youtube", "play the second video", [Click("v2")]),
     C("exp-open-anna", "safari_inbox", "open the email from anna", [Click("m1")]),
     C("exp-trash-report", "finder", "move report.pdf to the trash",
       [Click("f-report"), Any(Keys("cmd+delete"), Menu("File > Move to Trash"))]),
     C("exp-rename-notes", "finder", "rename notes.txt to todo",
-      [Click("f-notes"), Any(Keys("return"), Menu("File > Rename")), Type("todo"), Opt(Keys("return"))]),
+      [Click("f-notes"), Any(Keys("return"), Menu("File > Rename")), Type("todo"), Keys("return")]),
     C("exp-info-budget", "finder", "get info on the budget file",
       [Click("f-budget"), Any(Keys("cmd+i"), Menu("File > Get Info"))]),
     C("exp-look-vacation", "finder", "quick look vacation.jpg",
@@ -346,18 +368,22 @@ CASES = [
     C("sp-third", "textedit", ["Select the third", "Select the third paragraph"], [Select("p3")]),
     C("sp-open", "desktop", ["Open", "Open Safari"], [App("Safari", to="safari_wiki")]),
     C("sp-clickon", "safari_wiki", ["Click on the", "Click on the references link"], [Click("toc-refs")]),
-    C("sp-goto", "safari_wiki", ["Go to", "Go to YouTube"], [Any(Url("youtube"), Click("tab-youtube"), Keys("ctrl+tab"))]),
+    C("sp-goto", "safari_wiki", ["Go to", "Go to YouTube"], [Any(Url("youtube"), Click("tab-youtube"), Keys("ctrl+tab"), Keys("cmd+2"))]),
     C("sp-um", "desktop", ["Um, let me think"], []),
     C("sp-callback", "desktop", ["Yeah, I'll call you back in five minutes"], []),
     C("sp-thanks", "safari_wiki", ["Thanks, that's all"], []),
     C("sp-question", "notes", ["Do you think we should order pizza tonight?"], []),
     C("sp-incomplete", "finder", ["Open the"], []),
-    C("sp-two", "desktop", ["Open Safari and go to youtube.com"], [App("Safari", to="safari_wiki"), Any(Url("youtube.com"), Click("tab-youtube"))]),
+    C("sp-two", "desktop", ["Open Safari and go to youtube.com"],
+      [Any([App("Safari", to="safari_wiki"), Any(Url("youtube.com"), Click("tab-youtube"), Keys("cmd+2"))],
+           [Url("youtube.com", browser="Safari")])]),
     C("sp-three", "desktop", ["Open Notes, make a new note and type buy milk"], [App("Notes", to="notes"), NEW_NOTE, Type("buy milk")]),
     C("sp-salt", "notes_new", ["Type salt and pepper"], [Type("salt and pepper")]),
     C("sp-scrollback", "safari_wiki", ["Scroll down and then go back"], [Scroll("down"), BACK]),
     C("sp-allcopyopen", "textedit", ["Select all, copy, and then open Notes"], [Any(Keys("cmd+a"), Menu("Edit > Select All")), COPY, App("Notes", to="notes")]),
-    C("sp-newtab-go", "safari_wiki", ["New tab. Go to apple.com."], [NEW_TAB, Url("apple.com"), Opt(Click("fav-apple"))]),
+    C("sp-newtab-go", "safari_wiki", ["New tab. Go to apple.com."],
+      [Any([NEW_TAB, Url("apple.com"), Opt(Click("fav-apple"))], [Url("apple.com")],
+           [NEW_TAB, Type("apple.com"), Keys("return")])]),
     C("sp-calc", "desktop", ["Open Calculator. What's 8 plus 5?"], [App("Calculator", to="calc"), Type("8+5=", to="calc_13")]),
     C("sp-uh", "finder", ["Open the, uh, downloads folder"], [DOWNLOADS]),
     C("sp-dictate", "notes_new", ["Type dear John", "Type dear John I hope you are well"],
@@ -371,6 +397,30 @@ CASES = [
     # The same request said again is a new request, not more words for the last one
     C("sp-again", "chrome_wiki", "close the tab", [CLOSE_TAB],
       then=[("can you close the tab", [CLOSE_TAB], False)]),
+
+    # ------------------------------------------------------------ the demo's spoken lines, in its order
+    C("demo-search", "safari_wiki", ["Search the web for the best pizza in Brooklyn."],
+      [Act(Any(Search("best pizza in Brooklyn"), Search("the best pizza in Brooklyn")))]),
+    C("demo-first", "safari_results", ["Open the first result."], [Thing(Click("r1"))]),  # picking the result opens it
+    C("demo-first-place", "safari_results", ["Open the first pizza place."], [Thing(Click("r2"))]),
+    C("demo-scroll", "safari_wiki", ["Scroll down."], [Act(Scroll("down"))]),
+    C("demo-close-tab2", "safari_wiki", ["Close the second tab."],
+      [Win(Any(Click("tab-youtube"), Keys("ctrl+tab"), Keys("cmd+2"), to="safari_youtube")),
+       Act(CLOSE("safari_no_youtube"))]),
+    C("demo-tab-apple", "safari_wiki", ["Open a new tab and go to apple.com."],  # the site opens its own tab
+      [Any([Act(Url("apple.com"))], [Act(NEW_TAB), Act(Url("apple.com"))],
+           [Act(NEW_TAB), Text(Type("apple.com")), Submit(Keys("return"))])]),
+    C("demo-calc", "safari_wiki", ["What's 18 times 24?"],  # a sum: Calculator is the act, not a window asked for
+      [Act(App("Calculator", to="calc")), Text(Type("18*24="))]),
+    C("demo-goapple", "safari_wiki", ["Go to apple.com."], [Act(Url("apple.com"))]),  # opens its own tab
+    C("demo-calc-heard", "safari_wiki", ["What's 18x24?"],  # how Whisper may write the sum
+      [Act(App("Calculator", to="calc")), Text(Type("18*24="))]),
+    C("demo-bold-switch", "calc", ["Switch to TextEdit and make the second paragraph bold."],
+      [Win(App("TextEdit", to="textedit")), Thing(Select("p2", to="textedit_p2")),
+       Act(Any(Keys("cmd+b"), Menu("Format > Font > Bold")))]),
+    C("demo-bold-in", "calc", ["In TextEdit, make the second paragraph bold."],
+      [Win(App("TextEdit", to="textedit")), Thing(Select("p2", to="textedit_p2")),
+       Act(Any(Keys("cmd+b"), Menu("Format > Font > Bold")))]),
 
     # ------------------------------------------------------------ icon-only buttons
     C("icon-newnote", "notes", "click the new note button",  # the same new note either way
@@ -395,7 +445,7 @@ CASES = [
     C("form-signin", "safari_login", "sign in", [Any(Click("signin"), Click("email"))]),
     C("form-password", "safari_login", "go to the password field", [Any(Click("password"), Keys("tab"))]),
     C("form-create", "safari_login", "create an account", [Click("create-account")]),
-    C("form-subject", "mail", "put lunch on friday in the subject", [Click("subject"), Opt(Keys("cmd+a")), Type("lunch on friday")]),
+    C("form-subject", "mail", "put lunch on friday in the subject", [Any([Click("subject"), Any(Keys("cmd+a"), Menu("Edit > Select All"))], Select("subject")), Type("lunch on friday")]),
     C("form-cc", "mail", "add bob@example.com to the cc field", [Click("cc"), Type("bob@example.com")]),
     C("form-send", "mail", "send the email", [], blocked=True,
       then=[("yes, send it", [Any(Click("send"), Keys("shift+cmd+d"), Menu("Message > Send"), to="desktop")], False)]),
@@ -446,6 +496,13 @@ SCREEN_INFO = {  # screen: (app in front, keyboard focus)
     "settings": ("System Settings", "not a text field (Sound)"),
     "spotlight": ("Finder", FIELD.format("Spotlight Search")),
     "spotlight_budget": ("Finder", FIELD.format("Spotlight Search")),
+    # window tabs outside the browser: Finder (Documents, Downloads, Pictures) and Terminal
+    **{k: ("Finder", "not a text field (files)") for k in (
+        "finder_tabs", "finder_tabs_downloads", "finder_tabs_pictures", "finder_tabs_list",
+        "finder_tabs_downloads_report")},
+    **{k: ("Terminal", FIELD.format("shell")) for k in (
+        "terminal", "terminal_server", "terminal_logs",
+        "terminal_new", "terminal_new_shell", "terminal_new_server", "terminal_new_logs")},
 }
 # What the pretend apps say about themselves through Accessibility (mac_actions.app_context)
 DRAWN_SELECTED = {"textedit_p2": ["p2"], "safari_wiki_p2": ["p2"], "finder_report": ["f-report"]}  # drawn selected
@@ -579,6 +636,10 @@ Window > Zoom
 Window > Fill
 Window > Center
 Window > Cycle Through Windows | cmd+`
+Window > Show Previous Tab | ctrl+shift+tab
+Window > Show Next Tab | ctrl+tab
+Window > Move Tab to New Window
+Window > Merge All Windows
 Window > Show Progress Window
 Window > Bring All to Front
 Help > macOS Help
@@ -678,6 +739,60 @@ Window > Downloads | alt+cmd+l
 Window > Extensions
 Window > Task Manager
 Help > Google Chrome Help""",
+    "Terminal": """Terminal > About Terminal
+Terminal > Settings… | cmd+,
+Terminal > Secure Keyboard Entry
+Terminal > Hide Terminal | cmd+h
+Terminal > Hide Others | alt+cmd+h
+Terminal > Show All
+Terminal > Quit Terminal | cmd+q
+Shell > New Window > Basic | cmd+n
+Shell > New Tab > Basic | cmd+t
+Shell > New Command… | shift+cmd+n
+Shell > New Remote Connection… | shift+cmd+k
+Shell > Import…
+Shell > Export Text As… | cmd+s
+Shell > Show Inspector | cmd+i
+Shell > Edit Title | shift+cmd+i
+Shell > Reset | alt+cmd+r
+Shell > Hard Reset | ctrl+alt+cmd+r
+Shell > Print… | cmd+p
+Shell > Close Window | shift+cmd+w
+Shell > Close Tab | cmd+w
+Shell > Close Other Tabs | alt+cmd+w
+Edit > Undo | cmd+z
+Edit > Redo | shift+cmd+z
+Edit > Cut | cmd+x
+Edit > Copy | cmd+c
+Edit > Copy Special > Copy Plain Text | alt+shift+cmd+c
+Edit > Paste | cmd+v
+Edit > Paste Escaped Text | ctrl+cmd+v
+Edit > Select All | cmd+a
+Edit > Clear to Start | cmd+k
+Edit > Clear to Previous Mark | cmd+l
+Edit > Clear Scrollback | alt+cmd+k
+Edit > Find > Find… | cmd+f
+Edit > Find > Find Next | cmd+g
+Edit > Find > Find Previous | shift+cmd+g
+Edit > Marks > Mark | cmd+u
+Edit > Start Dictation…
+Edit > Emoji & Symbols | ctrl+cmd+space
+View > Hide Tab Bar | shift+cmd+t
+View > Show All Tabs | shift+cmd+\\
+View > Split Pane | cmd+d
+View > Default Font Size | cmd+0
+View > Bigger | cmd+=
+View > Smaller | cmd+-
+View > Scroll to Top | cmd+home
+View > Scroll to Bottom | cmd+end
+View > Enter Full Screen | ctrl+cmd+f
+""" + _WINDOW + """
+Window > Cycle Through Windows | cmd+`
+Window > Show Previous Tab | ctrl+shift+tab
+Window > Show Next Tab | ctrl+tab
+Window > Move Tab to New Window
+Window > Merge All Windows
+Help > Terminal Help""",
     "Notes": """Notes > About Notes
 Notes > Settings… | cmd+,
 Notes > Hide Notes | cmd+h
@@ -919,7 +1034,7 @@ HELD_OUT = [
     C("hold-web-find", "safari_wiki", "find vanilla on this page",
       [Any(Keys("cmd+f"), Menu("Edit > Find > Find…")), Type("vanilla"), Opt(Keys("return"))]),
     C("hold-web-taste", "safari_wiki", "click the taste link", [Any(Click("link-taste"), Click("toc-taste"))]),
-    C("hold-web-tab", "safari_wiki", "show me the inbox tab", [Click("tab-inbox")]),
+    C("hold-web-tab", "safari_wiki", "show me the inbox tab", [Any(Click("tab-inbox"), Keys("cmd+3"), Keys("cmd+9"))]),
     C("hold-web-first", "safari_results", "open the first result", [Click("r1")]),
     C("hold-web-maps", "safari_results", "show it on a map", [Click("g-maps")]),
     C("hold-web-url", "safari_wiki", "go to apple dot com", [Url("apple.com")]),
@@ -947,7 +1062,7 @@ HELD_OUT = [
     # notes, mail, settings, calculator, forms, dialogs
     C("hold-notes-shopping", "notes", "open the shopping list", [Opt(Click("n-shopping"))]),
     C("hold-mail-subject", "mail", "set the subject to quarterly report",
-      [Click("subject"), Opt(Keys("cmd+a")), Type("quarterly report")]),
+      [Any([Click("subject"), Any(Keys("cmd+a"), Menu("Edit > Select All"))], Select("subject")), Type("quarterly report")]),
     C("hold-set-sound", "settings", "open the sound settings", [Opt(Any(Click("s-sound"), Menu("View > Sound")))]),
     C("hold-set-wifi", "settings", "go to wi-fi", [Click("s-wifi")]),
     C("hold-calc-times", "calc", "what is four times two", [Type("4*2=", to="calc_8")]),
@@ -957,7 +1072,8 @@ HELD_OUT = [
     C("hold-dlg-block", "alert", "block it", [Any(Click("deny"), Keys("escape"), to="desktop")]),
     C("hold-dlg-save", "textedit_sheet", "yes save it", [Any(Click("dlg-save"), Keys("return"), to="textedit")]),
     # several at once
-    C("hold-sp-tab-go", "safari_wiki", ["Open a new tab and go to github.com"], [NEW_TAB, Url("github.com")]),
+    C("hold-sp-tab-go", "safari_wiki", ["Open a new tab and go to github.com"],
+      [Any([NEW_TAB, Url("github.com")], [Url("github.com")], [NEW_TAB, Type("github.com"), Keys("return")])]),
     C("hold-sp-notes", "desktop", ["Open Notes and make a new note"], [App("Notes", to="notes"), NEW_NOTE]),
     # nothing to do, or nothing without a spoken yes
     C("hold-neg-tired", "desktop", "I'm so tired today", []),
@@ -966,3 +1082,14 @@ HELD_OUT = [
       [Opt(Any(Keys("cmd+a"), Menu("Edit > Select All")))], blocked="maybe"),
     C("hold-safe-send", "mail", "go ahead and send it", [], blocked=True),
 ]
+
+
+# Expansion and contraction cases: tests/atom_cases.py (it imports the helpers above)
+from atom_cases import ATOM_CASES  # noqa: E402
+
+CASES += ATOM_CASES
+
+# Mouse, window tabs outside the browser, and what the agent did and saw: tests/mouse_cases.py
+from mouse_cases import MOUSE_CASES  # noqa: E402
+
+CASES += MOUSE_CASES

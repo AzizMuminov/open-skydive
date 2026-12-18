@@ -1,7 +1,7 @@
 # Plan: a voice agent that handles 90% of everyday Mac commands
 
 > This plan and its results are for the previous version (commit 19b1858), before the agent
-> went mouse first. For how it works now, see the [README](README.md#how-it-works); the
+> went mouse first. For how it works now, see [How it works](docs/how-it-works.md); the
 > thresholds are at the top of `agent.py`, each with a comment.
 
 Goal: at least 90% of the scenarios in `tests/scenarios.py` do exactly the right thing, with
@@ -220,17 +220,32 @@ details asked again with the screenshot from 0.15 · at most 6 actions per comma
   the step".
 - Keyboard shortcuts are sent as U.S. key positions, so they need the ABC or U.S. layout. On
   AZERTY, ⌘A would arrive as ⌘Q. Typed text is not affected (it is sent as characters).
-- A local model (`--local`, Ollaya's `/v1/decisions`) gets no screenshot and no box questions:
-  it picks what to click by name from `things_on_screen`, so icon-only buttons without an
-  Accessibility name can't be clicked, and nothing checks a step's effect by looking. Ollaya's
-  vision models take pictures only through its own `/api/decide` endpoint (PNG), which the
-  agent doesn't use. The tests were tuned with Jev, and the local mode has only been run
-  against a stand-in server that answers like Ollaya's documented API. `--local` takes
+- A local model (`--local`) gets no screenshot and no box questions: it picks what to click by
+  name from `things_on_screen`, so icon-only buttons without an Accessibility name can't be
+  clicked, and nothing checks a step's effect by looking. The tests were tuned with Jev, and
+  the local mode has only been run against a stand-in server. `--local` takes
   `DECISIONS_URL` and `DECISIONS_MODEL` too (or their old names, `JEV_URL` and `JEV_MODEL`),
   but refuses a URL that isn't on this Mac (localhost, 127.x or ::1), so nothing leaves it.
-  The default local model is `winnow:e4b`, Ollaya's pick, but Ollaya's download page says it
-  needs an NVIDIA GPU with 10 GB or more and gives Macs `laya` (Ollaya's README says its GGUF
-  models run on Apple silicon with Metal, so this is unsettled). `laya` sends English to
-  `laya:en`, which takes about 125 options per question: a busy screen's `target` question has
-  more, and Ollaya answers 422 (TOO_MANY_OPTIONS), which `decide.py` reports as too many
-  options. Checked against Ollaya's pages on 2026-12-16; not tried on a Mac.
+  Since 2026-12-18 the default is llama.cpp's `llama-server` (b13377 or newer; the docs give
+  b13467, as Homebrew's b13368 is too old for d1-2B's regenerated files) at
+  `http://127.0.0.1:8080/v1/systemone`, running Liquid AI's d1-2B (Q8_0, 1.85 GB, LFM Open
+  License 1.0). It takes 255 options per choice question, and the agent's lists are capped to
+  fit (253 targets plus pointer and none, 254 menu commands plus none, 254 apps plus none).
+  The earlier default, Ollaya's `winnow:e4b`, takes 2 to 64 options (`credence:e4b` up to 64),
+  and every request in the real-Mac logs had a longer question (`app` lists every app, 93 on
+  the test Mac; a `menu_` question has a median of 157 options, that is 156 commands and
+  none), so it would have turned nearly every request down with Ollaya's TOO_MANY_OPTIONS.
+  Every request the 342 public scenarios make, captured offline, has the shapes llama-server
+  checks (choice criteria an object of at most 255, score criteria a list of 2 to 10 levels,
+  the state an object). llama-server reads d1-2B's questions in sets of up to 16 after the
+  state, each set within `-ub` tokens, re-reading the state for each set, one set after
+  another. Offline sizes on those scenarios: 24 questions per request (median; 32 at most),
+  a state of 1,539 characters (median; 3,623 at most), state plus all questions 31,228
+  (median; 42,107 at most), state plus the first 16 questions 21,521 (median; 31,815 at
+  most). So the docs give the card's `-c 8192 -b 8192 -ub 8192`, and 16384 if a request is
+  turned down; llama-server's 400 gets a hint saying so (`decide.LOCAL_ERRORS`). Not timed
+  on a Mac: local-jev-bench gives d1-2B 0.3 s (median) for five-question requests on an M3
+  Max, and Open Skydive's are several times longer. A request turned down still stops the
+  agent (`DecisionError`, then `SystemExit`). Alternatives in the docs: Jev-Style 2B v4
+  (Apache-2.0, `jev-style serve`), H2O Lightning 4B (same llama-server; Metal not shown) and
+  d1 3B in Ollaya (`d1:3b`, re-reads the state per question).

@@ -468,6 +468,7 @@ SCREEN_INFO = {  # screen: (app in front, keyboard focus)
     "safari_wiki": ("Safari", "not a text field (web page)"),
     "safari_wiki_p2": ("Safari", "not a text field (web page)"),
     "safari_results": ("Safari", "not a text field (web page)"),
+    "safari_places": ("Safari", "not a text field (web page)"),
     "safari_blank": ("Safari", "not a text field (web page)"),
     "chrome_blank": ("Google Chrome", "not a text field (web page)"),
     "safari_search": ("Safari", "not a text field (web page)"),
@@ -493,6 +494,7 @@ SCREEN_INFO = {  # screen: (app in front, keyboard focus)
     "calc_16": ("Calculator", "not a text field (Calculator)"),
     "calc_25": ("Calculator", "not a text field (Calculator)"),
     "mail": ("Mail", FIELD.format("Message body")),
+    "mail_send_now": ("Mail", FIELD.format("Message body")),
     "settings": ("System Settings", "not a text field (Sound)"),
     "spotlight": ("Finder", FIELD.format("Spotlight Search")),
     "spotlight_budget": ("Finder", FIELD.format("Spotlight Search")),
@@ -503,6 +505,15 @@ SCREEN_INFO = {  # screen: (app in front, keyboard focus)
     **{k: ("Terminal", FIELD.format("shell")) for k in (
         "terminal", "terminal_server", "terminal_logs",
         "terminal_new", "terminal_new_shell", "terminal_new_server", "terminal_new_logs")},
+    # take 3, "Pizza night, by voice" (mouse_cases.py, demo4): Safari 26's private window, TextEdit's
+    # "Pizza plan.rtf" and Calculator, focus as Accessibility gave it in the real take 2
+    **{k: ("Safari", "not a text field (WebArea (Pizza - Wikipedia))") for k in ("safari_pizza_one", "pizza_two_wiki")},
+    **{k: ("Safari", "not a text field (WebArea (the address of Juliana's Pizza in Brooklyn - Google Search))") for k in (
+        "google_address", "google_address_wrap", "google_address_noai")},
+    "pizza_newtab": ("Safari", FIELD.format("smart search field in a private window")),
+    **{k: ("TextEdit", "a text field: typed text goes there") for k in (
+        "plan_start", "plan_addr", "plan_24", "plan_sam", "plan_title_sel", "plan_done")},
+    **{k: ("Calculator", "not a text field (ScrollArea)") for k in ("calc_24", "calc_32", "calc_24_wiki", "calc_32_wiki")},
 }
 # What the pretend apps say about themselves through Accessibility (mac_actions.app_context)
 DRAWN_SELECTED = {"textedit_p2": ["p2"], "safari_wiki_p2": ["p2"], "finder_report": ["f-report"]}  # drawn selected

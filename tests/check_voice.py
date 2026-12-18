@@ -15,9 +15,16 @@ decision model is a stand-in that answers after 430 ms (Jev's median), or Jev it
 "rules" checks the early request with the stand-in: its answers are used only for the same
 request, a failed, stale or stalled one doesn't hold up the pause, a server that may answer one
 request at a time gets one at a time, it never acts, a risky step still waits for a yes heard
-at the pause, and an exit word is never sent; that audio that ends right after the words is
-still heard; and that Whisper's prompt names the apps running ("TextEdit", not "Text Edit"),
-and not all the apps installed ("What's 8 plus 5", not "WhatsApp, 8 plus 5").
+at the pause, and an exit word is never sent; that a new command, or a "no" that asks for
+something, said while a step waits drops the step and is done with the answers already in (no
+request more), and other words leave it waiting, with the waiting sound again; that audio that
+ends right after the words is still heard, its acting sound noted before the "Listening..."
+that follows; and that Whisper's prompt names the apps running ("TextEdit", not "Text Edit"),
+and not all the apps installed ("What's 8 plus 5", not "WhatsApp, 8 plus 5"). It also checks
+mac_actions' sound player with a stand-in for NSSound (nothing is played): it never waits,
+never raises, plays the same sound once within REPEAT_S, loads a sound that fails once, plays
+nothing after a sound failed, waits for a sound to end before the agent exits, and
+SKYDIVE_SOUNDS=off turns it off (silent: lines without sounds).
 """
 
 from __future__ import annotations
@@ -246,10 +253,13 @@ def answers(said: str) -> dict:
             "get_to": pick({"getting_there_is_all": 0.95})}
     if "downloads folder" in s:
         return {**done, "action": pick({"open_folder": 0.95}), "folder": pick({"Downloads": 0.95})}
-    if "safari" in s:
-        return {**done, "action": pick({"open_app": 0.95}), "app": pick({"Safari": 0.95})}
+    if "safari" in s:  # (the reply only while a step waits for a yes: a new command, or a no)
+        return {**done, "action": pick({"open_app": 0.95}), "app": pick({"Safari": 0.95}),
+                "reply": pick({"no": 0.55, "new_command": 0.45} if s.startswith("no")
+                              else {"new_command": 0.95, "yes": 0.03, "no": 0.02})}
     if s in ("yes", "go ahead"):
-        return {"finished": noul(0.95), "has_command": noul(0.9), "confirms": noul(0.95)}
+        return {"finished": noul(0.95), "has_command": noul(0.9),
+                "reply": pick({"yes": 0.95, "no": 0.02, "new_command": 0.02, "unclear": 0.01})}
     if s.endswith(" the") or s == "open":  # cut off
         return {"finished": noul(0.05), "has_command": noul(0.9)}
     return {"finished": noul(0.95), "has_command": noul(0.05)}  # not a command
@@ -322,7 +332,7 @@ def check_rules(screens: dict) -> list[str]:
           f"asked again (hear() took {took * 1000:.0f} ms)")
 
     b, fake, jev, log = brain()
-    jev.parallel = False  # a server that may answer one request at a time (Ollaya on this Mac)
+    jev.parallel = False  # a server that may answer one request at a time (llama-server here)
     jev.slow = {"Open the": 1.0}
     shot = b.look()
     b.hear_early("Open the", shot)
@@ -401,10 +411,38 @@ def check_rules(screens: dict) -> list[str]:
     shot = b.look()
     b.hear_early("yes", shot)
     time.sleep(JEV_MS / 1000 + 0.1)  # its answer is in
-    check(not did and b.pending is not None, "a 'yes' heard early doesn't do the risky step")
+    check(not did and b.pending is not None and not fake.sounds,
+          "a 'yes' heard early doesn't do the risky step, nor make a sound")
     b.hear("yes", shot)
-    check(did == [1] and b.pending is None and listened(log)[0].get("early") == "used",
-          "the 'yes' at the pause does it (with the early answer)")
+    check(did == [1] and b.pending is None and listened(log)[0].get("early") == "used"
+          and fake.sounds == ["acting"],
+          "the 'yes' at the pause does it (with the early answer), with the acting sound")
+
+    def waiting(b) -> list:  # a risky step waiting for a yes; it notes when it is done
+        did = []
+        b.pending = agent.Pending("empty the trash", "empty the Trash",
+                                  lambda: did.append(1) or "Emptied the Trash.", time.time(),
+                                  finishes=True, action="menu_command")
+        return did
+
+    for words, why in (("open Safari", "a new command"),
+                       ("no, open Safari instead", "a 'no' that asks for something (no 0.55)")):
+        b, fake, jev, log = brain("sp-open")
+        did = waiting(b)
+        acted = b.hear(words, b.look())
+        check(acted and not did and b.pending is None and len(fake.actions) == 1
+              and len(jev.calls) == 1 and fake.sounds == ["acting"]
+              and listened(log)[0].get("dropped") == "empty the Trash",
+              f"{why} while a step waits: the step is dropped and the command done, with the "
+              f"answers already in (one request)")
+
+    b, fake, jev, log = brain()
+    did = waiting(b)
+    acted = b.hear("thanks", b.look())
+    check(acted and not did and b.pending is not None and not fake.actions
+          and fake.sounds == ["waiting"],
+          "words that are no yes, no or command while a step waits: it still waits, and says so "
+          "with the waiting sound (once: the words are dealt with)")
 
     clip = Clip("quit", ["say:Stop listening"], "sp-uh", True)  # ('quit' alone is too short)
     make_clips([clip])
@@ -428,6 +466,13 @@ def check_rules(screens: dict) -> list[str]:
         run._local.out = None
     check(len(fake.times) == 1 and "The voice input ended" in out.getvalue(),
           "audio that ends right after the words: they are done, then the voice loop ends")
+    lines = out.getvalue().splitlines()
+    sounds = [k for k, line in enumerate(lines) if line.startswith("    (sound: ")]
+    after = [line for line in lines[lines.index("Listening..."):] if "(sound" in line] \
+        if "Listening..." in lines else ["no 'Listening...'"]
+    check(fake.sounds == ["acting"] and [lines[k] for k in sounds] == ["    (sound: acting)"]
+          and not after and sounds[0] < lines.index("Listening..."),
+          "one acting sound, and its line comes before the 'Listening...' after the words")
 
     clip = Clip("textedit", ["say:Switch to TextEdit"], "sp-open", True)
     calc = next(c for c in CLIPS if c.name == "sp-calc")
@@ -447,6 +492,168 @@ def check_rules(screens: dict) -> list[str]:
           and "WhatsApp" not in calc_heard[-1],
           f"Whisper's prompt names the running apps, not the others: 'Switch to TextEdit' heard "
           f"as {heard[-1]!r}, 'Open Calculator. What's 8 plus 5?' as {calc_heard[-1]!r}")
+    return wrong
+
+
+class StandInSound:
+    """Stands in for an NSSound: notes what it is asked and on which thread, and plays nothing."""
+
+    def __init__(self, path: str, takes: float = 0.0, plays: bool = True, length: float = 0.3):
+        self.path, self.takes, self.plays, self.length = path, takes, plays, length
+        self.calls: list = []
+        self.threads: set[str] = set()
+        self.played = threading.Event()
+
+    def duration(self) -> float:
+        return self.length
+
+    def setVolume_(self, volume: float) -> None:
+        self.calls.append(("volume", volume))
+
+    def stop(self) -> bool:
+        self.calls.append(("stop",))
+        return True
+
+    def play(self) -> bool:
+        time.sleep(self.takes)  # (an output that takes a while to start)
+        self.calls.append(("play",))
+        self.threads.add(threading.current_thread().name)
+        self.played.set()
+        return self.plays
+
+
+def check_sounds() -> list[str]:
+    """mac_actions' sound player, with a stand-in for NSSound: nothing is played (the real
+    mac_actions.sound is never called here). Returns what went wrong."""
+    import contextlib
+    import mac_actions
+    wrong: list[str] = []
+
+    def check(ok: bool, what: str) -> None:
+        print(f"  {'ok  ' if ok else 'FAIL'} {what}")
+        if not ok:
+            wrong.append(what)
+
+    files = list(mac_actions.SOUNDS.values())
+    check(set(mac_actions.SOUNDS) == {"acting", "waiting", "not understood"}
+          and len(set(files)) == 3 and all(os.path.isfile(f) for f in files)
+          and mac_actions.SOUNDS["acting"] == mac_actions.SWOOSH
+          and all(f.startswith("/System/Library/Sounds/") for k, f in mac_actions.SOUNDS.items()
+                  if k != "acting")
+          and 0.2 <= mac_actions.SOUND_VOLUME <= 0.5,
+          f"three different sounds, at volume {mac_actions.SOUND_VOLUME}: the project's swoosh "
+          "when a command starts acting, system sounds for the others: "
+          + ", ".join(f"{k} {os.path.basename(f)}" for k, f in mac_actions.SOUNDS.items()))
+    try:  # the swoosh: short, soft, and silent at both ends (no click)
+        with wave.open(mac_actions.SWOOSH) as w:
+            rate, chans = w.getframerate(), w.getnchannels()
+            x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").reshape(-1, chans)
+        x = x.astype(np.float64) / 32768
+        m, n = x.mean(axis=1), int(rate * 0.05)
+        loudest = 10 * np.log10(np.convolve(m ** 2, np.ones(n) / n, "valid").max() + 1e-20)
+        length = len(x) / rate
+        quiet_ends = not x[0].any() and not x[-1].any()
+    except (OSError, EOFError, wave.Error, ValueError) as e:
+        loudest, length, quiet_ends = 0.0, 0.0, False
+        print(f"    (can't read the swoosh: {e})")
+    check(0.25 <= length <= 0.6 and loudest <= -18.2 and quiet_ends,
+          f"the swoosh is {length:.2f} s long, its loudest 50 ms at {loudest:.1f} dB (macOS's "
+          "Tink, the sound it replaces: -18.2 dB), and silent at both ends")
+
+    was = os.environ.pop("SKYDIVE_SOUNDS", None)
+    now = [100.0]  # the players' clock here, but for the last check: moved on by hand
+
+    def clock() -> float:
+        return now[0]
+
+    try:
+        made: list[StandInSound] = []
+        player = mac_actions._Player(load=lambda path: made.append(StandInSound(path, 0.5))
+                                     or made[-1], clock=clock)
+        t = time.time()
+        handed = player.play("acting")
+        took = time.time() - t
+        made[0].played.wait(2)
+        check(handed and took < 0.05 and made[0].path == mac_actions.SOUNDS["acting"]
+              and made[0].calls == [("volume", mac_actions.SOUND_VOLUME), ("stop",), ("play",)]
+              and made[0].threads == {"sounds"},
+              f"a sound plays on the player's thread, and the call doesn't wait for it (it took "
+              f"{took * 1000:.1f} ms; the stand-in's play() takes 500 ms)")
+        made[0].played.clear()
+        now[0] += mac_actions.REPEAT_S / 2
+        soon = player.play("acting")
+        check(soon is False and len(made[0].calls) == 3,
+              f"the same sound asked for again within {mac_actions.REPEAT_S:g} s isn't played "
+              "again (two commands said together: one swoosh)")
+        now[0] += mac_actions.REPEAT_S
+        player.play("acting")
+        made[0].played.wait(2)
+        check(len(made) == 1 and made[0].calls[-2:] == [("stop",), ("play",)],
+              "the same sound later is loaded once, and stopped first so that it starts again")
+        check(player.play("hello") is False and len(made) == 1, "an unknown kind plays nothing")
+        os.environ["SKYDIVE_SOUNDS"] = "off"
+        check(not mac_actions.sounds_on() and player.play("waiting") is False and len(made) == 1,
+              "SKYDIVE_SOUNDS=off: no sounds")
+        os.environ["SKYDIVE_SOUNDS"] = "silent"
+        check(mac_actions.sounds_on() and player.play("waiting") is True and len(made) == 1,
+              "SKYDIVE_SOUNDS=silent: nothing is played, but the agent may say it (its lines)")
+        del os.environ["SKYDIVE_SOUNDS"]
+
+        tried = []
+
+        def broken(path: str):
+            tried.append(path)
+            raise OSError(f"can't open {path}")
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            player = mac_actions._Player(load=broken, clock=clock)
+            first = player.play("acting")
+            now[0] += 1
+            again, second = player.play("acting"), player.play("waiting")
+        check(first is False and again is False and second is False
+              and tried == [mac_actions.SOUNDS["acting"], mac_actions.SOUNDS["waiting"]]
+              and err.getvalue().count("(no sounds:") == 1,
+              f"a sound that can't load: no exception, said once, not loaded again "
+              f"({err.getvalue().strip()!r})")
+
+        err = io.StringIO()
+        quiet = StandInSound(mac_actions.SOUNDS["waiting"], plays=False)
+        with contextlib.redirect_stderr(err):
+            player = mac_actions._Player(load=lambda path: quiet, clock=clock)
+            first = player.play("waiting")
+            quiet.played.wait(2)
+            time.sleep(0.05)  # the player has noted the failure
+            noted_late = err.getvalue()
+            again = []
+            for _ in range(3):
+                now[0] += 1
+                again.append(player.play("waiting"))
+        check(first and not any(again) and not noted_late and quiet.calls.count(("play",)) == 1
+              and err.getvalue().count("(no sounds:") == 1,
+              "a sound that doesn't play: said once, at the next call (on its caller's thread, "
+              "never on the player's), and no sound is played (or said) after it")
+
+        player = mac_actions._Player(load=lambda path: StandInSound(path, length=0.3))
+        t = time.time()
+        player.wait(2)
+        idle = time.time() - t
+        player.play("acting")
+        player.wait(2)
+        played = time.time() - t
+        player = mac_actions._Player(load=lambda path: StandInSound(path, length=5.0))
+        player.play("acting")
+        t = time.time()
+        player.wait(0.2)
+        capped = time.time() - t
+        check(idle < 0.05 and 0.28 <= played < 0.6 and 0.18 <= capped < 0.4,
+              f"before the agent exits it waits for a sound to end: {played * 1000:.0f} ms for "
+              f"one of 300 ms, {idle * 1000:.0f} ms with none, {capped * 1000:.0f} ms at most "
+              f"when told 200 ms")
+    finally:
+        os.environ.pop("SKYDIVE_SOUNDS", None)
+        if was is not None:
+            os.environ["SKYDIVE_SOUNDS"] = was
     return wrong
 
 
@@ -584,6 +791,8 @@ def main() -> None:
     if args.only in (None, "rules"):
         print("\nThe early request's rules:")
         wrong += check_rules(screens)
+        print("\nThe sounds (a stand-in for NSSound: nothing is played):")
+        wrong += check_sounds()
     if args.only in (None, "events", "decisions"):
         make_clips(clips)
     if args.only in (None, "events"):

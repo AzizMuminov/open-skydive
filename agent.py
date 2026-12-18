@@ -10,7 +10,8 @@ How one sentence is handled (PLAN.md has the details):
     WITHOUT the screenshot (the names of what is on screen go as text), asking all of these at
     once ("fan-out"):
         finished, has_command, split_N   done talking? a command? where does a new one start?
-        continues_last, confirms         does it finish the last command / say yes to a risky step?
+        continues_last                   does it finish the last command?
+        reply                            to a risky step waiting for a yes: yes, no, a new command?
         action                           open app/folder/website, search, click, type, keys, menu,
                                          move the mouse...
         steps_needed                     how many actions it takes
@@ -28,12 +29,17 @@ How one sentence is handled (PLAN.md has the details):
   - Once you're done, it acts in front of you, with its own big gold mouse pointer
     (overlay.py; screenshots leave it out, and the model is told where it is). Each further action of a command gets a new look and a new fan-out, told
     what changed after the last step, until the model says the command is done.
+  - A short, quiet sound says when a command starts acting, when a step that can't be taken
+    back waits for a spoken yes (again when what was said next is not a yes, a no or a new
+    command), and when it heard a command but did nothing, not sure what to do or how
+    (mac_actions.SOUNDS; --no-sounds or SKYDIVE_SOUNDS=off for none, SKYDIVE_SOUNDS=silent to
+    print the "(sound: ...)" lines without playing them).
 Every request is saved with its screenshot in logs/ (see steplog.py).
 
     python agent.py --voice          # speak
     python agent.py                  # type
     python agent.py "open notes"     # one command
-    python agent.py --local --voice  # an open decision model on this Mac (Ollaya)
+    python agent.py --local --voice  # an open decision model on this Mac (llama-server)
     python agent.py --voice --voice-input speech.wav   # speech from a file or FIFO (tests, demos)
 """
 
@@ -48,7 +54,7 @@ import time
 import urllib.parse
 from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import decide
 import mac_actions
@@ -67,12 +73,13 @@ CHAIN_SURE = 0.5     # after getting there: the menu command, key or words Jev c
 ONE_MORE = 0.6       # when Jev is this sure that one more action does all the rest
 SWITCH_SURE = 0.8    # words to type go to the app behind when Jev is this sure they are for it
 CONTINUES = 0.6      # speech right after a command finishes or corrects it at or above this
-CONFIRMS = 0.7       # "yes" to a risky step at or above this
+CONFIRMS = 0.7       # a risky step is done when Jev's reply is "yes" at or above this
 STEPS_SURE = 0.6     # trust Jev's count of actions needed at or above this
 DONE = 0.6           # after an action: stop once Jev is this sure the command is done
 RISKY = 0.65         # at or above: wait for a spoken yes
 LAST = 0.7           # Jev this sure the next step finishes the command: no check after it
 TARGET_SURE = 0.45   # use the chosen thing's exact position at or above this
+PART_SURE = 0.4      # Jev this sure only some words of the lines are to be selected: it picks them
 PICK_SURE = 0.3      # app, folder, menu command, key... chosen with at least this confidence
 SMALL = 0.06         # boxes narrower/shorter than this (fraction of screen) get a zoomed look
 BOX_SURE = 0.3       # a box Jev is less sure of is only used to pick a likely thing it touches
@@ -107,7 +114,8 @@ AT_POINTER = 0.5
 NUDGE = 0.04          # a short mouse move: this part of the screen's width or height
 NUDGES = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 PICTURE_QUESTIONS = {"target", "target_box", "target_visible", "drop_target", "select_from",
-                     "select_to"}  # only asked along with the screenshot
+                     "select_to", "select_part"}  # asked along with the screenshot (select_from,
+# select_to, select_part and target also without it, by the names of what is on screen)
 # Asked again with the screenshot when it is needed; the other answers (which app, key, menu
 # command, words...) are kept from the request without it, so the picture travels with a short
 # list of questions.
@@ -186,8 +194,13 @@ ACTIONS = {
              "'tick remember me', 'click in the search box'), also "
              "ones named like these actions ('click Done'). Not "
              "for a command the app's menus have ('close the tab', 'new tab', 'reload', "
-             "'minimize': menu_command; the window's own close button closes all its tabs). Not "
-             "Calculator's number and sign keys for a sum: calculate types the whole sum",
+             "'minimize', a text style, the alignment, a list: menu_command; the window's own "
+             "close button closes all its tabs), even when a toolbar or format bar on `screen` "
+             "has a button, checkbox or pop-up of the same name: saying the command doesn't "
+             "name the button. Click one of those only when the user says to click or press "
+             "it. Not "
+             "to copy the words of a link: clicking a link opens it (select_text selects them). "
+             "Not Calculator's number and sign keys for a sum: calculate types the whole sum",
     "double_click": "double-click something on `screen`, such as a file or folder to open it",
     "right_click": "right-click something on `screen` to open its menu",
     "drag": "drag something on `screen` onto something else, in one step: a file onto a "
@@ -201,8 +214,9 @@ ACTIONS = {
     "type_text": "type words the user dictates into the field with the cursor: 'type hello', "
                  "'write dear John', 'enter my email'",
     "calculate": "work out a sum in Calculator in one step: it types the whole sum and =, "
-                 "and the answer shows. '7 plus 6', 'what's 12 times 3', 'times 3' (goes on "
-                 "from the number shown), 'divide 90 by 3'",
+                 "and the answer shows (it brings Calculator to the front itself, from any "
+                 "app). '7 plus 6', 'what's 12 times 3', 'work out 45 divided by 9', 'times 3' "
+                 "(goes on from the number shown), 'divide 90 by 3'",
     "shortcut": "press a key that means the same in every app: 'copy', 'paste', 'cut', "
                 "'undo', 'redo', 'select all', 'press Return', 'Escape', 'Tab', 'Space', "
                 "'Delete' (a character or the selected text), 'arrow down', 'page down', 'go "
@@ -218,12 +232,15 @@ ACTIONS = {
                     "'reload', 'go back', 'bookmark this', 'get info', 'rename', 'put the "
                     "selected files in the Trash', 'quit', 'hide it', 'minimize', 'full "
                     "screen', 'show the sidebar', 'sort by name', 'export as PDF', 'make it "
-                    "upper case'. Just opening a menu to look in it is click",
+                    "upper case', 'align it to the right', 'add a bulleted list'; also when a "
+                    "toolbar or format bar has a button or checkbox of the same name, unless the "
+                    "user says to click or press it. Just opening a menu to look in it is click",
     "system_key": "a media key: volume up or down, mute, play or pause, next or previous song",
     "scroll": "scroll up, down, left or right: 'scroll down', 'scroll up a bit', 'show more of "
               "the page'",
     "select_text": "select (highlight) text on `screen` that the user names or describes: "
-                   "'select the fourth paragraph', 'copy the title' (select it first). "
+                   "'select the fourth paragraph', 'copy the title' (select it first), also "
+                   "words that are a link, to copy them (clicking would open the link). "
                    "Headings, lists and other paragraph styles apply where the cursor is, "
                    "without selecting",
     "done": "nothing (more) to do: the steps already done carried out the command, or the "
@@ -245,16 +262,18 @@ SHORTCUTS = {  # name: (keys, description for Jev)
     # keys), and tabs, items, fields and buttons are clicked with the agent's pointer.
     "copy": ("cmd+c", "copy the selection; in Calculator, the number on its display (no "
                       "need to select it)"),
-    "paste": ("cmd+v", "paste"),
+    "paste": ("cmd+v", "paste where the cursor is (to paste somewhere else, such as the end of "
+                       "a document, first move the cursor there)"),
     "cut": ("cmd+x", "cut the selection"),
     "undo": ("cmd+z", "undo the last change"),
     "redo": ("cmd+shift+z", "redo"),
     "select_all": ("cmd+a", "select everything"),
-    "return": ("return", "Return/Enter: submit or search what is in a field, press the default "
-                         "button of a dialog on screen, or rename the selected file in Finder; "
-                         "in a document or note it starts a new line. Only when the user said "
-                         "to press it, or to search, send, go or open: 'type X' alone doesn't "
-                         "press it"),
+    "return": ("return", "Return/Enter: submit or search what is in a field, open the "
+                         "highlighted result of Spotlight or another search list, press the "
+                         "default button of a dialog on screen, or rename the selected file in "
+                         "Finder; in a document or note it starts a new line. Only when the "
+                         "user said to press it, or to search, send, go or open: 'type X' alone "
+                         "doesn't press it"),
     "escape": ("escape", "Escape: cancel, close a popup or dialog, leave full screen, clear "
                          "Calculator"),
     "tab_key": ("tab", "Tab: go to the next field or button of a form or dialog (not the next "
@@ -273,10 +292,16 @@ SHORTCUTS = {  # name: (keys, description for Jev)
     "right": ("right", "right arrow"),
     "page_down": ("pagedown", "page down"),
     "page_up": ("pageup", "page up"),
-    "home": ("home", "Home: the top of the page or list"),
-    "end": ("end", "End: the end of the page or list"),
-    "top": ("cmd+up", "go to the top of the page or document"),
-    "bottom": ("cmd+down", "go to the bottom or end of the page or document"),
+    "home": ("home", "Home: scroll to the top of a page or list. In TextEdit and most Mac text "
+                     "views it only scrolls and leaves the cursor where it was: to move the "
+                     "cursor to the start of a document, use top"),
+    "end": ("end", "End: scroll to the end of a page or list. In TextEdit and most Mac text "
+                   "views it only scrolls and leaves the cursor where it was: to move the "
+                   "cursor to the end of a document, use bottom"),
+    "top": ("cmd+up", "Command-Up: go to the top of the page or document; in a document or "
+                      "text field it moves the cursor to the very start"),
+    "bottom": ("cmd+down", "Command-Down: go to the bottom or end of the page or document; in "
+                           "a document or text field it moves the cursor to the very end"),
     "line_start": ("cmd+left", "go to the start of the line"),
     "line_end": ("cmd+right", "go to the end of the line"),
     "word_left": ("alt+left", "move the cursor one word to the left"),
@@ -296,6 +321,16 @@ SHORTCUTS = {  # name: (keys, description for Jev)
     "force_quit": ("alt+cmd+escape", "open Force Quit Applications"),
     "none": ("", "no key fits"),
 }
+
+# Keys that go somewhere else (another app, every window, the desktop) rather than act on what
+# is in front: never the step chained after a first step that got to what a command acts on
+# (just after switching to an app, cmd+tab would switch away again)
+AWAY_KEYS = {"last_app", "spotlight", "mission_control", "app_windows", "show_desktop",
+             "force_quit", "lock_screen"}
+# Keys that only move the cursor or scroll: after a first step that selected text or an item,
+# never the chained step (they would drop the selection, not act on it)
+MOVE_KEYS = {"up", "down", "left", "right", "page_up", "page_down", "home", "end", "top",
+             "bottom", "line_start", "line_end", "word_left", "word_right"}
 
 SYSTEM_KEYS = {"volume_up": "turn the volume up", "volume_down": "turn the volume down",
                "mute": "mute or unmute the sound", "play_pause": "play or pause music or video",
@@ -348,11 +383,17 @@ def clean(said: str) -> str:
 
 
 def words_to_digits(text: str) -> str:
-    """'ten thousand two hundred and forty one' -> '10241' (for sums only)."""
+    """'ten thousand two hundred and forty one' -> '10241', 'forty-two' -> '42' (for sums
+    only)."""
     out: list[str] = []
     total = cur = 0
     active = False
-    toks = text.split()
+    toks = []
+    for tok in text.split():  # 'forty-two' as Whisper writes it: two number words
+        parts = tok.split("-")
+        whole = len(parts) > 1 and all(x.lower().strip(",.?!") in UNITS
+                                       or x.lower().strip(",.?!") in TENS for x in parts)
+        toks += parts if whole else [tok]
 
     def flush():
         nonlocal total, cur, active
@@ -538,6 +579,296 @@ def _place(box) -> str:
     v = "top" if cy < 0.33 else "bottom" if cy > 0.67 else "middle"
     h = "left" if cx < 0.33 else "right" if cx > 0.67 else "centre"
     return "centre" if (v, h) == ("middle", "centre") else f"{v} {h}"
+
+
+def row_words(t) -> list[tuple[str, float, float]]:
+    """A line's words with their left and right edges; the line as one word if it has none."""
+    return [(w, wl, wr) for w, wl, wr in t.words] or [(t.text, t.left, t.right)]
+
+
+def _beside(lines: list, t, right: bool) -> float:
+    """How far the nearest other text on the same row is from line t, to its right or left (1.0
+    if there is none)."""
+    h = t.bottom - t.top
+    gaps = [(u.left - t.right) if right else (t.left - u.right) for u in lines
+            if u is not t and min(u.bottom, t.bottom) - max(u.top, t.top) > 0.5 * h]
+    return min((g for g in gaps if g >= 0), default=1.0)
+
+
+def _gaps(img, t, a: float, b: float) -> list:
+    """The gaps between pieces of writing on line t between x = a and x = b in the screenshot
+    `img`, left to right: [] if there are none, or no picture to look at."""
+    if img is None or b <= a:
+        return []
+    try:
+        return mac_actions.ink_gaps(img, (max(0.0, a), t.top, min(1.0, b), t.bottom)) or []
+    except Exception:  # an unreadable picture: text recognition's boxes do
+        return []
+
+
+def _ink_gap(img, t, a: float, b: float, aspect: float):
+    """The widest gap in the writing on line t between x = a and x = b in the screenshot `img`
+    that is at least a space wide; None if there is none, or no picture to look at."""
+    wide = [g for g in _gaps(img, t, a, b) if g[1] - g[0] >= 0.12 * (t.bottom - t.top) / aspect]
+    return max(wide, key=lambda g: g[1] - g[0], default=None)
+
+
+def _char_w(word: tuple) -> float:
+    """About one character's width in a word (text, left, right) of row_words."""
+    return (word[2] - word[1]) / max(1, len(word[0]))
+
+
+def _space_after(t, ws: list, k: int, aspect: float, img):
+    """The gap in the writing on the screenshot `img` between word k of line t and the next
+    word (ws: row_words(t)), looked for from a character inside each word: a word box can end
+    well past its writing, and a gap counts only with writing on both sides. None without a
+    next word, a picture or a gap."""
+    if img is None or k < 0 or k + 1 >= len(ws):
+        return None
+    slack = 0.3 * (t.bottom - t.top) / aspect  # how far a word box may be off
+    r, nl = ws[k][2], ws[k + 1][1]
+    return _ink_gap(img, t, min(r, nl) - max(slack, _char_w(ws[k])),
+                    max(r, nl) + max(slack, _char_w(ws[k + 1])), aspect)
+
+
+CLICKABLE = ("button", "link")  # things on screen that a word's writing does not run into
+
+
+def fit_words(lines: list, elements: list, aspect: float = 1.6, img=None) -> list:
+    """The lines of text, for drags that select text, with a word's box cut short where a
+    button or link begins inside it. Text recognition can take the icon at the front of a
+    button just after a word for part of the word (Google's source buttons: "11201." read over
+    the icon of "Juliana's Pizza +1" next to it), and a drag meant to end after the word then
+    ends on the button. The cut goes to the gap in the writing before the button (_gaps on the
+    screenshot `img`), else to the button's edge. A line with no cut is kept as it is."""
+    out = []
+    for t in lines:
+        h = t.bottom - t.top
+        stops = sorted(e.left for e in elements if getattr(e, "role", "") in CLICKABLE
+                       and min(e.bottom, t.bottom) - max(e.top, t.top) > 0.5 * h
+                       and t.left < e.left < t.right)
+        words, cut = [], False
+        for w, wl, wr in t.words if stops else []:
+            s = next((s for s in stops if wl + _char_w((w, wl, wr)) < s < wr), None)
+            if s is not None:
+                # the gap that reaches the button's edge, looked for up to its first writing
+                g = max((g for g in _gaps(img, t, wl, max(wr, s + h / aspect)) if g[0] < s),
+                        key=lambda g: g[0], default=None)
+                r = g[0] if g and g[1] >= s - 0.25 * h / aspect else s
+                if r > wl + 0.4 * (wr - wl):
+                    wr, cut = r, True
+            words.append((w, wl, wr))
+        out.append(replace(t, words=words) if cut else t)
+    return out
+
+
+def off_buttons(elements: list, p: tuple, q: tuple, left: float, h: float,
+                aspect: float = 1.6) -> tuple:
+    """A drag that selects text, pressed at p and released at q, released instead just before
+    a button that q is on, near its start (one the drag does not start on, on the line the
+    drag ends on, which begins at x = left and is h high): a page can take a release on a
+    button as a hover or a click on it (Google's source buttons open a card and redraw the
+    sentence, which drops the selection)."""
+    def on(e, pt):
+        return e.left <= pt[0] <= e.right and e.top <= pt[1] <= e.bottom
+    for e in elements:
+        # a line-sized button (text recognition's box for small writing is tight: a 9 pt line
+        # reads about 6 pt high, and a button around it with its padding about 17)
+        if getattr(e, "role", "") == "button" and on(e, q) and not on(e, p) and \
+                e.bottom - e.top <= 3 * h and q[0] - e.left <= 3 * h / aspect:
+            x = e.left - 0.15 * h / aspect
+            if x > left:
+                return x, q[1]
+    return q
+
+
+def drag_x(lines: list, t, k: int, end: bool, aspect: float = 1.6, img=None) -> float:
+    """Where a drag that selects text presses before word k of line t (end: releases after it).
+    A press snaps to the nearest gap between two characters, so it goes into the gap next to
+    the word, on the word's side of it: 0.3 of the space to the next word in the line; at the
+    line's start or end, half the line's height past it, short of any other text there.
+    Text recognition's word boxes can be a few points off, so with the screenshot (`img`) the
+    space is where the writing of the two words really ends and begins (_space_after).
+    `aspect`: the screen's width over its height (a line's height is a part of the height)."""
+    ws = row_words(t)
+    half = 0.5 * (t.bottom - t.top) / aspect  # half the line's height, as a part of the width
+    if end:
+        r = ws[k][2]
+        if k + 1 < len(ws):
+            nl = ws[k + 1][1]
+            g = _space_after(t, ws, k, aspect, img)
+            if g:
+                return g[0] + 0.3 * (g[1] - g[0])
+            return r + min(0.3 * max(0.0, nl - r), half)
+        return min(1.0, r + min(half, 0.3 * _beside(lines, t, True)))
+    left = ws[k][1]
+    if k > 0:
+        pr = ws[k - 1][2]
+        g = _space_after(t, ws, k - 1, aspect, img)
+        if g:
+            return g[1] - 0.3 * (g[1] - g[0])
+        return left - min(0.3 * max(0.0, left - pr), half)
+    return max(0.0, left - min(half, 0.3 * _beside(lines, t, False)))
+
+
+NARROW = set(".,;:!?'\"()[]{}|‘’“”`-")  # marks narrower than a letter or digit in most fonts
+NARROW_SHARE = 0.5                      # ... about half as wide
+
+
+def _core(word: str) -> tuple[int, int]:
+    """Where a word's letters and digits begin and end: the punctuation before and after them
+    (a bracket, quotes, a comma or full stop) left out."""
+    at = [i for i, c in enumerate(word) if c.isalnum()]
+    return (at[0], at[-1] + 1) if at else (0, len(word))
+
+
+def _cut_x(word: str, left: float, right: float, i: int) -> float:
+    """The place in a word's box of the gap before its character i (punctuation marks are
+    narrower than letters)."""
+    w = [NARROW_SHARE if c in NARROW else 1.0 for c in word]
+    return left + (right - left) * sum(w[:i]) / max(sum(w), 1e-9)
+
+
+def span_rows(lines: list, l0, l1, extra: int = 1) -> list:
+    """The lines of text from l0 to l1 in reading order (the ones between them in their
+    column), with `extra` more lines of that column before and after: a selection Jev placed in
+    a line may go on in the next one."""
+    lo, hi = min(l0.left, l1.left), max(l0.right, l1.right)
+    col = [t for t in lines if t.right > lo and t.left < hi and re.search(r"\w", t.text)]
+    col += [x for x in (l0, l1) if not any(t is x for t in col)]
+    col.sort(key=lambda t: (t.top, t.left))
+    i0 = next(i for i, t in enumerate(col) if t is l0)
+    i1 = next(i for i, t in enumerate(col) if t is l1)
+    i0, i1 = min(i0, i1), max(i0, i1)
+    return col[max(0, i0 - extra):i1 + 1 + extra]
+
+
+def word_marks(rows: list, context: int = 8) -> tuple[dict, dict]:
+    """Where a selection of some words of these lines (in reading order) can start and end:
+    before each word (and before its letters, when punctuation comes first), after each word
+    (and after its letters, when punctuation follows). {label: (line, word, character)}: the
+    label is the text from there on (starts) or up to there (ends), `context` words of it."""
+    flat = [(ri, k, w) for ri, t in enumerate(rows) for k, (w, _, _) in enumerate(row_words(t))]
+    starts: dict = {}
+    ends: dict = {}
+
+    def name(text: str, out: dict) -> str:
+        label, n = text, 2
+        while label in out or label == "none":
+            label, n = f"{text} #{n}", n + 1
+        return label
+    for f, (ri, k, w) in enumerate(flat):
+        a, z = _core(w)
+        after = [x[2] for x in flat[f + 1:f + context]]
+        before = [x[2] for x in flat[max(0, f - context + 1):f]]
+        more_after = "…" if f + context < len(flat) else ""
+        more_before = "…" if f - context + 1 > 0 else ""
+        for cut in dict.fromkeys([0, a]):
+            text = " ".join([w[cut:]] + after) + more_after
+            starts[name(text, starts)] = (ri, k, cut)
+        for cut in dict.fromkeys([len(w), z]):
+            text = more_before + " ".join(before + [w[:cut]])
+            ends[name(text, ends)] = (ri, k, cut)
+    return starts, ends
+
+
+def word_point(lines: list, rows: list, mark: tuple, end: bool, aspect: float = 1.6,
+               img=None) -> tuple:
+    """Where a drag presses (end: releases) to start (end) a selection at a place word_marks
+    gave: (line, word, character). Before or after a whole word, into the gap next to it
+    (drag_x); between a word's letters and a mark next to them, at that place in the word: in
+    the gap between their writing on the screenshot (`img`), else where it would be."""
+    ri, k, cut = mark
+    t = rows[ri]
+    ws = row_words(t)
+    w, wl, wr = ws[k]
+    if cut == (len(w) if end else 0):
+        return drag_x(lines, t, k, end, aspect, img), t.center[1]
+    # Where the word's writing begins and ends: at the spaces before and after it on the
+    # screenshot (its box can overhang the writing by a few points). At a line's start or end
+    # there is no space to see; the box overhangs it about as much as on its other side (taken
+    # as half that at the end: a place too far right of a mark there takes the mark, too far
+    # left drops a letter)
+    g0, g1 = _space_after(t, ws, k - 1, aspect, img), _space_after(t, ws, k, aspect, img)
+    il, ir = (g0[1] if g0 else wl), (g1[0] if g1 else wr)
+    if g0 and not g1:
+        ir = wr - 0.5 * max(0.0, il - wl)
+    elif g1 and not g0:
+        il = wl + max(0.0, wr - ir)
+    if ir - il < 0.5 * (wr - wl):
+        il, ir = wl, wr
+    x = _cut_x(w, il, ir, cut)
+    one = (ir - il) / max(1, len(w))  # about a character's width
+    # A press goes to the nearest boundary between characters, so a gap in the writing is this
+    # place only between the middles of the characters on its two sides; on the letters' side,
+    # less than half a character from where it should be (a mark can touch the letter next to
+    # it, and the gap before that letter would leave the letter out). Of those, the one
+    # nearest the letters: a quotation mark has a gap between its strokes
+    if end:
+        lo, hi = x - 0.4 * one, (x + _cut_x(w, il, ir, cut + 1)) / 2
+    else:
+        lo, hi = (_cut_x(w, il, ir, cut - 1) + x) / 2, x + 0.4 * one
+    gaps = [g for g in _gaps(img, t, x - one, x + one) if lo <= (g[0] + g[1]) / 2 <= hi]
+    if gaps:
+        g = gaps[0] if end else gaps[-1]
+        return (g[0] + g[1]) / 2, t.center[1]
+    return x, t.center[1]
+
+
+def best_span(a: dict, starts: dict, ends: dict) -> tuple | None:
+    """The likeliest start and end Jev chose (select_start, select_end) that are in order: the
+    start before the end. None when it chose none."""
+    ps = {k: v or 0.0 for k, v in ((a.get("select_start") or {}).get("probabilities") or {}).items()
+          if k in starts and (v or 0.0) >= 0.01}
+    pe = {k: v or 0.0 for k, v in ((a.get("select_end") or {}).get("probabilities") or {}).items()
+          if k in ends and (v or 0.0) >= 0.01}
+    pairs = [(ps[s] * pe[e], s, e) for s in ps for e in pe if starts[s] < ends[e]]
+    if not pairs:
+        return None
+    _, s, e = max(pairs)
+    return starts[s], ends[e]
+
+
+def onto_words(lines: list, b: dict, aspect: float = 1.6, img=None) -> tuple | None:
+    """Jev's box over text, moved onto the words under it, for a drag that selects them: from
+    the start of a word nearest the box's left edge (on the first line in the box) to the end
+    of a word nearest its right edge (on the last), on the middles of those lines. Pressed on
+    the right half of a letter, a drag starts after the letter, so a box that begins inside a
+    word's first letter would leave that letter out. None when no line of text lies in the
+    box."""
+    rows = sorted((t for t in lines if b["top"] <= t.center[1] <= b["bottom"]
+                   and min(t.right, b["right"]) - max(t.left, b["left"]) > 0),
+                  key=lambda t: (t.top, t.left))
+    if not rows:
+        return None
+    first, last = rows[0], rows[-1]
+
+    def words(t):  # (left, right) of each word, else the line as one word
+        return [(wl, wr) for _, wl, wr in row_words(t)]
+
+    w0, w1 = words(first), words(last)
+    i = min(range(len(w0)), key=lambda k: abs(w0[k][0] - b["left"]))
+    j = min(range(len(w1)), key=lambda k: abs(w1[k][1] - b["right"]))
+    if first is last and j < i:
+        return None
+    # into the space before the word, but on the word's side of it; at a line's start, into
+    # the margin (the same just after the last word)
+    x0 = drag_x(lines, first, i, False, aspect, img)
+    x1 = drag_x(lines, last, j, True, aspect, img)
+    return (x0, first.center[1]), (x1, last.center[1])
+
+
+def in_window(shot, p: tuple, left: float, right: float, y: float) -> tuple:
+    """A drag's press point p moved into the front window, when the text it is for (from x =
+    left to right, at height y) lies inside that window and the point doesn't: a press past the
+    window's edge lands on whatever is behind it. Kept a few points in from the edge, where a
+    press and drag would resize the window."""
+    w = getattr(shot, "window", None)
+    if not w or not (w[0] <= left and right <= w[2] and w[1] <= y <= w[3]):
+        return p
+    pad = 8.0 / shot.bounds[2] if getattr(shot, "bounds", None) and shot.bounds[2] else 0.006
+    lo, hi = w[0] + pad, w[2] - pad
+    return (min(max(p[0], lo), hi), p[1]) if lo < hi else p
 
 
 def paragraphs(lines: list) -> list[list]:
@@ -923,6 +1254,8 @@ class Pending:
     key: object = None
     finishes: bool = False  # Jev said this step finishes the command
     need: int = MAX_STEPS   # how many steps Jev said the command takes
+    action: str = ""        # the step's action, and for a mouse step the thing it acts on (as
+    target: str | None = None  # named in the answers): to tell when answers point at it again
 
 
 @dataclass
@@ -1245,6 +1578,8 @@ class Brain:
         self.pointer_placed = False           # the last action left the pointer on something
         self._last_key = None                 # what the last step of a command did (its key)
         self._holds: dict | None = None       # the field a chain clicked already holds words
+        self._unsure_sound = False            # what was said last may still make the "not
+        #                                       understood" sound (nothing done for it yet)
 
     @property
     def history(self) -> list[dict]:
@@ -1332,7 +1667,10 @@ class Brain:
                        "that does it in one step; clicking with your pointer only to go to or "
                        "pick something visible on `screen` (a tab, file, field, link, or a "
                        "button the user names); typing rather than clicking keys one by one; "
-                       "scrolling only when asked to scroll or to see more."},
+                       "scrolling only when asked to scroll or to see more. A command the "
+                       "app's menus have is a menu command even when a toolbar or format bar "
+                       "shows a button or checkbox of the same name: saying the command "
+                       "doesn't name the button."},
             "target": {"type": "choice", "criteria": names, "instructions":
                        "Things on `screen`, named by label and kind (button, link, tab, item, "
                        "text field, checkbox, menu...; 'text' is a line of text read from the "
@@ -1352,7 +1690,12 @@ class Brain:
                             "if it doesn't drag."},
             "app": {"type": "choice", "criteria": {**{a: None for a in self.apps}, "none": None},
                     "instructions": "Which app should be opened or switched to? Speech "
-                                    "recognition may misspell app names."},
+                                    "recognition may misspell app names. When the user calls "
+                                    "it a tab, page or document ('close the Slack tab'), it is "
+                                    "in the app that shows it (one in other_windows_on_screen "
+                                    "or seen_before), not an app whose name only shares a word "
+                                    "with it: the browser with that tab, not the Slack app. An "
+                                    "app's name on its own means that app."},
             "folder": {"type": "choice", "instructions": "Which folder should be opened?",
                        "criteria": {**{f: None for f in mac_actions.FOLDERS}, "none": None}},
             "shortcut": {"type": "choice", "instructions":
@@ -1378,7 +1721,8 @@ class Brain:
                       "permanently delete files (such as emptying the Trash), move many files "
                       "or everything to the Trash at once, throw away unsaved work (Don't "
                       "Save, Discard) when the user didn't say to, buy or pay for something, "
-                      "or submit an order, payment or application. Not risky: typing, "
+                      "or submit an order, payment or application. Not risky: only moving the "
+                      "mouse pointer onto something, without clicking it; typing, "
                       "selecting, copying, opening apps, links or tabs, signing in, deleting "
                       "text in a document, moving a few chosen files to the Trash, closing "
                       "windows, or answering a save dialog the way the user said."},
@@ -1392,6 +1736,11 @@ class Brain:
                               "Lines and paragraphs of text read from `screen`. If the next "
                               "step selects text: where the selection ends (the same as where "
                               "it starts if it selects one line or one paragraph)."}
+            q["select_part"] = {"type": "noul", "instructions":
+                                "If the next step selects text: is it only some of the words "
+                                "of the line or paragraph it is in (a name, a date, a number, "
+                                "a place or a phrase inside a sentence), not whole lines or "
+                                "paragraphs?"}
         sums = math_forms(said)
         typed = list(dict.fromkeys(sums + phrases(said)))[:250]
         before = [w for w in self.memory.typed() if w not in typed + ["none"]][:250 - len(typed)]
@@ -1407,7 +1756,11 @@ class Brain:
                                          "website's name or address, or the words to search "
                                          "for, without the words that ask for it ('type', "
                                          "'write', 'enter', 'google', 'search for'): 'write "
-                                         "happy birthday' types 'happy birthday'. "
+                                         "happy birthday' types 'happy birthday'. A search "
+                                         "keeps every word that says what to find, including "
+                                         "what about it is wanted: 'search for the opening "
+                                         "hours of the Louvre' searches 'the opening hours of "
+                                         "the Louvre', not just 'the Louvre'. "
                                          "For Calculator, a sum written with symbols."}
             if self.browsers:  # where a website or search opens, asked along with what it is
                 q["browser"] = {"type": "choice", "criteria": {
@@ -1460,7 +1813,9 @@ class Brain:
                                  "front is 2 (click it, then close it), 'print the receipt' in "
                                  "Finder is 2 when it isn't selected (click it, then print), "
                                  "'underline the title' is 2 (select it, then underline) unless "
-                                 "it is already selected."}
+                                 "it is already selected, 'paste it at the end of the document' "
+                                 "is 2 (move the cursor to the very end, then paste: the cursor "
+                                 "may be anywhere in the text) unless a step just moved it there."}
             others = ", ".join(self.behind(shot)) or "none"
             q["get_to"] = {"type": "choice", "criteria": GET_TO, "instructions":
                            "Keys, menu commands and typing act only on what is in front: the "
@@ -1476,8 +1831,9 @@ class Brain:
                              "the words), and nothing more is needed after it. No when more "
                              "follows: words to type and then Return, a field to fill after a "
                              "command, a command that asks for a name or words (rename, find, "
-                             "open location) and then gets them typed, or when no first step is "
-                             "needed."}
+                             "open location) and then gets them typed, the text cursor to move "
+                             "first (to the very end for 'at the end': it may be anywhere in the "
+                             "text), or when no first step is needed."}
         q["last_step"] = {"type": "noul", "instructions":
                           f"From what `screen` shows now{', after the steps already done' if steps else ''}, "
                           f"one single action from the list does all that is left of what the "
@@ -1492,16 +1848,21 @@ class Brain:
                           "'close the weather tab' once that tab is in front. "
                           "No: 'copy the fourth paragraph' with "
                           "nothing selected yet (select it, then copy), 'search Wikipedia for "
-                          "cats' (click the search box, type, press Return), 'quit Keynote' "
+                          "cats' (click the search box, type, press Return), 'type hello on a "
+                          "new line' (press Return, then type), 'quit Keynote' "
                           "while another app is in front (switch to it, then quit it), 'close "
                           "the weather tab' while another tab is in front (click it, then close "
-                          "it), or when nothing is left to do. A media key is always the last "
+                          "it), 'paste it at the end of the document' unless a step just moved "
+                          "the cursor to the very end (it may be anywhere in the text: move it "
+                          "there, then paste), or when nothing is left to do. A media key is "
+                          "always the last "
                           "step (it works from any app). So is a key combination or menu "
                           "command that does what was asked to what is in front; getting to "
                           "what the command is about (switching to its app, clicking its tab, "
                           "file or field, selecting its text, putting the cursor in the address "
-                          "bar, opening Find or a search box) is not, while a key, menu command "
-                          "or words to type are still to come."}
+                          "bar or where the words go, starting a new line for them, opening "
+                          "Find or a search box) is not, while a key, menu command or words to "
+                          "type are still to come."}
         if listen:
             q["finished"] = {"type": "noul", "instructions":
                              "The user has finished speaking: what was said is a complete "
@@ -1555,11 +1916,21 @@ class Brain:
                 q["has_command"]["instructions"] += (
                     " A plain answer to the agent's question ('no', 'wait', 'don't', 'cancel', "
                     "'never mind') is not a command.")
-                q["confirms"] = {"type": "noul", "instructions":
-                                 f"The agent asked the user to say yes before it would "
-                                 f"{pending.desc}. Does «{said}» say yes, go ahead ('yes', 'do "
-                                 "it', 'go ahead', 'send it')? No for 'no', 'wait', 'cancel' or "
-                                 "anything else."}
+                # one choice, so that a new command can't pass for a yes (hear() does the step
+                # only for a sure yes)
+                q["reply"] = {"type": "choice", "instructions":
+                              f"The agent asked the user to say yes before it would "
+                              f"{pending.desc} (for «{pending.command}»). What is «{said}»?",
+                              "criteria": {
+                                  "yes": f"the user agrees it should {pending.desc} now: 'yes', "
+                                         "'do it', 'go ahead', 'send it'",
+                                  "no": "the user cancels it and asks for nothing else: 'no', "
+                                        "'cancel', 'stop', 'don't', 'wait', 'never mind'",
+                                  "new_command": "the user asks for anything else to be done, "
+                                                 "even with the same thing: 'move the mouse over "
+                                                 "it', 'scroll down first', 'open my calendar'",
+                                  "unclear": "none of these (a question, or talk not meant for "
+                                             "the agent), or it can't be told which"}}
         if self.pointer_placed:  # asked only then, so no other request changes
             q["at_pointer"] = {"type": "noul", "instructions":
                                f"The user means the spot under your {_POINTER} ('here', "
@@ -1626,6 +1997,125 @@ class Brain:
             need = needed(a)
         _, do, *_ = self.choose(ranked, a, command, steps, shot, continuing, done, need)
         return isinstance(do, str) and do.startswith("stopped")
+
+    def scroll_spot(self, command: str, steps: list[str], shot: mac_actions.Shot,
+                    marks: dict) -> tuple[float, float]:
+        """Where to scroll when the user didn't say where. A scroll moves what is under the
+        pointer, and the middle of the window can be a map (which zooms instead), a video or a
+        panel that scrolls on its own, which only the picture shows: Jev looks at the screen and
+        boxes a spot in the part that should move. The window's middle if it can't see the
+        picture or boxes nothing."""
+        mid = ((shot.window[0] + shot.window[2]) / 2, (shot.window[1] + shot.window[3]) / 2) \
+            if getattr(shot, "window", None) else (0.5, 0.5)
+        if not self.jev.sees:
+            return mid
+        try:
+            a = self.jev.ask(
+                {"what_the_user_said": command,
+                 "steps_already_done_for_this_command": steps or "none yet",
+                 "app_in_front": shot.app, **(shot.context or {}),
+                 "screen": "`screen` is a screenshot of the user's display right now"},
+                {"scroll_at": {"type": "box", "instructions":
+                               "The next step scrolls, and the user didn't say where. A scroll "
+                               "moves whatever is under the pointer. In `screen`: one item, line "
+                               "or paragraph inside the part that should move, the page, "
+                               "document or list the user is looking at in the window in front. "
+                               "Not on a map (scrolling zooms it), a video, or a small box or "
+                               "panel with its own scroll bar, unless the user means that part."}},
+                {"screen": Image(shot.jpeg_b64, shot.width, shot.height)})
+        except decide.DecisionError:
+            a = {}
+        b, _ = decide.box(a, "scroll_at")
+        marks["scroll_at"] = b
+        if not b:
+            return mid
+        return (b["left"] + b["right"]) / 2, (b["top"] + b["bottom"]) / 2
+
+    def select_words(self, command: str, steps: list[str], shot: mac_actions.Shot, rows: list,
+                     l0, l1, marks: dict, aspect: float, lines: list | None = None):
+        """A drag that selects some of the words of lines l0 to l1 (Jev said only some of them
+        are meant: a name or a date in a sentence). As the step is taken, Jev picks where
+        the selection starts and ends in their text (pick_words); the drag goes into the gaps
+        next to those words, or between a word and the punctuation around it, and is never let
+        go on a button just past them (off_buttons). All of l0 to l1 if it picks none. lines:
+        the screen's lines of text the rows are from (fit_words), if not shot.lines. Returns
+        what plan() does: (do, key, marks, desc)."""
+        lines = shot.lines if lines is None else lines
+        starts, ends = word_marks(rows)
+        if max(len(starts), len(ends)) > 254:  # too many to choose from: those lines only
+            i0 = next(i for i, t in enumerate(rows) if t is l0)
+            i1 = next(i for i, t in enumerate(rows) if t is l1)
+            rows = rows[i0:i1 + 1]
+            starts, ends = word_marks(rows)
+            starts, ends = dict(list(starts.items())[:254]), dict(list(ends.items())[:254])
+
+        def do():
+            got = self.pick_words(command, steps, shot, rows, starts, ends, marks)
+            if got is None:  # none: the whole lines
+                i0 = next(i for i, t in enumerate(rows) if t is l0)
+                i1 = next(i for i, t in enumerate(rows) if t is l1)
+                last = row_words(rows[i1])
+                got = (i0, 0, 0), (i1, len(last) - 1, len(last[-1][0]))
+            first, final = rows[got[0][0]], rows[got[1][0]]
+            p = in_window(shot, word_point(lines, rows, got[0], False, aspect, shot.full),
+                          first.left, first.right, first.center[1])
+            q = in_window(shot, word_point(lines, rows, got[1], True, aspect, shot.full),
+                          final.left, final.right, final.center[1])
+            q = off_buttons(shot.elements, p, q, final.left, final.bottom - final.top, aspect)
+            marks.update(text=first, text_end=final, drag=(p, q), atoms=atoms(
+                p, f"«{row_words(first)[got[0][1]][0]}» in «{first.text[:40]}»", q=q,
+                onto=f"«{row_words(final)[got[1][1]][0]}» in «{final.text[:40]}»"))
+            return self.mac.drag(shot, p, q)
+        where = f"«{l0.text[:40]}»" + (f" to «{l1.text[:40]}»" if l1 is not l0 else "")
+        # its key, (action, what): like a mouse step's (action, point), without a point
+        return do, ("select_text", f"words in {where}"), marks, f"select the words meant in {where}"
+
+    def pick_words(self, command: str, steps: list[str], shot: mac_actions.Shot, rows: list,
+                   starts: dict, ends: dict, marks: dict) -> tuple | None:
+        """Where a selection of some words of these lines starts and ends, as Jev reads their
+        text (no picture): (line, word, character) twice, or None if it can't tell."""
+        text = "the lines of text read from the screen, in reading order: one can go on in the next"
+        for attempt in (1, 2):  # a failed request is tried once more: else the whole lines
+            try:
+                return self._pick_words(command, steps, shot, rows, starts, ends, marks, text)
+            except decide.DecisionError as e:
+                print(f"    (picking the words failed{', again' if attempt == 2 else ''}: {e})")
+        return None
+
+    def _pick_words(self, command: str, steps: list[str], shot: mac_actions.Shot, rows: list,
+                    starts: dict, ends: dict, marks: dict, text: str) -> tuple | None:
+        """pick_words' one request: Jev's picks, or None for none (DecisionError if the
+        request fails)."""
+        meant = (f"The next step selects the words of text_on_screen ({text}) that the user "
+                 "means: just the thing they named or pointed to, nothing before or after it.")
+        a = self.jev.ask(
+            {"what_the_user_said": command,
+             "steps_already_done_for_this_command": steps or "none yet",
+             "earlier_commands": self.memory.summary(shot),
+             "app_in_front": shot.app, **(shot.context or {}),
+             "text_on_screen": [t.text for t in rows]},
+            {"select_start": {"type": "choice", "criteria": {
+                **dict.fromkeys(starts), "none": "the text meant isn't in text_on_screen"},
+                "instructions":
+                    f"{meant} Where does the selection start? Each option is the text from one "
+                    "place on: pick the one that begins exactly where that thing begins: after "
+                    "a label or words that only lead up to it, and without a bracket, quote or "
+                    "other mark before it unless the thing itself begins with it."},
+             "select_end": {"type": "choice", "criteria": {
+                 **dict.fromkeys(ends), "none": "the text meant isn't in text_on_screen"},
+                 "instructions":
+                     f"{meant} Where does the selection end? Each option is the text up to one "
+                     "place: pick the one that ends exactly where that thing ends. What only "
+                     "goes with it stays out unless the user asks for it too: a note or "
+                     "description after it (often in brackets), its source, the rest of the "
+                     "sentence; so does a comma, full stop, bracket or other mark after it, "
+                     "unless the thing itself ends with it."}})
+        # in the step's log (not "words": those are the words a step typed, for the memory)
+        marks["picked"] = {"start": decide.choice(a, "select_start"),
+                           "end": decide.choice(a, "select_end"), "ms": round(self.jev.last_ms)}
+        if "none" in (decide.choice(a, "select_start")[0], decide.choice(a, "select_end")[0]):
+            return None
+        return best_span(a, starts, ends)
 
     def refine(self, said: str, steps: list[str], shot: mac_actions.Shot, b: dict) -> dict:
         """Small target: look again at a zoomed-in crop around it for a precise position."""
@@ -1815,10 +2305,14 @@ class Brain:
                   "finished": fin, "has_command": has, "continues_last": joins,
                   "commands": commands, "state": state, "answers": a, **how}
 
+        dropped = None  # the risky step that waited, dropped for a new command said instead
         if pending:
-            yes = decide.noul(a, "confirms")
-            if yes >= CONFIRMS:
+            reply, sure = top(a, "reply")  # yes, no, new_command or unclear
+            if reply == "yes" and sure >= CONFIRMS:
                 self.pending = self._heard = None
+                print(f"heard> {said}   [{ms:.0f} ms, yes {sure:.2f}]")
+                if not pending.steps:  # the command's first step: it starts acting now
+                    self.sound("acting")
                 try:
                     result = pending.do()
                 except (ValueError, RuntimeError, KeyError) as e:
@@ -1828,7 +2322,7 @@ class Brain:
                     act, at = key if len(key) == 2 else ("", None)
                     self.memory.did(pending.command, act, pending.desc,
                                     at if isinstance(at, tuple) else None, shot, result)
-                print(f"heard> {said}   [{ms:.0f} ms, yes {yes:.2f}]\n    -> {result}")
+                print(f"    -> {result}")
                 self.log.save({**record, "decision": f"confirmed: {pending.desc}",
                                "result": result}, shot)
                 if result.startswith("failed"):
@@ -1842,15 +2336,38 @@ class Brain:
                              need=pending.need)
                 return True
             if fin >= FINISHED or final:
-                print(f"    Not confirmed, so I didn't {pending.desc}.")
+                # Only words that ask for something drop the step for a new command, and a "no"
+                # may ask for something too ('no, open Notes instead'). A question about the step
+                # ('what does that button do') or talk not meant for the agent leaves it waiting.
+                asks = has >= HAS_COMMAND
+                if reply != "no" and not (reply == "new_command" and asks):
+                    # unclear, a yes it isn't sure of, or no command in the words
+                    print(f"  … [{ms:.0f} ms] {said!r}: not a clear yes, no or new command "
+                          f"({reply or 'no answer'} {sure:.2f}, command {has:.2f}), still "
+                          f"waiting to {pending.desc}")
+                    self.sound("waiting")  # the step still waits for a yes: heard, not looked at
+                    self._heard = None  # dealt with: these words are not joined to the next
+                    self.log.save({**record, "decision": f"still waiting: {pending.desc}"}, shot)
+                    return True
                 self.pending = self.last = None  # what comes next is not more of that command
-                self.memory.amend(pending.command, pending.steps + [
-                    f"did not {pending.desc}: the user said no"])
                 joins = 0.0  # the reply was about that step, not more of the command
-                if has < HAS_COMMAND:  # just "no": dealt with, or the same words come back
+                self.memory.amend(pending.command, pending.steps + [
+                    f"did not {pending.desc}: " + ("the user said no" if reply == "no" else
+                                                  "the user asked for something else")])
+                record["dropped"] = pending.desc
+                # (the words "Not confirmed" mark the take for tools/record_demo.py, as before)
+                if reply == "no" and not asks:  # just "no": dealt with
+                    print(f"heard> {said}   [{ms:.0f} ms, no {sure:.2f}]\n"
+                          f"    Cancelled. Not confirmed, so I didn't {pending.desc}.")
                     self._heard = None
                     self.log.save({**record, "decision": f"declined: {pending.desc}"}, shot)
                     return True
+                print(f"  … [{ms:.0f} ms] {said!r}: " + (
+                    f"no ({sure:.2f}) and a command ({has:.2f}). Cancelled. Not confirmed, so I "
+                    f"didn't {pending.desc}" if reply == "no" else
+                    f"a new command ({sure:.2f}). Not confirmed, so I dropped the step that "
+                    f"waited: {pending.desc}"))
+                dropped = pending
 
         if joins < CONTINUES and has < HAS_COMMAND:
             print(f"  … [{ms:.0f} ms] {said!r}: not a command ({has:.2f})")
@@ -1861,6 +2378,9 @@ class Brain:
             self.log.save({**record, "decision": "wait"}, shot)
             return False
         self._heard = None
+        # the "not understood" sound may come for these words until a step is done for them;
+        # never for words cut off, acted on only because the speech ended ('Open the')
+        self._unsure_sound = fin >= FINISHED
         if joins >= CONTINUES:
             command = f"{follow['said']} {said}"
             self.log.save({**record, "decision": f"continues: {command}"}, shot)
@@ -1873,9 +2393,11 @@ class Brain:
             if len(commands) > 1:
                 print(f"  command {n}/{len(commands)}: {command}")
             # answers about the whole of what was said are only reused when it is one command:
-            # with several, they mix them up ('open Firefox. close the tab' pressed cmd+w first)
+            # with several, they mix them up ('open Firefox. close the tab' pressed cmd+w first).
+            # Nor when they point at a step dropped for these words (leans_to).
             if not self.run(command, shot if n == 1 else None,
-                            first=(a, state, ms) if len(commands) == 1 else None):
+                            first=(a, state, ms) if len(commands) == 1
+                            and not self.leans_to(a, dropped) else None):
                 if n < len(commands):
                     print("  Stopped; the rest of what you said was not done.")
                 break
@@ -1884,6 +2406,43 @@ class Brain:
     def _remember(self, said: str, did: list[str]) -> None:
         self.memory.end(said, did)
         self.last = {"said": said, "did": did, "end": time.time()}
+
+    @staticmethod
+    def leans_to(a: dict, step: Pending | None) -> bool:
+        """Whether answers asked while `step` waited for a yes point at that step again: the
+        same action, and for the mouse the same thing. The words said instead of a yes are
+        acted on with those answers, as any command is (no request more), unless they do:
+        asked with the step waiting, they may lean to it ('move your mouse to send now', said
+        while a click on Send now waited, once had click above move_mouse). Then they are asked
+        again, without it."""
+        if step is None:
+            return False
+        action = top(a, "action")[0]
+        return action == step.action and (action not in POINTER_ACTIONS
+                                           or top(a, "target")[0] == step.target)
+
+    def sound(self, kind: str) -> None:
+        """A short sound, so the user knows without looking (mac_actions.SOUNDS: "acting",
+        "waiting", "not understood"), and a line saying so. It is made before the step's
+        result is printed, so the line never comes after the "Listening..." that follows.
+        Never raises: a sound must not stop a command."""
+        try:
+            play = getattr(self.mac, "sound", None)
+            made = bool(play and play(kind))
+        except Exception:
+            made = False
+        if made:
+            print(f"    (sound: {kind})")
+
+    def wait_sounds(self, timeout: float = 2.0) -> None:
+        """Waits, at most `timeout` s, for a sound still playing to end: the agent exiting
+        would cut it off. Never raises."""
+        try:
+            wait = getattr(self.mac, "wait_sounds", None)
+            if wait:
+                wait(timeout)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ acting
 
@@ -1902,6 +2461,22 @@ class Brain:
         self._last_key = next(iter(done)) if len(done) == 1 else None
         chain = None  # after a first step that got there: its answers, get_to, the shot then,
         #               where it clicked
+        sounded = bool(steps)  # a command carried on after a yes made its sound before
+
+        def acting() -> None:  # one sound a command, as its first step starts
+            nonlocal sounded
+            self._unsure_sound = False
+            if not sounded:
+                sounded = True
+                self.sound("acting")
+
+        # it can't tell what to do, or how ("stopped: ...": which app or words, a dimmed menu
+        # command, a thing it can't see), and nothing was done for the words: the user hears
+        # that nothing will happen, also when it understood but could not act
+        def unsure() -> None:
+            if not steps and self._unsure_sound:
+                self.sound("not understood")
+
         for step in range(len(steps), MAX_STEPS):
             if chain:  # the step that acts on it, as Jev chose it in the same answers
                 then = self.then_step(*chain, shot, command, steps)
@@ -1917,6 +2492,7 @@ class Brain:
                               "chosen": "with the step before, in the same answers; a fresh look "
                                         "showed that step got there"}
                     print(f"  [0 ms] {action}, chosen with the step before")
+                    acting()
                     try:
                         result = do()
                         self.pointer_placed = action in POINTER_ACTIONS
@@ -1977,6 +2553,7 @@ class Brain:
             desc = action
             if action == "unclear" or conf < NOT_SURE:
                 result = "stopped: not sure what to do"
+                unsure()
                 print("    Not sure what to do; try saying it another way.")
             else:
                 try:
@@ -1992,18 +2569,22 @@ class Brain:
                         print(f"    Already did {desc}; finished.")
                         self.log.save({**record, "result": "repeat: treated as done"}, shot, marks)
                         break
-                    if isinstance(do, str):
+                    if isinstance(do, str):  # "stopped: ...": it can't tell how
                         result = do
+                        unsure()
                     elif not confirmed and decide.noul(a, "risky") >= RISKY:
                         self.pending = Pending(command, desc, do, time.time(), list(steps),
                                                continuing, key, finishes(a, action, ranked, ways),
-                                               need)
+                                               need, action, top(a, "target")[0]
+                                               if action in POINTER_ACTIONS else None)
                         result = f"waiting for yes: {desc}"
+                        self.sound("waiting")
                         print(f"    «{command}» can't be taken back (next: {desc}). "
                               "Say 'yes' to go ahead.")
                     else:
                         if action != ranked[0][0]:
                             print(f"    ({ranked[0][0]} can't be done; {action} instead)")
+                        acting()
                         try:
                             result = do()
                             self.pointer_placed = action in POINTER_ACTIONS
@@ -2086,6 +2667,9 @@ class Brain:
                "click_field_then_type": field}.get(way, False)
         if not got:
             return None
+        if way == "switch_app_then_act" and steps_p(a, 2) < CHAIN_SURE:
+            return None  # Jev counts more steps than the switch and one more (the cursor to put
+            #              somewhere first...): it looks at the app it switched to and is asked
         raw = (a.get("action") or {}).get("probabilities") or {}
         options = []  # (action, Jev's probability for it, how sure of its detail, the detail)
         text, sure = top(a, "text")
@@ -2109,7 +2693,8 @@ class Brain:
             if same is not None and same.enabled and sure >= CHAIN_SURE:
                 options.append(("menu_command", raw.get("menu_command") or 0.0, sure, same))
         name, sure = top(a, "shortcut")
-        if name and sure >= CHAIN_SURE:
+        if name and sure >= CHAIN_SURE and name not in AWAY_KEYS and not (
+                way in ("select_text_then_key", "click_item_then_key") and name in MOVE_KEYS):
             options.append(("shortcut", raw.get("shortcut") or 0.0, sure, name))
         text, sure = top(a, "text")
         if text and sure >= CHAIN_SURE and field and way == "switch_app_then_act":
@@ -2283,43 +2868,63 @@ class Brain:
             here = None
             if decide.noul(a, "at_pointer") >= AT_POINTER or (name == HERE and c >= PICK_SURE):
                 here = m.pointer(shot)  # 'scroll down here' (None: on another display)
+            desc = f"scroll {direction} {lines} lines"
             if here is not None:
                 p = here
             elif name in T and c >= TARGET_SURE:
                 p = T[name].center
             elif b and visible >= 0.5:
                 p = ((b["left"] + b["right"]) / 2, (b["top"] + b["bottom"]) / 2)
-            elif getattr(shot, "window", None):  # the middle of the window in front
-                p = ((shot.window[0] + shot.window[2]) / 2, (shot.window[1] + shot.window[3]) / 2)
-            else:
-                p = (0.5, 0.5)
-            marks.update(point=p, atoms=atoms(p, button=f"scroll {direction} {lines} lines"))
-            return (lambda: m.scroll(shot, *p, direction, lines)), at(p), marks, \
-                f"scroll {direction} {lines} lines"
+            else:  # no place said: Jev picks one when the step is taken (a dry run asks nothing)
+                def do():
+                    q = self.scroll_spot(command, steps, shot, marks)
+                    marks.update(point=q, atoms=atoms(q, button=desc))
+                    return m.scroll(shot, *q, direction, lines)
+                return do, (action, direction), marks, desc
+            marks.update(point=p, atoms=atoms(p, button=desc))
+            return (lambda: m.scroll(shot, *p, direction, lines)), at(p), marks, desc
         if action == "select_text":
+            aspect = shot.width / shot.height if shot.width and shot.height else 1.6
+            # the lines with a word's box cut short where a button begins in it (fit_words)
+            tlines = fit_words(shot.lines, shot.elements, aspect, shot.full)
+            fitted = {id(x): y for x, y in zip(shot.lines, tlines)}
             f, cf = decide.choice(a, "select_from")
             t, ct = decide.choice(a, "select_to")
+            name, c = decide.choice(a, "target")
+            span = None
             if f in T and T[f].line and cf >= TARGET_SURE:
                 # ends at what select_to ranks first, else where it starts
                 ends = [T[f]] + ([T[t]] if t in T and T[t].line and ct >= PICK_SURE else [])
                 pos = (lambda x: (x.top, x.left))
-                l0 = min((e.line for e in ends), key=pos)
-                l1 = max((e.last or e.line for e in ends), key=pos)
-                start = (max(0.0, l0.left - 0.002), l0.center[1])
-                end = (min(1.0, l1.right + 0.002), l1.center[1])
+                span = (min((e.line for e in ends), key=pos),
+                        max((e.last or e.line for e in ends), key=pos))
+            elif name in T and c >= TARGET_SURE and T[name].line:
+                span = (T[name].line, T[name].last or T[name].line)
+            if span is not None:
+                l0, l1 = (fitted.get(id(x), x) for x in span)
+                if decide.noul(a, "select_part") >= PART_SURE:  # some words of those lines
+                    rows = span_rows(tlines, l0, l1)
+                    if sum(len(row_words(r)) for r in rows) > 1:
+                        return self.select_words(command, steps, shot, rows, l0, l1, marks, aspect,
+                                                 tlines)
+                start = in_window(shot, (drag_x(tlines, l0, 0, False, aspect), l0.center[1]),
+                                  l0.left, l0.right, l0.center[1])
+                end = in_window(shot, (drag_x(tlines, l1, len(row_words(l1)) - 1, True, aspect),
+                                       l1.center[1]), l1.left, l1.right, l1.center[1])
+                end = off_buttons(shot.elements, start, end, l1.left, l1.bottom - l1.top, aspect)
                 marks.update(text=l0, text_end=l1, drag=(start, end), atoms=atoms(
                     start, f"the start of «{l0.text[:40]}»", q=end, onto=f"the end of «{l1.text[:40]}»"))
                 desc = f"select from «{l0.text[:40]}» to «{l1.text[:40]}»"
                 return (lambda: m.drag(shot, start, end)), at(start), marks, desc
-            name, c = decide.choice(a, "target")
-            if name in T and c >= TARGET_SURE and T[name].line:
-                l0, l1 = T[name].line, T[name].last or T[name].line
-                start, end = (max(0.0, l0.left - 0.002), l0.center[1]), \
-                    (min(1.0, l1.right + 0.002), l1.center[1])
-            elif b and visible >= 0.3:
-                h = b["bottom"] - b["top"]
-                start, end = (b["left"] + 0.002, b["top"] + 0.25 * h), \
-                    (b["right"], b["bottom"] - 0.25 * h)
+            if b and visible >= 0.3:
+                start, end = onto_words(tlines, b, aspect, shot.full) or (
+                    (b["left"] + 0.002, b["top"] + 0.25 * (b["bottom"] - b["top"])),
+                    (b["right"], b["bottom"] - 0.25 * (b["bottom"] - b["top"])))
+                start, end = (in_window(shot, start, b["left"], b["right"], start[1]),
+                              in_window(shot, end, b["left"], b["right"], end[1]))
+                last = next((x for x in tlines if x.top <= end[1] <= x.bottom), None)
+                if last is not None:
+                    end = off_buttons(shot.elements, start, end, last.left, last.bottom - last.top, aspect)
             else:
                 return "stopped: I can't see that text", None, marks, "select text"
             marks.update(drag=(start, end), atoms=atoms(start, q=end))
@@ -2490,15 +3095,25 @@ def main() -> None:
                         "noise is measured then). "
                         "When the audio ends, what was said last is heard, and it stops.")
     p.add_argument("--local", action="store_true",
-                   help=f"use an open decision model on this Mac, served by Ollaya at "
-                        f"{decide.LOCAL} (model {decide.LOCAL_MODEL} unless --model or "
-                        "DECISIONS_MODEL says; JEV_URL and JEV_MODEL, the old names, work too)")
-    p.add_argument("--url", help="the decisions endpoint of another Jev-compatible server")
+                   help=f"use an open decision model on this Mac: llama.cpp's llama-server at "
+                        f"{decide.LOCAL}, running Liquid AI's d1-2B as the README sets it up "
+                        "(--url and --model, or DECISIONS_URL and DECISIONS_MODEL, pick another "
+                        "server or model on this Mac; JEV_URL and JEV_MODEL, the old names, "
+                        "work too)")
+    p.add_argument("--url", help="the full URL of another server's decisions endpoint (Jev's "
+                                 "API), path included")
     p.add_argument("--model", help="the decision model's name")
+    p.add_argument("--no-sounds", action="store_true",
+                   help="no short sound when a command starts acting, waits for a yes, or "
+                        "isn't understood (SKYDIVE_SOUNDS=off does the same; "
+                        "SKYDIVE_SOUNDS=silent plays none but still prints the '(sound: ...)' "
+                        "lines, for a recording that adds the sounds later)")
     p.add_argument("command", nargs="*", help="run one command and exit")
     args = p.parse_args()
     if args.voice_input and not os.path.exists(args.voice_input):
         raise SystemExit(f"No such file or FIFO: {args.voice_input}")
+    if args.no_sounds:
+        os.environ["SKYDIVE_SOUNDS"] = "off"  # read by mac_actions.sound
 
     if args.local:  # DECISIONS_URL and DECISIONS_MODEL still apply, but only on this Mac
         url = args.url or decide.ENV_URL or decide.LOCAL
@@ -2546,6 +3161,7 @@ def main() -> None:
                     break
                 if text:
                     brain.hear(text, brain.look(), final=True)
+        brain.wait_sounds()  # one still playing would be cut off as the agent exits
     except decide.DecisionError as e:
         raise SystemExit(str(e))
     except (KeyboardInterrupt, EOFError):

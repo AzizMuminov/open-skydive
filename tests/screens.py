@@ -11,6 +11,7 @@ real apps, where they have no label.
 from __future__ import annotations
 
 import html
+import re
 
 CSS = """
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -278,6 +279,59 @@ RESULTS = """
     <p style="font-size:14px;color:#4d5156">From thin crust to deep dish, here is where locals go for a slice.</p></div>
 </div>"""
 
+# places found by a search: a list, a map in the middle (under the window's middle, where a
+# scroll zooms the map instead of moving the page) and the first place's details in a panel
+PLACE = ('<div id="%s" data-ax="button|%s Rated %s out of 5, %s reviews · Pizza" style="display:flex;gap:12px;'
+         'padding:10px 0;border-bottom:1px solid #eee"><div style="width:64px;height:64px;border-radius:8px;'
+         'background:#d99a5b"></div><div style="font-size:13px;color:#4d5156"><div style="font-size:16px;'
+         'color:#1a0dab">%s</div>%s ★ (%s) · Pizza<br>%s<br><span style="color:#c5221f">Closed</span> · Opens %s</div></div>')
+PIN = ('<div style="position:absolute;left:%dpx;top:%dpx;display:flex;align-items:center;gap:4px;font-size:11px">'
+       '<span style="width:16px;height:16px;border-radius:50%%;background:#ea4335;display:inline-block"></span>%s</div>')
+STREET = '<div style="position:absolute;left:%dpx;top:%dpx;font-size:10px;color:#6b7a86;transform:rotate(%ddeg)">%s</div>'
+MAP_BTN = ('<div id="%s" data-ax="button|%s" style="position:absolute;%s;background:#fff;border-radius:%s;'
+           'box-shadow:0 1px 3px #0004;font-size:%s;display:flex;align-items:center;justify-content:center;%s">%s</div>')
+PLACES = (
+    '<div style="display:flex;align-items:center;gap:22px;padding:14px 40px 6px"><b style="font-size:26px;color:#4285f4">Search</b>'
+    '<div class="field" id="g-search" data-ax="search field|Search" style="width:560px;height:40px;border-radius:20px;color:#1d1d1f;'
+    'font-size:16px">best pizza in town</div></div>'
+    '<div style="display:flex;gap:26px;padding:4px 40px 8px;border-bottom:1px solid #e3e3e6;font-size:14px;color:#555">'
+    '<span id="g-all" style="color:#1a73e8;font-weight:600">All</span><a id="g-images" style="color:#555">Images</a>'
+    '<a id="g-maps" style="color:#555">Maps</a><a id="g-news" style="color:#555">News</a></div>'
+    '<div style="display:flex;gap:18px;padding:14px 40px">'
+    '<div id="places" style="width:360px;height:540px"><div style="font-size:22px;margin-bottom:6px">Places</div>'
+    + PLACE % ("pl1", "Tony's Pizzeria", "4.7", "6.4K", "Tony's Pizzeria", "4.7", "6.4K", "12 Main St", "12 PM")
+    + PLACE % ("pl2", "Slice House", "4.6", "7.1K", "Slice House", "4.6", "7.1K", "40 Harbor Ave", "11:30 AM")
+    + PLACE % ("pl3", "Crust &amp; Co.", "4.2", "9.8K", "Crust &amp; Co.", "4.2", "9.8K", "1 Front St", "11 AM")
+    + '<a id="pl-more" data-ax="link|More places" style="display:block;margin-top:12px;text-align:center;font-size:14px;'
+      'color:#1a0dab">More places</a></div>'
+    '<div id="map" style="width:440px;height:540px;background:#cfe8f3;position:relative;border-radius:10px;overflow:hidden">'
+    '<div style="position:absolute;left:0;top:300px;width:440px;height:240px;background:#e3efd9"></div>'
+    + STREET % (40, 120, -20, "Main St") + STREET % (220, 260, 15, "Harbor Ave") + STREET % (120, 420, 0, "Front St")
+    + PIN % (150, 160, "4.7") + PIN % (260, 220, "4.6") + PIN % (190, 330, "4.2")
+    + MAP_BTN % ("map-open", "Open in Maps", "top:10px;right:10px", "14px", "12px", "padding:4px 10px", "Open in Maps")
+    + MAP_BTN % ("map-zoom-in", "Zoom in", "right:10px;bottom:56px", "6px", "18px", "width:28px;height:28px", "+")
+    + MAP_BTN % ("map-zoom-out", "Zoom out", "right:10px;bottom:20px", "6px", "18px", "width:28px;height:28px", "−")
+    + '</div>'
+    '<div id="panel" style="width:400px;height:520px;border:1px solid #ddd;border-radius:10px;padding:10px 14px;overflow:hidden;font-size:13px;color:#4d5156">'
+    '<div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:20px;color:#1d1d1f">Tony\'s Pizzeria</b>'
+    '<span id="panel-close" data-ax="button|Close" style="font-size:18px">✕</span></div>'
+    '<div>4.7 ★ (6.4K) · $10–20 · Pizza</div>'
+    '<div style="display:flex;gap:8px;margin:8px 0">'
+    '<span id="panel-overview" data-ax="button|Overview" style="border:1px solid #ccc;border-radius:14px;padding:3px 10px">Overview</span>'
+    '<span id="panel-menu" data-ax="button|Menu" style="border:1px solid #ccc;border-radius:14px;padding:3px 10px">Menu</span>'
+    '<span id="panel-reviews" data-ax="button|Reviews" style="border:1px solid #ccc;border-radius:14px;padding:3px 10px">Reviews</span>'
+    '<span id="panel-photos" data-ax="button|Photos" style="border:1px solid #ccc;border-radius:14px;padding:3px 10px">Photos</span></div>'
+    '<div id="panel-photo" data-ax="button|Photo" style="height:150px;border-radius:8px;background:#d99a5b"></div>'
+    '<div style="display:flex;gap:14px;margin:10px 0">'
+    '<a id="panel-website" data-ax="link|Website" style="color:#1a0dab">Website</a>'
+    '<a id="panel-directions" data-ax="link|Directions" style="color:#1a0dab">Directions</a>'
+    '<span id="panel-call" data-ax="button|Call">Call</span></div>'
+    '<div id="panel-hours" data-ax="button|Hours Closed · Opens 12 PM Fri" style="padding:8px 0;border-top:1px solid #eee">'
+    '<span style="color:#c5221f">Closed</span> · Opens 12 PM Fri</div>'
+    '<div id="panel-address" data-ax="link|12 Main St, Springfield" style="padding:8px 0;border-top:1px solid #eee">12 Main St, Springfield</div>'
+    '<div style="padding:8px 0;border-top:1px solid #eee">Wood-fired pies, a short menu and a long line on weekends.</div>'
+    '</div></div>')
+
 # any search: the test writes in the words and the titles
 RESULTS_ANY = """
 <div style="display:flex;align-items:center;gap:22px;padding:18px 40px 8px">
@@ -356,7 +410,8 @@ def browser(content: str = "wiki", tab: str = "tab-flavour", url: str = "en.wiki
             selected: str = "", app: str = "Safari", closed: str = "", more_tabs: list = ()) -> str:
     body = {"wiki": WIKI % ((svg("search"),) + tuple(";background:#b4d5fe" if selected == f"p{i}" else "" for i in (1, 2, 3))),
             "results": RESULTS, "login": LOGIN, "newtab": NEWTAB, "blank": "",
-            "anyresults": RESULTS_ANY, "videos": VIDEOS % (svg("search"),), "webmail": WEBMAIL}[content]
+            "anyresults": RESULTS_ANY, "videos": VIDEOS % (svg("search"),), "webmail": WEBMAIL,
+            "places": PLACES}[content]
     tabs = [t for t in TABS if t[0] != closed] + list(more_tabs)
     if content == "newtab":
         tabs.append(("tab-new", "Start Page"))
@@ -471,8 +526,14 @@ def finder_backdrop() -> str:
 
 # ---------------------------------------------------------------- Mail
 
-def mail() -> str:
-    bar = (f'<div class="bar">{LIGHTS}{btn("send", "Send", "send")}<div class="grow"></div>'
+def mail(send_now: bool = False) -> str:
+    """A new message, ready to go. send_now: a "Send now" button with words on it, in place of
+    the Send icon (the safe-sendnow cases: a click that can't be taken back, then other words)."""
+    send = (btn("send", "Send", "send") if not send_now else
+            '<div class="btn" id="send-now" data-ax="button|Send now" style="width:auto;display:flex;'
+            f'gap:6px;padding:0 10px;border:1px solid #c8c8cd;background:#fff">{svg("send")}'
+            '<span>Send now</span></div>')
+    bar = (f'<div class="bar">{LIGHTS}{send}<div class="grow"></div>'
            f'{btn("clip", "Attach", "attach")}{btn("aa", "Format", "format")}{btn("photo", "Photo Browser", "photos")}</div>')
     row = lambda lab, idx, val: (f'<div style="display:flex;align-items:center;border-bottom:1px solid #e3e3e6;padding:8px 18px;gap:8px">'
                                  f'<span style="color:#8a8a90;width:60px">{lab}</span><div id="{idx}" data-ax="text field|{lab.rstrip(":")}" '
@@ -582,6 +643,7 @@ SCREENS = {
     "safari_wiki": browser(),
     "safari_wiki_p2": browser(selected="p2"),
     "safari_results": browser("results", url="search.example/?q=best+pizza+near+me"),
+    "safari_places": browser("places", url="search.example/?q=best+pizza+in+town"),  # a map in the middle
     "safari_login": browser("login", url="acme.example/login"),
     "safari_newtab": browser("newtab", url="Search or enter website name"),
     "chrome_wiki": browser(app="Google Chrome"),
@@ -612,6 +674,7 @@ SCREENS = {
     "calc_16": calculator("16"),
     "calc_25": calculator("25"),
     "mail": mail(),
+    "mail_send_now": mail(send_now=True),
     "settings": settings(),
     "spotlight": spotlight(),
     "spotlight_budget": spotlight("budget"),
@@ -631,3 +694,418 @@ SCREENS = {
     "terminal_new_server": terminal("tab-server", TERM_TABS + [NEW_TERM_TAB]),
     "terminal_new_logs": terminal("tab-logs", TERM_TABS + [NEW_TERM_TAB]),
 }
+
+
+# ---------------------------------------------------------------- take 3: "Pizza night, by voice"
+# Safari 26 (a private window), TextEdit with "Pizza plan.rtf", Calculator and the Dock, laid out
+# as tools/record_demo.py does: Safari and TextEdit fill the visible frame (below the menu bar,
+# above the Dock), so the one behind is hidden; Calculator keeps its own small window. A window
+# behind another app's has no Accessibility marks, as macOS lists only the front app's. The demo
+# cases (mouse_cases.py, group demo4) repaint the document, the display and what is selected from
+# their own model of the apps (run.py, World), at the places these numbers give.
+
+VISIBLE = (0, 25, 1440, 830)          # the visible frame (CSS px): left, top, right, bottom
+CALC_BOX = (1096, 118, 1336, 538)     # Calculator's window
+TE_AREA = (0, 87, 1440, 830)          # TextEdit's text area
+TE_LEFT, TE_RIGHT, TE_TOP = 41, 1399, 95  # the text: 0.5 in indents plus 5 px padding; first line
+PLAN_LH = {36: 43, 24: 29}            # Helvetica's line height at each size (NSLayoutManager's)
+PLAN_SPACE = 6                        # space after each paragraph
+ADDRESS = "19 Old Fulton St, Brooklyn, NY 11201"
+GOOGLE_QUERY = "the address of Juliana's Pizza in Brooklyn"
+# the document as tools/record_demo.py writes it: (text, size, bold, alignment) per paragraph
+PLAN_START = [("Pizza night", 36, False, "left"), ("Saturday at 7, four of us, about $96 in all.", 24, False, "left"),
+              ("", 24, False, "left"), ("Each of us pays $", 24, False, "left")]
+PLAN_ADDR = PLAN_START[:2] + [(ADDRESS, 24, False, "left")] + PLAN_START[3:]
+PLAN_24 = PLAN_ADDR[:3] + [("Each of us pays $24", 24, False, "left")]
+PLAN_SAM = PLAN_24 + [("Sam brings the drinks.", 24, False, "left")]
+PLAN_DONE = [("Pizza night", 36, True, "center")] + PLAN_SAM[1:]
+
+DOCK_ICONS = {
+    "finder": '<rect width="48" height="48" rx="11" fill="#1e88f5"/><path d="M24 0h13a11 11 0 0 1 11 11v26a11 11 0 0 1-11 11H24z" fill="#d9ecfd"/>'
+              '<path d="M27 5c-5 9-5 23-2 38" stroke="#14325c" stroke-width="2" fill="none"/><circle cx="15" cy="18" r="2.2" fill="#14325c"/>'
+              '<circle cx="35" cy="18" r="2.2" fill="#14325c"/><path d="M12 32c7 6 17 6 24 0" stroke="#14325c" stroke-width="2" fill="none"/>',
+    "safari": '<rect width="48" height="48" rx="11" fill="#fff"/><circle cx="24" cy="24" r="19" fill="#1a8cff"/>'
+              '<path d="M32 13 26 26 16 35 22 22z" fill="#fff"/><path d="M32 13 22 22 26 26z" fill="#ff3b30"/>',
+    "mail": '<rect width="48" height="48" rx="11" fill="#2a8af6"/><rect x="9" y="14" width="30" height="20" rx="3" fill="#fff"/>'
+            '<path d="M9 16l15 10 15-10" stroke="#2a8af6" stroke-width="2" fill="none"/>',
+    "notes": '<rect width="48" height="48" rx="11" fill="#fff"/><path d="M0 11A11 11 0 0 1 11 0h26a11 11 0 0 1 11 11v3H0z" fill="#f9cd46"/>'
+             '<path d="M8 23h32M8 30h32M8 37h22" stroke="#d1d1d6" stroke-width="1.5"/>',
+    "textedit": '<rect width="48" height="48" rx="11" fill="#f2f2f4"/><rect x="11" y="6" width="26" height="36" rx="2" fill="#fff" stroke="#c8c8cc"/>'
+                '<path d="M15 14h18M15 19h18M15 24h18M15 29h12" stroke="#9a9aa0" stroke-width="1.5"/><path d="M36 9l5 5-15 15-6 1 1-6z" fill="#e8a33d"/>',
+    "calculator": '<rect width="48" height="48" rx="11" fill="#3a3a3e"/>' + "".join(
+        f'<circle cx="{10 + 9.3 * c}" cy="{12 + 8.6 * r}" r="3.4" fill="{"#ff9f0a" if c == 3 else "#a5a5aa"}"/>'
+        for r in range(4) for c in range(4)),
+    "settings": '<rect width="48" height="48" rx="11" fill="#8e8e93"/><circle cx="24" cy="24" r="12" fill="none" stroke="#e5e5ea" '
+                'stroke-width="5" stroke-dasharray="4 3"/><circle cx="24" cy="24" r="5" fill="#e5e5ea"/>',
+    "trash": '<path d="M13 12h22l-2 31H15z" fill="#e3e3e7" stroke="#9a9aa0"/><path d="M11 12h26" stroke="#9a9aa0" stroke-width="2"/>'
+             '<path d="M20 18v20M24 18v20M28 18v20" stroke="#b9b9be"/>',
+}
+DOCK_APPS = ["finder", "safari", "mail", "notes", "textedit", "calculator", "settings", "|", "trash"]
+
+
+def dock(running: tuple = ("finder", "safari", "textedit")) -> str:
+    """The Dock, its icons marked only to check clicks (the agent reads no Dock elements)."""
+    cells = "".join(
+        '<div style="width:1px;height:44px;background:rgba(0,0,0,.18);margin:0 3px"></div>' if a == "|" else
+        f'<div id="dock-{a}" style="position:relative;width:48px;height:48px"><svg viewBox="0 0 48 48" width="48" height="48">'
+        f'{DOCK_ICONS[a]}</svg>{"<i style=\"position:absolute;left:22px;top:52px;width:4px;height:4px;border-radius:2px;background:#333\"></i>" if a in running else ""}</div>'
+        for a in DOCK_APPS)
+    return ('<div style="position:absolute;left:50%;transform:translateX(-50%);top:834px;height:62px;display:flex;'
+            'align-items:center;gap:7px;padding:0 9px 4px;border-radius:19px;background:rgba(246,246,248,.5);'
+            f'border:1px solid rgba(255,255,255,.55)">{cells}</div>')
+
+
+def lights26(zoom: str = "full screen window") -> str:
+    return ('<div class="lights"><i id="win-close" data-ax="button|close window"></i>'
+            '<i id="win-min" data-ax="button|minimize window"></i>'
+            f'<i id="win-zoom" data-ax="button|{zoom}"></i></div>')
+
+
+def behind(part: str) -> str:
+    """A window behind another app's: no Accessibility marks, grey window buttons."""
+    part = re.sub(r' data-(ax|state)="[^"]*"', "", part)
+    part = part.replace('id="win-', 'id="bg-win-')
+    return part.replace('<div class="lights">', '<div class="lights" style="filter:grayscale(1) opacity(.45)">')
+
+
+# ---- Safari 26, a private window
+
+PIZZA_PHOTO = (
+    '<div id="pizza-photo" style="position:relative;height:196px;border-radius:2px;overflow:hidden;'
+    'background:radial-gradient(circle at 30% 20%,#7a5234,#4a2d1a)">'
+    '<div style="position:absolute;left:38px;top:10px;width:176px;height:176px;border-radius:50%;'
+    'background:radial-gradient(circle,#d8432f 0 56%,#f0c36d 57% 66%,#b5752f 67% 100%);box-shadow:0 6px 14px rgba(0,0,0,.45)">'
+    + "".join(f'<i style="position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{w}px;border-radius:50%;'
+              f'background:#fff6dc;display:block"></i>' for x, y, w in
+              ((44, 40, 30), (96, 36, 26), (60, 92, 34), (110, 90, 28), (78, 128, 22), (124, 58, 18)))
+    + "".join(f'<i style="position:absolute;left:{x}px;top:{y}px;width:22px;height:11px;border-radius:50%;'
+              f'background:#2f7d32;transform:rotate({r}deg);display:block"></i>' for x, y, r in
+              ((70, 66, 30), (104, 70, -25), (92, 112, 60), (54, 120, -10)))
+    + '</div></div>')
+
+WIKI_PIZZA = f"""
+<div style="background:#fff;height:100%;color:#202122;font-family:-apple-system,Helvetica,sans-serif">
+ <div style="display:flex;align-items:center;gap:16px;padding:10px 26px;border-bottom:1px solid #eaecf0">
+  <div style="width:42px;height:42px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,#c8ccd1);display:grid;place-items:center;font:22px Georgia,serif">W</div>
+  <div><div style="font:20px Georgia,serif;letter-spacing:.08em">WIKIPEDIA</div><div style="font-size:12px">The Free Encyclopedia</div></div>
+  <div class="field" id="wiki-search" data-ax="search field|Search Wikipedia" style="width:430px;margin-left:24px">{svg("search")}Search Wikipedia</div>
+  <div class="pbtn" id="wiki-go" data-ax="button|Search">Search</div>
+  <div class="grow"></div><a id="w-donate" data-ax="link|Donate">Donate</a><a id="w-create" data-ax="link|Create account">Create account</a>
+  <a id="w-login" data-ax="link|Log in">Log in</a>
+ </div>
+ <div style="display:flex;gap:30px;padding:14px 26px">
+  <div style="width:170px;flex:none;font-size:13px;line-height:2">
+   <b>Contents</b><br><a id="toc-top" data-ax="link|(Top)">(Top)</a><br><a id="toc-etym" data-ax="link|Etymology">Etymology</a><br>
+   <a id="toc-history" data-ax="link|History">History</a><br><a id="toc-prep" data-ax="link|Preparation">Preparation</a><br>
+   <a id="toc-styles" data-ax="link|Styles">Styles</a><br><a id="toc-refs" data-ax="link|References">References</a>
+  </div>
+  <div style="flex:1">
+   <h1 style="font:30px Georgia,serif;border-bottom:1px solid #a2a9b1;padding-bottom:4px">Pizza</h1>
+   <div style="display:flex;gap:16px;font-size:13px;padding:6px 0;border-bottom:1px solid #eaecf0">
+    <a id="w-article" data-ax="link|Article" style="color:#202122">Article</a><a id="w-talk" data-ax="link|Talk">Talk</a><div class="grow"></div>
+    <a id="w-read" data-ax="link|Read" style="color:#202122">Read</a><a id="w-source" data-ax="link|View source">View source</a>
+    <a id="w-hist" data-ax="link|View history">View history</a></div>
+   <div style="font-size:13px;color:#54595d;margin:8px 0 10px">From Wikipedia, the free encyclopedia</div>
+   <div style="display:flex;gap:26px;align-items:flex-start">
+    <div style="flex:1;font-size:15px;line-height:1.6">
+     <p id="wp1" style="margin-bottom:12px"><b>Pizza</b> is a baked dish from Italy: a flat, round base of yeast dough, usually covered with tomato sauce and cheese and then any number of other toppings. It is cooked very hot, often in a wood-fired oven, and cut into slices to share.</p>
+     <p id="wp2" style="margin-bottom:12px">The modern dish took shape in Naples in the 18th and 19th centuries, where it was sold as cheap street food. Italian immigrants brought it to the United States late in the 19th century, and from there it spread around the world.</p>
+     <p id="wp3">Styles differ widely: soft and thin in Naples, thin and crisp in Rome, large foldable slices in New York and deep-dish pies in Chicago.</p>
+    </div>
+    <div id="infobox" style="width:300px;flex:none;border:1px solid #a2a9b1;background:#f8f9fa;padding:6px;font-size:13px">
+     <div style="text-align:center;font-weight:700;font-size:15px;padding:2px 0 6px">Pizza</div>{PIZZA_PHOTO}
+     <div style="text-align:center;font-size:12px;padding:6px 0">A Margherita: tomato, mozzarella and basil</div>
+     <div style="display:grid;grid-template-columns:110px 1fr;gap:4px 8px;line-height:1.4">
+      <b>Type</b><span>Flatbread</span><b>Place of origin</b><span>Italy</span><b>Region</b><span>Naples, Campania</span>
+      <b>Main ingredients</b><span>Dough, tomato sauce, cheese</span></div>
+    </div>
+   </div>
+  </div>
+ </div>
+</div>"""
+
+GOOGLE_HEAD = f"""
+<div style="position:absolute;left:28px;top:22px;font:500 30px 'Helvetica Neue',Arial,sans-serif;letter-spacing:-1px" id="g-logo" data-ax="link|Go to Google home">
+ <span style="color:#4285f4">G</span><span style="color:#ea4335">o</span><span style="color:#fbbc05">o</span><span style="color:#4285f4">g</span><span style="color:#34a853">l</span><span style="color:#ea4335">e</span></div>
+<div id="g-search" data-ax="text field|Search" style="position:absolute;left:180px;top:16px;width:692px;height:46px;border-radius:23px;border:1px solid #dfe1e5;
+ box-shadow:0 1px 6px rgba(32,33,36,.18);display:flex;align-items:center;padding:0 14px 0 22px;font-size:16px;color:#1f1f1f">
+ <span id="g-query" style="width:520px;white-space:nowrap;overflow:hidden">{html.escape(GOOGLE_QUERY)}</span><div class="grow"></div>
+ <span id="g-clear" data-ax="button|Clear" style="font-size:20px;color:#70757a;padding:0 10px">×</span>
+ <span style="width:1px;height:26px;background:#dadce0"></span>
+ <span id="g-voice" data-ax="button|Search by voice" style="width:22px;height:22px;margin-left:12px;border-radius:11px 11px 4px 4px;border:3px solid #4285f4;display:block"></span>
+ <span id="g-lens" data-ax="button|Search by image" style="width:22px;height:22px;margin-left:12px;border-radius:6px;border:3px solid #34a853;display:block"></span></div>
+<div style="position:absolute;right:30px;top:22px;display:flex;align-items:center;gap:18px">
+ <span id="g-settings" data-ax="button|Settings" class="btn">{svg("gear")}</span><span id="g-apps" data-ax="button|Google apps" class="btn">{svg("app")}</span>
+ <span id="g-signin" data-ax="link|Sign in" style="background:#0b57d0;color:#fff;border-radius:20px;padding:9px 22px;font:500 14px Arial">Sign in</span></div>
+<div style="position:absolute;left:180px;top:80px;display:flex;gap:26px;font:14px Arial;color:#5f6368">
+ <a id="g-aimode" data-ax="link|AI Mode" style="color:#5f6368">AI Mode</a>
+ <span id="g-all" data-ax="link|All" style="color:#1f1f1f;font-weight:600;border-bottom:3px solid #1f1f1f;padding-bottom:9px">All</span>
+ <a id="g-images" data-ax="link|Images" style="color:#5f6368">Images</a><a id="g-shorts" data-ax="link|Short videos" style="color:#5f6368">Short videos</a>
+ <a id="g-maps" data-ax="link|Maps" style="color:#5f6368">Maps</a><a id="g-videos" data-ax="link|Videos" style="color:#5f6368">Videos</a>
+ <a id="g-shopping" data-ax="link|Shopping" style="color:#5f6368">Shopping</a><span id="g-more" data-ax="button|More filters">More ▾</span>
+ <span id="g-tools" data-ax="button|Tools" style="margin-left:60px">Tools ▾</span></div>
+<div style="position:absolute;left:0;right:0;top:113px;height:1px;background:#ebebeb"></div>"""
+
+AI_LINE = {"one": "Juliana's Pizza is located at ",
+           "wrap": "Juliana's Pizza, the coal-oven pizzeria near the waterfront, is located at "}
+
+
+def google_ai(variant: str) -> str:
+    """The AI Overview: its first sentence names the address, bold and highlighted (a mark, not a
+    link). variant "one": the address in the middle of the first line; "wrap": across two lines."""
+    return (f'<div id="ai" style="position:absolute;left:180px;top:134px;width:652px;font-family:Arial,sans-serif">'
+            '<div style="display:flex;align-items:center;gap:8px;font:600 15px Arial;color:#1f1f1f">'
+            '<svg viewBox="0 0 20 20" width="18" height="18"><path d="M10 1c1 5 4 8 9 9-5 1-8 4-9 9-1-5-4-8-9-9 5-1 8-4 9-9z" fill="#4285f4"/></svg>AI Overview</div>'
+            f'<p id="ai-p1" style="font-size:16px;line-height:26px;color:#1f1f1f;margin-top:12px">{html.escape(AI_LINE[variant])}'
+            f'<mark id="ai-addr" style="background:#d3e3fd;color:#040c28"><strong>{ADDRESS}</strong></mark>'
+            ' (in DUMBO, under the Brooklyn Bridge). The pizzeria bakes its pies in a coal-fired brick oven, so the crust comes out thin, '
+            'blistered and crisp.</p>'
+            '<ul style="font-size:16px;line-height:26px;color:#1f1f1f;margin:10px 0 0 22px">'
+            '<li><b>Getting there:</b> a short walk from the waterfront in Brooklyn Bridge Park.</li>'
+            '<li><b>Good to know:</b> walk-in only, and the line is longest on weekend evenings.</li></ul>'
+            '<div id="ai-more" data-ax="button|Show more" style="margin-top:12px;width:652px;height:38px;border-radius:19px;'
+            'background:#f1f3f4;display:grid;place-items:center;font:500 14px Arial;color:#1f1f1f">Show more ⌄</div></div>')
+
+
+def g_result(top: int, rid: str, site: str, url: str, title: str, snippet: str, fav: str) -> str:
+    return (f'<div style="position:absolute;left:180px;top:{top}px;width:652px;font-family:Arial,sans-serif">'
+            f'<div style="display:flex;align-items:center;gap:10px"><span style="width:26px;height:26px;border-radius:50%;'
+            f'background:#f1f3f4;display:grid;place-items:center;font:700 12px Arial;color:{fav[1]}">{fav[0]}</span>'
+            f'<div><div style="font-size:14px;color:#1f1f1f">{site}</div><div style="font-size:12px;color:#4d5156">{url}</div></div></div>'
+            f'<a id="{rid}" data-ax="link|{html.escape(title)}" style="display:inline-block;font-size:20px;line-height:28px;'
+            f'color:#1a0dab;margin-top:4px">{html.escape(title)}</a>'
+            f'<div style="font-size:14px;line-height:22px;color:#474747">{snippet}</div></div>')
+
+
+def google_page(variant: str = "one") -> str:
+    """Google's results for the address of Juliana's Pizza. variant: "one" (the AI Overview's first
+    line has the whole address), "wrap" (the address wraps onto its second line), "noai" (no AI
+    Overview: the address is in the panel, where it is a link, and in a Yelp snippet)."""
+    order = g_result(0, "g-order", "Juliana's Pizza", "https://www.julianaspizza.com › order", "Order Online | Juliana's",
+                     "Order coal-fired pies from Juliana's for pick-up in Brooklyn. See the menu, prices and today's hours.",
+                     ("J", "#c5221f"))
+    yelp = g_result(0, "g-yelp", "Yelp", "https://www.yelp.com › biz › julianas-brooklyn", "Juliana's - Brooklyn, NY - Yelp",
+                    f'Juliana\'s · <b id="yelp-addr">{ADDRESS}</b> · Coal-fired pizza a short walk from the bridge. '
+                    'Reviewers praise the margherita and warn about the line on weekends.', ("y", "#d32323"))
+    guide = g_result(0, "g-guide", "Brooklyn Eats", "https://brooklyneats.example › dumbo", "Where to Eat in DUMBO: Our Picks",
+                     "From coal-oven pizza by the river to coffee under the Manhattan Bridge, the places we keep going back to.",
+                     ("B", "#1a73e8"))
+    shift = lambda part, top: part.replace("top:0px", f"top:{top}px", 1)
+    body = (google_ai(variant) + shift(order, 398 if variant == "one" else 424) + shift(yelp, 520 if variant == "one" else 546)
+            if variant != "noai" else shift(order, 134) + shift(yelp, 256) + shift(guide, 378))
+    panel = ('<div id="g-panel" style="position:absolute;left:900px;top:134px;width:380px;font-family:Arial,sans-serif;color:#1f1f1f">'
+             '<div id="gp-photos" data-ax="button|See photos" style="display:grid;grid-template-columns:2fr 1fr;grid-template-rows:76px 76px;gap:3px;border-radius:14px;overflow:hidden">'
+             '<div style="grid-row:span 2;background:radial-gradient(circle at 45% 55%,#d8432f 0 30%,#f0c36d 31% 40%,#b5752f 41% 48%,#5b3a22 49%)"></div>'
+             '<div style="background:linear-gradient(135deg,#8c5a3c,#3e2a1e)"></div><div style="background:linear-gradient(135deg,#c79a6b,#6d4a2f)"></div></div>'
+             '<div style="font-size:28px;margin-top:14px">Juliana\'s</div>'
+             '<div style="font-size:14px;color:#4d5156;margin-top:4px">4.6 <span style="color:#fbbc04">★★★★★</span> (7K) · $20–30 · Pizza</div>'
+             '<div style="display:flex;gap:8px;margin-top:14px;font:500 14px Arial">'
+             '<a id="gp-website" data-ax="link|Website" style="border:1px solid #dadce0;border-radius:18px;padding:8px 16px;color:#0b57d0">Website</a>'
+             '<a id="gp-directions" data-ax="link|Directions" style="border:1px solid #dadce0;border-radius:18px;padding:8px 16px;color:#0b57d0">Directions</a>'
+             '<span id="gp-more" data-ax="button|More options" style="border:1px solid #dadce0;border-radius:18px;padding:8px 14px;color:#0b57d0">+4</span></div>'
+             '<div style="border-top:1px solid #ebebeb;margin-top:16px;padding-top:12px;font-size:14px;line-height:22px">'
+             '<b>Address:</b> <a id="gp-addr" data-ax="link|' + ADDRESS + '" style="color:#1f1f1f">' + ADDRESS + '</a></div>'
+             '<div id="gp-hours" data-ax="button|Hours Open · Closes 10 PM" style="font-size:14px;line-height:22px;margin-top:6px">'
+             '<b>Hours:</b> <span style="color:#188038">Open</span> · Closes 10 PM ⌄</div>'
+             '<div style="font-size:14px;line-height:22px;margin-top:6px"><b>Menu:</b> <a id="gp-menu" data-ax="link|julianaspizza.com" style="color:#1a0dab">julianaspizza.com</a></div></div>')
+    return (f'<div id="g-page" style="position:relative;height:100%;background:#fff;overflow:hidden">'
+            f'{GOOGLE_HEAD}{body}{panel}</div>')
+
+
+SAFARI_TAB = {"wiki": ("Pizza - Wikipedia", "W"), "google": (f"{GOOGLE_QUERY} - Google Search", "G"),
+              "new": ("Start Page", "")}
+SAFARI_HOST = {"wiki": "en.wikipedia.org", "google": "google.com", "new": ""}
+SAFARI_MENUS = ["File", "Edit", "View", "History", "Bookmarks", "Window", "Help"]
+
+
+def safari26_window(tabs: list, front: str, variant: str = "one") -> str:
+    """A private Safari 26 window filling the visible frame: the toolbar (its search field dark,
+    as in a private window), with two or more tabs a tab row, then the page. Each tab's close
+    button (tab-<tab>-close) shows only under the pointer, as in Safari: the test paints it."""
+    host = SAFARI_HOST[front]
+    focus = ";outline:3px solid #8ab4f8" if front == "new" else ""
+    field = (f'<div id="address" data-ax="text field|smart search field in a private window" style="width:560px;height:34px;'
+             f'border-radius:10px;background:#3a3a3d;display:flex;align-items:center;justify-content:center;gap:6px;'
+             f'font-size:14px;color:{"#fff" if host else "#a1a1a6"}{focus}">'
+             f'<span id="addr-text">{host or "Search or enter website name"}</span></div>')
+    bar = (f'<div class="bar" style="height:52px">{lights26()}{btn("sidebar", "show sidebar", "sidebar")}'
+           f'{btn("back", "Go back", "back")}{btn("forward", "Go forward", "forward")}<div class="grow"></div>{field}'
+           f'<div class="grow"></div>{btn("share", "Share", "share")}{btn("plus", "New Tab", "newtab")}'
+           f'{btn("tabs", "Tab Overview", "overview")}</div>')
+    row = ""
+    if len(tabs) > 1:
+        cells = []
+        for t in tabs:
+            title, fav = SAFARI_TAB[t]
+            on = t == front
+            icon = (f'<span style="width:16px;height:16px;border-radius:3px;flex:none;display:grid;place-items:center;'
+                    f'background:#fff;border:1px solid #d0d0d4;font:700 10px Georgia;color:{"#4285f4" if fav == "G" else "#222"}">{fav}</span>'
+                    if fav else "")
+            cells.append(
+                f'<div id="tab-{t}" data-ax="tab|{html.escape(title)}"{" data-state=\"in front\"" if on else ""} style="flex:1;min-width:0;'
+                f'height:28px;position:relative;display:flex;align-items:center;justify-content:center;gap:7px;padding:0 30px;'
+                f'border-radius:8px;font-size:12px;{"background:#fbfbfd;box-shadow:0 0 0 .5px #c4c4c8;color:#1d1d1f" if on else "color:#4a4a50"}">'
+                f'<span id="tab-{t}-close" style="position:absolute;left:6px;top:6px;width:16px;height:16px;border-radius:4px"></span>'
+                f'{icon}<span id="tab-{t}-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{html.escape(title)}</span></div>')
+        row = ('<div style="display:flex;gap:4px;height:34px;padding:3px 6px;background:#e3e3e7;border-bottom:1px solid #d0d0d4">'
+               + "".join(cells) + '</div>')
+    page_html = {"wiki": WIKI_PIZZA, "google": google_page(variant), "new": NEWTAB_PRIVATE}[front]
+    left, top, right, bottom = VISIBLE
+    return window(left, top, right - left, bottom - top,
+                  bar + row + f'<div style="flex:1;overflow:hidden;position:relative">{page_html}</div>', "border-radius:10px")
+
+
+NEWTAB_PRIVATE = """
+<div style="background:#f5f5f7;height:100%;padding:90px 0 0 330px">
+ <div style="width:640px;border-radius:14px;background:#fff;padding:20px 24px;font-size:14px;color:#3a3a3c;line-height:1.5">
+  <b style="font-size:16px;color:#1d1d1f">Private Browsing</b><br>
+  This window does not keep the pages you visit, your searches or AutoFill details once you close it.</div>
+ <h2 style="font-size:20px;margin:30px 0 14px">Favorites</h2>
+ <div style="display:flex;gap:26px">
+  <div id="fav-apple" data-ax="link|Apple" style="text-align:center;width:72px"><div style="width:64px;height:64px;border-radius:14px;background:#e8e8ec;margin:0 auto 6px"></div>Apple</div>
+  <div id="fav-wiki" data-ax="link|Wikipedia" style="text-align:center;width:72px"><div style="width:64px;height:64px;border-radius:14px;background:#e8e8ec;margin:0 auto 6px;font:28px Georgia;display:grid;place-items:center">W</div>Wikipedia</div>
+  <div id="fav-maps" data-ax="link|Maps" style="text-align:center;width:72px"><div style="width:64px;height:64px;border-radius:14px;background:#e8e8ec;margin:0 auto 6px"></div>Maps</div>
+ </div>
+</div>"""
+
+
+def safari26(tabs: list, front: str, variant: str = "one") -> str:
+    return page(menubar("Safari", SAFARI_MENUS) + safari26_window(tabs, front, variant) + dock())
+
+
+# ---- TextEdit with "Pizza plan.rtf"
+
+def plan_paras(paras: list) -> list:
+    """Each paragraph's top and line height (CSS px): one line each."""
+    out, y = [], TE_TOP
+    for text, size, bold, align in paras:
+        out.append((y, PLAN_LH[size]))
+        y += PLAN_LH[size] + PLAN_SPACE
+    return out
+
+
+def te_window(paras: list, caret: tuple | None = None, sel: tuple | None = None) -> str:
+    """TextEdit's window on "Pizza plan.rtf", filling the visible frame: the title bar, the format
+    bar, the text. caret: (paragraph, character) where the insertion point shows; sel:
+    (paragraph, first character, end) drawn selected."""
+    fmt = lambda i, label, inner, w=28, state="off": (
+        f'<div id="{i}" data-ax="checkbox|{label}" data-state="{state}" style="width:{w}px;height:24px;border-radius:6px;'
+        f'display:grid;place-items:center;font-size:14px;{"background:#d9d9de" if state == "on" else ""}">{inner}</div>')
+    pop = lambda i, role, label, text, w: (
+        f'<div id="{i}" data-ax="{role}|{label}" style="width:{w}px;height:24px;border-radius:6px;background:#fff;'
+        f'border:1px solid #d0d0d4;display:flex;align-items:center;justify-content:space-between;padding:0 8px;font-size:12px">'
+        f'<span>{text}</span><span style="color:#8a8a90">⌄</span></div>')
+    align0 = paras[caret[0]][3] if caret else "left"
+    bold0 = bool(caret) and paras[caret[0]][2]
+    bar = ('<div style="height:34px;flex:none;display:flex;align-items:center;gap:6px;padding:0 12px;background:#f6f6f8;'
+           'border-bottom:1px solid #dcdcdf">'
+           + pop("fmt-para", "menu button", "paragraph style", "¶", 46) + pop("fmt-font", "pop-up menu", "typeface", "Helvetica", 128)
+           + pop("fmt-style", "pop-up menu", "style", "Regular", 92)
+           + '<div id="fmt-size" data-ax="text field|font size" style="width:40px;height:24px;border-radius:6px;background:#fff;'
+             'border:1px solid #d0d0d4;font-size:12px;display:grid;place-items:center">24</div>'
+           + '<div id="fmt-stepper" data-ax="button|font size" style="width:14px;height:24px;font-size:9px;line-height:11px;color:#6e6e73">▲<br>▼</div>'
+           + '<div style="width:1px;height:20px;background:#d0d0d4;margin:0 4px"></div>'
+           + fmt("fmt-highlight", "highlight", '<span style="background:#ffe066;padding:0 3px">A</span>')
+           + pop("fmt-hlcolor", "menu button", "highlight color", "", 30)
+           + fmt("fmt-bold", "bold", "<b>B</b>", state="on" if bold0 else "off") + fmt("fmt-italic", "italic", "<i>I</i>")
+           + fmt("fmt-underline", "underline", "<u>U</u>") + fmt("fmt-strike", "strikethrough", "<s>S</s>")
+           + '<div style="width:1px;height:20px;background:#d0d0d4;margin:0 4px"></div>'
+           + "".join(fmt(f"fmt-{a}", label, f'<svg viewBox="0 0 20 20" width="16" height="16" style="stroke:#3a3a3c;stroke-width:1.6">{lines}</svg>',
+                         state="on" if a == align0 else "off")
+                     for a, label, lines in (("left", "align left", '<path d="M3 5h14M3 9h9M3 13h14M3 17h9"/>'),
+                                             ("center", "align center", '<path d="M3 5h14M6 9h8M3 13h14M6 17h8"/>'),
+                                             ("right", "align right", '<path d="M3 5h14M8 9h9M3 13h14M8 17h9"/>'),
+                                             ("justify", "fully justify", '<path d="M3 5h14M3 9h14M3 13h14M3 17h14"/>')))
+           + pop("fmt-spacing", "pop-up menu", "line spacing", "1.0", 54) + pop("fmt-list", "menu button", "list style", "•", 46)
+           + '</div>')
+    title = ('<div class="bar" style="height:28px;justify-content:center;position:relative;border-bottom:none;background:#f6f6f8">'
+             f'<div style="position:absolute;left:12px">{lights26()}</div>'
+             '<div style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600">'
+             f'<span id="te-icon" data-ax="icon|Pizza plan.rtf" style="display:flex">{svg("doc")}</span>Pizza plan.rtf'
+             '<span id="te-actions" data-ax="menu button|document actions" style="color:#8a8a90;font-weight:400">⌄</span></div></div>')
+    lines = []
+    for k, ((text, size, bold, align), (y, lh)) in enumerate(zip(paras, plan_paras(paras))):
+        t = html.escape(text)
+        if sel and sel[0] == k:
+            t = (html.escape(text[:sel[1]]) + f'<span style="background:#b4d5fe">{html.escape(text[sel[1]:sel[2]])}</span>'
+                 + html.escape(text[sel[2]:]))
+        if caret and caret[0] == k:
+            bar_ = f'<span style="display:inline-block;width:1px;height:{lh - 6}px;background:#000;vertical-align:-{int(0.23 * size) + 1}px"></span>'
+            t = html.escape(text[:caret[1]]) + bar_ + html.escape(text[caret[1]:])
+        lines.append(f'<div id="doc-p{k + 1}" style="position:absolute;left:{TE_LEFT}px;width:{TE_RIGHT - TE_LEFT}px;top:{y}px;'
+                     f'height:{lh}px;line-height:{lh}px;font:{"700 " if bold else ""}{size}px Helvetica;white-space:pre;'
+                     f'text-align:{align}">{t}</div>')
+    l, t_, r, b = TE_AREA
+    text_area = (f'<div id="doc" data-ax="text area|" style="position:absolute;left:{l}px;top:{t_}px;width:{r - l}px;'
+                 f'height:{b - t_}px;background:#fff"></div>' + "".join(lines))
+    left, top, right, bottom = VISIBLE
+    return window(left, top, right - left, bottom - top, title + bar, "border-radius:10px") + text_area
+
+
+TEXTEDIT_MENUS = ["File", "Edit", "Format", "View", "Window", "Help"]
+
+
+def plan(paras: list, caret: tuple | None = None, sel: tuple | None = None) -> str:
+    """TextEdit in front with the plan; Safari behind it, hidden."""
+    return page(menubar("TextEdit", TEXTEDIT_MENUS) + te_window(paras, caret, sel) + dock())
+
+
+# ---- Calculator (macOS 26: Basic, no history), in front of TextEdit or Safari
+
+CALC_KEYS = [("⌫", "k-del", "Delete", "g"), ("AC", "k-ac", "All Clear", "g"), ("%", "k-pct", "Percent", "g"), ("÷", "k-div", "Divide", "o"),
+             ("7", "k-7", "7", "d"), ("8", "k-8", "8", "d"), ("9", "k-9", "9", "d"), ("×", "k-mul", "Multiply", "o"),
+             ("4", "k-4", "4", "d"), ("5", "k-5", "5", "d"), ("6", "k-6", "6", "d"), ("−", "k-sub", "Subtract", "o"),
+             ("1", "k-1", "1", "d"), ("2", "k-2", "2", "d"), ("3", "k-3", "3", "d"), ("+", "k-add", "Add", "o"),
+             ("+/−", "k-sign", "Change Sign", "d"), ("0", "k-0", "0", "d"), (".", "k-dot", "Point", "d"), ("=", "k-eq", "Equals", "o")]
+CALC_COLORS = {"g": "#5a5a5e", "d": "#3a3a3c", "o": "#ff9f0a"}
+
+
+def calc26(display: str = "0", expr: str = "") -> str:
+    """Calculator's window. Its display (id display) shows the last sum small above the number."""
+    l, t, r, b = CALC_BOX
+    keys = "".join(f'<div id="{i}" data-ax="button|{lab}" style="width:48px;height:48px;border-radius:50%;background:{CALC_COLORS[c]};'
+                   f'color:#fff;display:grid;place-items:center;font-size:{20 if len(s) < 3 else 15}px">{s}</div>'
+                   for s, i, lab, c in CALC_KEYS)
+    inner = (f'<div style="background:#262628;flex:1;display:flex;flex-direction:column;padding:0 12px 12px">'
+             f'<div style="height:40px;display:flex;align-items:center">{lights26("zoom window")}<div class="grow"></div>'
+             f'<span id="calc-sidebar" data-ax="button|Show Sidebar" class="btn" style="color:#b0b0b5">{svg("sidebar")}</span>'
+             f'<span id="calc-mode" data-ax="button|Mode" class="btn" style="color:#b0b0b5">{svg("grid")}</span></div>'
+             f'<div id="display" style="height:96px;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-end;padding:0 6px 8px;'
+             f'color:#fff;font-family:\'Helvetica Neue\'"><div id="display-expr" style="font-size:17px;color:#98989d;height:22px">{expr}</div>'
+             f'<div id="display-num" style="font-size:46px;font-weight:300;line-height:52px">{display}</div></div>'
+             f'<div style="display:grid;grid-template-columns:repeat(4,48px);gap:8px;justify-content:center">{keys}</div></div>')
+    return window(l, t, r - l, b - t, inner, "border-radius:16px")
+
+
+CALC_MENUS = ["Edit", "View", "Window", "Help"]
+
+
+def calc_over(display: str, expr: str, under: str) -> str:
+    """Calculator in front, showing `display`; under: "plan" (TextEdit with the address pasted in
+    behind it) or "wiki" (Safari's one tab, Wikipedia, behind it)."""
+    back = te_window(PLAN_ADDR) if under == "plan" else safari26_window(["wiki"], "wiki")
+    return page(menubar("Calculator", CALC_MENUS) + behind(back) + calc26(display, expr)
+                + dock(("finder", "safari", "textedit", "calculator")))
+
+
+SCREENS.update({
+    # Safari: the private window with its one tab, then with Google's results in a second tab
+    "safari_pizza_one": safari26(["wiki"], "wiki"),
+    "pizza_two_wiki": safari26(["wiki", "google"], "wiki"),
+    "pizza_newtab": safari26(["wiki", "new"], "new"),
+    "google_address": safari26(["wiki", "google"], "google"),
+    "google_address_wrap": safari26(["wiki", "google"], "google", "wrap"),
+    "google_address_noai": safari26(["wiki", "google"], "google", "noai"),
+    # TextEdit: the plan at the start of each scene (the caret where the scene before left it)
+    "plan_start": plan(PLAN_START, caret=(2, 0)),
+    "plan_addr": plan(PLAN_ADDR, caret=(2, len(ADDRESS))),
+    "plan_24": plan(PLAN_24, caret=(3, len(PLAN_24[3][0]))),
+    "plan_sam": plan(PLAN_SAM, caret=(4, len(PLAN_SAM[4][0]))),
+    "plan_title_sel": plan(PLAN_SAM, sel=(0, 0, len("Pizza night"))),
+    "plan_done": plan(PLAN_DONE, caret=(4, len(PLAN_DONE[4][0]))),
+    # Calculator in front of the plan, and in front of Safari's Wikipedia tab
+    "calc_24": calc_over("24", "96÷4", "plan"),
+    "calc_32": calc_over("32", "96÷3", "plan"),
+    "calc_24_wiki": calc_over("24", "96÷4", "wiki"),
+    "calc_32_wiki": calc_over("32", "96÷3", "wiki"),
+})

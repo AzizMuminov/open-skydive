@@ -1,5 +1,5 @@
 """Client for decision models: TypeSafe's Jev through OpenRouter's decisions endpoint, or any
-server with the same API, such as Ollaya running an open model on this Mac.
+server with the same API, such as llama.cpp's llama-server running an open model on this Mac.
 
 Jev answers typed questions about a `state` (text, JSON, images) instead of writing text:
     noul    yes/no as a probability 0..1
@@ -14,8 +14,8 @@ Jev keeps no memory between calls, so history travels in `state`.
     DECISIONS_MODEL     default typesafe/jev-1.14, pinned (JEV_MODEL works too)
     DECISIONS_KEY       a key for a server other than OpenRouter, if it wants one
     DECISIONS_PICTURES  1 or 0: the model takes screenshots and answers box questions
-                        (default: 1 on OpenRouter, 0 elsewhere; Ollaya's /v1/decisions takes
-                        neither, so a local model picks what to click by name)
+                        (default: 1 on OpenRouter, 0 elsewhere, so a local model picks what
+                        to click by name)
 """
 
 from __future__ import annotations
@@ -32,8 +32,8 @@ import urllib.parse
 from dataclasses import dataclass
 
 OPENROUTER = "https://openrouter.ai/api/v1/decisions"
-LOCAL = "http://127.0.0.1:11435/v1/decisions"  # where Ollaya listens by default
-LOCAL_MODEL = "winnow:e4b"
+LOCAL = "http://127.0.0.1:8080/v1/systemone"  # llama.cpp's llama-server, as the README starts it
+LOCAL_MODEL = "d1-2b"  # Liquid AI's d1-2B; llama-server runs one model and ignores the name
 
 
 def _env(*names: str) -> tuple[str, str]:
@@ -62,8 +62,9 @@ ERRORS = {
     401: "The server wants an API key, or rejected the one sent (set DECISIONS_KEY)",
     402: "The account is out of credits.",
     403: "The key is disabled or over its spending limit.",
-    404: "Nothing at that URL, or no decision model by that name there (the URL ends in "
-         "/v1/decisions on Ollaya, and a model must be downloaded first: ollaya pull {model})",
+    404: "Nothing at that URL, or no decision model called {model} there (llama-server answers "
+         "at /v1/systemone; Ollaya at /v1/decisions, with a model it has downloaded, such as "
+         "--model d1:3b after ollaya pull d1:3b)",
     422: "The decision model can't take this request (too many options in one question, or "
          "too much text, for this model)",
     429: "Rate limited; try again in a moment.",
@@ -71,8 +72,13 @@ ERRORS = {
 # a hosted model's name (provider/model) sent to another server: nothing there is called that
 HOSTED_404 = ("No decision model called {model} there: that is the name of a model on "
               "OpenRouter. Name one this server has with --model or DECISIONS_MODEL (with "
-              "Ollaya, for example --model " + LOCAL_MODEL + ", after ollaya pull " + LOCAL_MODEL +
-              ")")
+              "Ollaya, for example --model d1:3b, after ollaya pull d1:3b)")
+# llama-server turns down with 400 what Ollaya turns down with 422
+LOCAL_ERRORS = {
+    400: "The decision model rejected the request (on llama-server, for example, a question "
+         "with too many options, or with too much text for its batch size: start it with "
+         "bigger -c, -b and -ub, such as 16384)",
+}
 OPENROUTER_ERRORS = {
     401: "The API key was rejected. Check the key stored in the Keychain (or "
          "OPENROUTER_API_KEY).",
@@ -159,14 +165,14 @@ class Jev:
         # for a port number
         self.hostname, self.port = u.hostname, port or (443 if self.https else 80)
         self.path = u.path
-        self.errors = {**ERRORS, **(OPENROUTER_ERRORS if openrouter else {})}
+        self.errors = {**ERRORS, **(OPENROUTER_ERRORS if openrouter else LOCAL_ERRORS)}
         if not openrouter and model.startswith("typesafe/"):
             self.errors[404] = HOSTED_404
         self.errors[404] = self.errors[404].replace("{model}", model)
         pictures = os.environ.get("DECISIONS_PICTURES", "").strip().lower()
         self.sees = openrouter if not pictures else pictures not in ("0", "no", "off")
-        # answers requests side by side (OpenRouter); another server, such as Ollaya on this
-        # Mac, may answer one at a time, so a request sent ahead waits for those before it
+        # answers requests side by side (OpenRouter); another server, such as llama-server on
+        # this Mac, may answer one at a time, so a request sent ahead waits for those before it
         self.parallel = openrouter
         self.conn: http.client.HTTPConnection | None = None
         self.last_ms = 0.0
@@ -211,7 +217,7 @@ class Jev:
                 self._drop()
                 if attempt:
                     raise DecisionError(f"Could not reach {self.host}." + (
-                        "" if self.https else " Is the decision server running (ollaya serve)?"))
+                        "" if self.https else " Is the decision server (llama-server) running?"))
             except ValueError:  # http.client refused a header or the URL; its message holds the key
                 self._drop()
                 raise DecisionError("The request could not be sent: check the API key and "

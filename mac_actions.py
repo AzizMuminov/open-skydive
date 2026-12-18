@@ -16,10 +16,12 @@ import json
 import math
 import os
 import plistlib
+import queue
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -163,15 +165,44 @@ def _dialog(el, kind: str) -> str:
                        name(_get(el, "AXCancelButton")))
 
 
+def windows_behind(pid: int | None, limit: int = 8) -> list[str]:
+    """The other apps with a window on screen (pid's app aside), front to back: names only,
+    never window titles. Where a tab or document the user names may be when it isn't in front:
+    an app that is hidden or only has minimized windows has none on screen."""
+    try:
+        wins = Quartz.CGWindowListCopyWindowInfo(
+            Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements,
+            Quartz.kCGNullWindowID) or []
+    except Exception:
+        return []
+    out: list[str] = []
+    for w in wins:
+        try:
+            b = w.get("kCGWindowBounds") or {}
+            if int(w.get("kCGWindowLayer", 1) or 0) != 0 or w.get("kCGWindowOwnerPID") == pid \
+                    or float(w.get("kCGWindowAlpha", 1) or 0) == 0 \
+                    or float(b.get("Width", 0)) < 100 or float(b.get("Height", 0)) < 100:
+                continue  # menus, panels, overlays and tiny windows; the app in front
+        except (TypeError, ValueError):
+            continue
+        name = str(w.get("kCGWindowOwnerName") or "")
+        if name and name not in out:
+            out.append(name)
+    return out[:limit]
+
+
 def app_context() -> dict:
     """What the app in front says about itself that a list of names on screen can't: its
     window's title, the selected text or items, and a dialog or sheet in front with what Return
-    and Escape press. It goes with every request, so the decision model knows these without
-    seeing the screenshot."""
+    and Escape press; and which other apps have windows on screen behind it. It goes with every
+    request, so the decision model knows these without seeing the screenshot."""
     pid = front_pid()
     if pid is None:
         return {}
     out: dict = {}
+    behind = windows_behind(pid)
+    if behind:
+        out["other_windows_on_screen"] = behind
     try:
         app = AX.AXUIElementCreateApplication(pid)
         win = _get(app, "AXFocusedWindow") or _get(app, "AXMainWindow")
@@ -394,9 +425,26 @@ def screenshot(max_px: int = SHOT_PX) -> Shot:
         os.remove(path)
 
 
+def _in_memory(img):
+    """The picture's pixels, decoded now and kept in memory. An image read from a file is
+    decoded lazily, and macOS may drop the decoded pixels when memory is short; screenshot()
+    deletes its file straight away, so decoding it again later (for text recognition) gave a
+    plain grey picture. Falls back to the image as it is if its pixels cannot be copied."""
+    data = Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(img)) if img else None
+    if not data:
+        return img
+    copy = Quartz.CGImageCreate(
+        Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img),
+        Quartz.CGImageGetBitsPerComponent(img), Quartz.CGImageGetBitsPerPixel(img),
+        Quartz.CGImageGetBytesPerRow(img), Quartz.CGImageGetColorSpace(img),
+        Quartz.CGImageGetBitmapInfo(img), Quartz.CGDataProviderCreateWithCFData(data),
+        None, False, Quartz.kCGRenderingIntentDefault)
+    return copy or img
+
+
 def load_shot(path: str, max_px: int = SHOT_PX) -> Shot:
     src = Quartz.CGImageSourceCreateWithURL(Foundation.NSURL.fileURLWithPath_(path), None)
-    full = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
+    full = _in_memory(Quartz.CGImageSourceCreateImageAtIndex(src, 0, None))
     b64, w, h = _jpeg(full, max_px)
     b = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
     return Shot(full, b64, w, h, (b.origin.x, b.origin.y, b.size.width, b.size.height))
@@ -559,6 +607,150 @@ def pointer(shot: Shot) -> tuple[float, float] | None:
     if not (-0.005 <= fx <= 1.005 and -0.005 <= fy <= 1.005):
         return None
     return min(1.0, max(0.0, fx)), min(1.0, max(0.0, fy))
+
+
+# ---------------------------------------------------------------- sounds
+# A short, quiet sound tells the user what the agent does without looking: "acting" when
+# a command's first step starts, "waiting" when a step that can't be taken back waits for a
+# spoken yes (and again when what was said next was not a yes, a no or a new command), "not
+# understood" when it heard a command but did nothing for it, not sure what to do or how (also
+# when it understood but could not act: a dimmed menu command, a thing it can't see).
+# SKYDIVE_SOUNDS=off (or agent.py --no-sounds) leaves them out; SKYDIVE_SOUNDS=silent plays none
+# but lets the agent print its "(sound: ...)" lines, for a recording that adds the sounds later.
+
+# "acting" is the project's own soft swoosh (tools/make_sounds.py), or macOS's Tink without it
+SWOOSH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sounds", "swoosh.wav")
+SOUNDS = {"acting": SWOOSH if os.path.isfile(SWOOSH)               # a soft swoosh, 0.42 s
+                    else "/System/Library/Sounds/Tink.aiff",       # (a light tick, 0.56 s)
+          "waiting": "/System/Library/Sounds/Bottle.aiff",        # a hollow pop, 0.77 s
+          "not understood": "/System/Library/Sounds/Basso.aiff"}  # a low thud, 0.77 s
+SOUND_VOLUME = 0.4
+REPEAT_S = 0.5  # the same sound asked for again this soon isn't played again: two commands
+#                 said together start acting a moment apart, and get one swoosh, not a cut-off two
+
+
+def sounds_on() -> bool:
+    return os.environ.get("SKYDIVE_SOUNDS", "").strip().lower() not in ("off", "0", "no")
+
+
+def sounds_silent() -> bool:
+    return os.environ.get("SKYDIVE_SOUNDS", "").strip().lower() == "silent"
+
+
+def _nssound(path: str):
+    import AppKit
+    return AppKit.NSSound.alloc().initWithContentsOfFile_byReference_(path, True)
+
+
+class _Player:
+    """Plays SOUNDS with AppKit's NSSound on a thread of its own, so a call never waits for the
+    audio (the first play can take a moment to set up the output). A sound is loaded on the
+    caller's thread the first time it is asked for, so that a missing file is known at once.
+    `load` makes an NSSound from a path (a test passes a stand-in that plays nothing); `clock`
+    tells the time, in seconds."""
+
+    def __init__(self, load=_nssound, clock=time.monotonic) -> None:
+        self.load, self.clock = load, clock
+        self.lock = threading.Lock()
+        self.loaded: dict = {}  # kind: its NSSound, or why it could not load (not tried again)
+        self.queue: queue.SimpleQueue | None = None
+        # a failure on the player's thread: noted at the next call, and no sound is handed over
+        # after it, so that no "(sound: ...)" line names a sound that isn't heard
+        self.failed: str | None = None
+        self.noted = False
+        self.asked: dict = {}  # kind: when it was last played
+        self.out = 0           # sounds handed to the player's thread, not started yet
+        self.until = 0.0       # when the sound started last ends (clock)
+
+    def play(self, kind: str) -> bool:
+        """True if the sound was handed to the player (or would have been, with
+        SKYDIVE_SOUNDS=silent). Never raises."""
+        try:
+            if not sounds_on() or kind not in SOUNDS:
+                return False
+            with self.lock:
+                if self.failed:
+                    self.note(self.failed)
+                    return False
+                now = self.clock()
+                if now - self.asked.get(kind, now - REPEAT_S) < REPEAT_S:
+                    return False  # it is still playing
+                self.asked[kind] = now
+                if sounds_silent():
+                    return True
+                s = self.loaded.get(kind)
+                if s is None:
+                    try:
+                        s = self.load(SOUNDS[kind])
+                        if s is None:
+                            raise OSError(f"can't read {SOUNDS[kind]}")
+                        s.setVolume_(SOUND_VOLUME)
+                    except Exception as e:
+                        s = e
+                    self.loaded[kind] = s
+                if isinstance(s, Exception):
+                    self.note(s)
+                    return False
+                if self.queue is None:  # (kept only once its thread has started)
+                    q: queue.SimpleQueue = queue.SimpleQueue()
+                    threading.Thread(target=self._run, args=(q,), name="sounds",
+                                     daemon=True).start()
+                    self.queue = q
+                self.out += 1
+            self.queue.put(s)
+            return True
+        except Exception as e:  # a sound must never stop a command
+            self.note(e)
+            return False
+
+    def _run(self, q: queue.SimpleQueue) -> None:
+        import objc  # (PyObjC, loaded already: Foundation and Quartz come with it)
+        while True:
+            s = q.get()
+            took, failed = 0.0, None
+            try:
+                with objc.autorelease_pool():  # this thread has none of its own
+                    s.stop()  # a sound still playing starts again (play() alone would refuse)
+                    if not s.play():
+                        raise RuntimeError("NSSound did not play")
+                    took = float(s.duration())
+            except Exception as e:  # noted at the next call, on its caller's thread
+                failed = str(e) or type(e).__name__
+            with self.lock:
+                self.out -= 1
+                self.until = max(self.until, self.clock() + took)
+                self.failed = self.failed or failed
+
+    def wait(self, timeout: float) -> None:
+        """Waits until the sounds handed over have played, at most `timeout` s."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            with self.lock:
+                if not self.out and self.clock() >= self.until:
+                    return
+            time.sleep(0.02)
+
+    def note(self, e) -> None:
+        """Says once that sounds fail, on the caller's thread (so never after the agent's
+        "Listening...")."""
+        if not self.noted:
+            self.noted = True
+            print(f"    (no sounds: {str(e) or type(e).__name__})", file=sys.stderr)
+
+
+_PLAYER = _Player()
+
+
+def sound(kind: str) -> bool:
+    """Play one of SOUNDS ("acting", "waiting", "not understood") without waiting for it, from
+    any thread. False when sounds are off (SKYDIVE_SOUNDS=off), it can't play, or the same
+    sound was played less than REPEAT_S ago. Never raises: a failure is noted once."""
+    return _PLAYER.play(kind)
+
+
+def wait_sounds(timeout: float = 2.0) -> None:
+    """Waits, at most `timeout` s, until the sounds played have ended (an exit cuts one off)."""
+    _PLAYER.wait(timeout)
 
 
 # ---------------------------------------------------------------- keyboard
@@ -776,6 +968,42 @@ def ink(img, box) -> tuple[float, float, float] | None:
     if sum(abs(far[-1][k] - bg[k]) for k in range(3)) < 60:
         return None  # hardly any writing here
     return tuple(sum(c[k] for c in far) / len(far) / 255 for k in range(3))
+
+
+def ink_gaps(img, box, contrast: int = 120) -> list[tuple[float, float]] | None:
+    """The gaps between pieces of writing in part of a picture (box as fractions of it): each
+    run of columns with no writing that has writing on both sides, as (left, right) fractions of
+    the picture's width, left to right. Text recognition's word boxes can be a few points off;
+    the gaps say where letters really end and begin. None if the part can't be read."""
+    W, H = Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img)
+    l, t, r, b = box
+    x0, y0 = max(0, int(l * W)), max(0, int(t * H))
+    x1, y1 = min(W, int(math.ceil(r * W))), min(H, int(math.ceil(b * H)))
+    w, h = x1 - x0, y1 - y0
+    if w < 3 or h < 3 or w * h > 200_000:
+        return None
+    part = Quartz.CGImageCreateWithImageInRect(img, Quartz.CGRectMake(x0, y0, w, h))
+    if part is None:
+        return None
+    buf = bytearray(w * h * 4)
+    ctx = Quartz.CGBitmapContextCreate(buf, w, h, 8, w * 4, Quartz.CGColorSpaceCreateDeviceRGB(),
+                                       Quartz.kCGImageAlphaPremultipliedLast)
+    if ctx is None:
+        return None
+    Quartz.CGContextDrawImage(ctx, Quartz.CGRectMake(0, 0, w, h), part)
+    rim = list(range(0, w * 4, 4)) + list(range((h - 1) * w * 4, h * w * 4, 4))  # top, bottom rows
+    edge = [tuple(buf[i:i + 3]) for i in rim]  # mostly background: its colour is their median
+    bg = tuple(sorted(c[k] for c in edge)[len(edge) // 2] for k in range(3))
+    inked = [any(abs(buf[i] - bg[0]) + abs(buf[i + 1] - bg[1]) + abs(buf[i + 2] - bg[2]) > contrast
+                 for i in range(x * 4, w * h * 4, w * 4)) for x in range(w)]
+    gaps, start = [], None
+    for x, on in enumerate(inked):
+        if not on and start is None and x and inked[x - 1]:
+            start = x
+        elif on and start is not None:
+            gaps.append(((x0 + start) / W, (x0 + x) / W))
+            start = None
+    return gaps
 
 
 def ui_elements(budget: float = 0.15, limit: int = 150) -> list[Element]:

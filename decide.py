@@ -13,14 +13,15 @@ Jev keeps no memory between calls, so history travels in `state`.
                         OpenRouter is always reached over HTTPS, whatever the URL says
     DECISIONS_MODEL     default typesafe/jev-1.14, pinned (JEV_MODEL works too)
     DECISIONS_KEY       a key for a server other than OpenRouter, if it wants one
-    DECISIONS_PICTURES  1 or 0: the model takes screenshots and answers box questions
-                        (default: 1 on OpenRouter, 0 elsewhere, so a local model picks what
-                        to click by name)
+    DECISIONS_PICTURES  1 or 0: the model takes screenshots (default: 1 on OpenRouter, 0
+                        elsewhere, so a local model picks what to click by name); of the
+                        models on OpenRouter, only Jev also answers box questions
 """
 
 from __future__ import annotations
 
 import copy
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -147,6 +148,47 @@ class Image:
     height: int
 
 
+def picture_ref(img: Image) -> str:
+    """The name a picture goes by in a request, made from its bytes: no text contains it by
+    accident."""
+    return "img-" + hashlib.sha256(img.jpeg_b64.encode()).hexdigest()[:24]
+
+
+def place(state: dict, refs: dict[str, str], listed: bool):
+    """The state to send, with each picture in it once. The API reads a picture wherever its
+    name appears in the request, even inside other words, and Jev takes it again for every
+    mention: under its old name, `screen`, a screenshot went in about 31 times (every
+    "screen", even inside "screenshot"). So a picture goes by a name no text contains (`refs`:
+    its field -> picture_ref). Jev reads it in the field's caption, in place of the field's
+    name in backticks, and once more in each question about it (named; ask says why). Every
+    other model on OpenRouter reads a picture only as a whole item of a top-level state list
+    (`listed`): [the rest of the state, caption, picture]."""
+    if listed:
+        items: list = [{k: v for k, v in state.items() if k not in refs}]
+        for field, ref in refs.items():
+            items += [state.get(field) or f"`{field}`", ref]
+        return items
+    out = dict(state)
+    for field, ref in refs.items():
+        caption, mark = out.get(field), f"`{field}`"
+        out[field] = (caption.replace(mark, f"`{ref}`", 1)
+                      if isinstance(caption, str) and mark in caption else ref)
+    return out
+
+
+def named(question: dict, refs: dict[str, str]) -> dict:
+    """`question` with the first mention of each picture's field in its instructions
+    ("`screen`") by the picture's name instead (`refs`, as in place): a new dict, or the same
+    one if it names none. Option descriptions and later mentions keep the field's name."""
+    text = question.get("instructions")
+    if not isinstance(text, str):
+        return question
+    new = text
+    for field, ref in refs.items():
+        new = new.replace(f"`{field}`", f"`{ref}`", 1)
+    return question if new == text else {**question, "instructions": new}
+
+
 class Jev:
     """Jev, or another model behind the same decisions API (`url`, `model`)."""
 
@@ -171,6 +213,11 @@ class Jev:
         self.errors[404] = self.errors[404].replace("{model}", model)
         pictures = os.environ.get("DECISIONS_PICTURES", "").strip().lower()
         self.sees = openrouter if not pictures else pictures not in ("0", "no", "off")
+        # Jev (TypeSafe) reads a picture wherever the request names it, and answers box
+        # questions; every other model on OpenRouter reads a picture only as a whole item of a
+        # top-level state list, and answers no box questions
+        self.listed = openrouter and not model.startswith(("typesafe/", "~typesafe/"))
+        self.boxes = self.sees and not self.listed
         # answers requests side by side (OpenRouter); another server, such as llama-server on
         # this Mac, may answer one at a time, so a request sent ahead waits for those before it
         self.parallel = openrouter
@@ -232,11 +279,22 @@ class Jev:
     close = _drop  # close the connection; the next request opens one again
 
     def ask(self, state, questions: dict, images: dict[str, Image] | None = None) -> dict:
-        """Ask all `questions` at once; returns {name: answer}. Images are referenced by
-        name in backticks (e.g. `screen`) inside the state or a question."""
-        if not self.sees:  # a model without pictures: no screenshot, no box questions
+        """Ask all `questions` at once; returns {name: answer}. A picture in `images` goes by
+        the name of the state field that holds its caption, and the caption and the questions
+        name that field in backticks: {"screen": "`screen` is a screenshot of ..."}, "In
+        `screen`: ...". The picture goes in once in the state (place), and for Jev once more in
+        each question that names its field, at the first mention. With the state's copy alone,
+        Jev 1.14 answered box questions and picked actions worse: 331 of the 345 test cases
+        (average of 3 runs), against 337 with the old layout's ~31 copies. With the questions'
+        copies: 335, and picture requests as fast as with one copy (median 162 ms against
+        253 ms for the old layout, 60 test cases one at a time). Other models read a picture
+        only as a whole item of the state list, so their questions stay as they are."""
+        if not self.sees:  # a model without pictures: no screenshot
             images = None
+        if not self.boxes:  # nor box questions, which only Jev answers
             questions = {k: v for k, v in questions.items() if v.get("type") != "box"}
+            if not questions:
+                return {}
         body = {"model": self.model, "state": state, "questions": questions}
         if images:
             for name, img in images.items():
@@ -244,7 +302,11 @@ class Jev:
                         and MIN_IMAGE_PX <= img.height <= MAX_IMAGE_PX):
                     raise DecisionError(f"Image {name} is {img.width}x{img.height}; Jev needs "
                                         f"{MIN_IMAGE_PX}-{MAX_IMAGE_PX} px sides.")
-            body["assets"] = {n: {"format": "jpeg", "data_base64": i.jpeg_b64}
+            refs = {n: picture_ref(i) for n, i in images.items()}
+            body["state"] = place(state, refs, self.listed)
+            if not self.listed:  # Jev: once more in each question about it
+                body["questions"] = {k: named(q, refs) for k, q in questions.items()}
+            body["assets"] = {refs[n]: {"format": "jpeg", "data_base64": i.jpeg_b64}
                               for n, i in images.items()}
         t = time.time()
         status, raw = self._post(json.dumps(body).encode())

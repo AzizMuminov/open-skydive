@@ -492,7 +492,7 @@ Looked at on 18 December 2026:
 | `DECISIONS_MODEL` (or `JEV_MODEL`) | `typesafe/jev-1.14`; `d1-2b` with `--local` (llama-server ignores the name) | The decision model |
 | `DECISIONS_URL` (or `JEV_URL`) | `https://openrouter.ai/api/v1/decisions`; `http://127.0.0.1:8080/v1/systemone` with `--local` | Another server with the same API (with `--local`, one on this Mac). OpenRouter is always reached over HTTPS |
 | `DECISIONS_KEY` | not set | A key for a server other than OpenRouter, if it wants one |
-| `DECISIONS_PICTURES` | `1` on OpenRouter, `0` elsewhere | Whether the model gets screenshots and box questions |
+| `DECISIONS_PICTURES` | `1` on OpenRouter, `0` elsewhere | Whether the model gets screenshots; of the models on OpenRouter, only Jev also gets box questions |
 | `WHISPER_MODEL` | `mlx-community/whisper-base-mlx` | The speech model. `mlx-community/whisper-small-mlx` is more accurate but about 3x slower |
 | `WHISPER_LANGUAGE` | `en` | The language to transcribe. Another code, such as `de`, transcribes that language |
 | `EARLY_S` | `0.2` | Seconds of quiet before Whisper writes down what you said and the first request goes out |

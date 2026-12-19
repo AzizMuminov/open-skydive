@@ -224,7 +224,7 @@ class StandIn(decide.Jev):
 
     def __init__(self):
         super().__init__("", url="http://localhost:9/v1/decisions", model="stand-in")
-        self.sees = True  # asked what Jev is asked
+        self.sees = self.boxes = True  # asked what Jev is asked
         self.parallel = True  # answers requests side by side, as Jev on OpenRouter does
         self.calls: list[dict] = []  # shared with its clones
         self.slow: dict[str, float] = {}

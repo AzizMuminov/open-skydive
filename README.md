@@ -108,11 +108,11 @@ All commands: [docs/commands.md](docs/commands.md)
 Jev 1.14 on OpenRouter is the default. To use another model on OpenRouter:
 
 ```bash
-DECISIONS_PICTURES=0 .venv/bin/python agent.py --voice --model google/gemini-decision-2
+.venv/bin/python agent.py --voice --model google/gemini-decision-2
 ```
 
-Screenshot steps work only with Jev so far, so `DECISIONS_PICTURES=0` turns them off; a target with
-no name, such as some icons, then can't be clicked.
+Other models get screenshots too, but only Jev can point at a spot in one, so they pick what to
+click by name: a target with no name, such as some icons, can't be clicked.
 
 ### Local mode
 

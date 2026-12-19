@@ -2003,11 +2003,11 @@ class Brain:
         """Where to scroll when the user didn't say where. A scroll moves what is under the
         pointer, and the middle of the window can be a map (which zooms instead), a video or a
         panel that scrolls on its own, which only the picture shows: Jev looks at the screen and
-        boxes a spot in the part that should move. The window's middle if it can't see the
-        picture or boxes nothing."""
+        boxes a spot in the part that should move. The window's middle if the model answers no
+        box questions (only Jev does) or boxes nothing."""
         mid = ((shot.window[0] + shot.window[2]) / 2, (shot.window[1] + shot.window[3]) / 2) \
             if getattr(shot, "window", None) else (0.5, 0.5)
-        if not self.jev.sees:
+        if not self.jev.boxes:
             return mid
         try:
             a = self.jev.ask(
@@ -3145,7 +3145,9 @@ def main() -> None:
     brain = Brain(jev, log)
     mac_actions.show_pointer()  # the big gold arrow: the agent's own pointer
     print(f"Decision model: {model}" + ("" if decide.on_openrouter(url) else f" at {jev.host}")
-          + ("" if jev.sees else " (it gets no screenshots: it picks what to click by name)"))
+          + (" (it gets no screenshots: it picks what to click by name)" if not jev.sees else
+             "" if jev.boxes else " (it can't point at a spot in a screenshot: it picks what to "
+             "click by name)"))
     if log.dir:
         print(f"Saving screenshots and decisions to logs/{log.dir.rsplit('/', 1)[-1]}/ "
               "(AGENT_LOG=0 turns this off)")

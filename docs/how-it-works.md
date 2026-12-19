@@ -170,24 +170,38 @@ each with a comment.
 ### On a real Mac
 
 From the [demo](demo.mp4), recorded on 18 Dec 2026 on a MacBook with Jev over OpenRouter, in
-one take. "Done" is from the end of your speech to the agent's last action for that line;
-most of it is the clicking, typing and app switching you watch, not waiting for the model.
-The model took 0.13 to 1.6 s per step, with a median of 0.19 s.
+one take. "First action" is from the end of your speech to the start of the agent's first action
+for that line, and "Done" to the end of its last; most of "Done" is the clicking, typing and app
+switching you watch, not waiting for the model. The model took 0.13 to 1.6 s per step, with a
+median of 0.19 s. The answers to the early request are reused only when a sentence holds one
+command (with several, they mix the commands up), so a sentence with two commands waits for at
+least one more request before its first action; so does a first step that must see the screen,
+as the screenshot goes in a second request.
 
-| You say | Steps | Done after you stop talking |
-|---|---|---|
-| "Search the web for the address of Juliana's Pizza in Brooklyn." | 1 | 1.5 s |
-| "Copy the address and paste it into TextEdit without the formatting." | 4 | 6.2 s |
-| "Close the Google tab, then work out 96 divided by 3, no wait, 96 divided by 4." | 3 | 6.2 s |
-| "Copy the result and paste it at the end of my TextEdit doc." | 4 | 5.6 s |
-| "On a new line, type Sam brings the drinks." | 2 | 1.7 s |
-| "Make the title bold and center it." | 3 | 4.4 s |
-| "Stop listening." | | 0.7 s |
+| You say | Steps | First action | Done |
+|---|---|---|---|
+| "Search the web for the address of Juliana's Pizza in Brooklyn." | 1 | 0.8 s | 1.5 s |
+| "Copy the address and paste it into TextEdit without the formatting." | 4 | 1.7 s | 6.2 s |
+| "Close the Google tab, then work out 96 divided by 3, no wait, 96 divided by 4." | 3 | 1.3 s | 6.2 s |
+| "Copy the result and paste it at the end of my TextEdit doc." | 4 | 1.2 s | 5.6 s |
+| "On a new line, type Sam brings the drinks." | 2 | 0.7 s | 1.7 s |
+| "Make the title bold and center it." | 3 | 2.1 s | 4.4 s |
+| "Stop listening." | | | 0.7 s |
 
-Replayed as an offline test, the same seven commands cost US$0.016 to 0.017 on OpenRouter; real
-screens hold more text, which brings a command to about US$0.003.
+Replayed as offline tests, the same seven commands cost US$0.013 on OpenRouter, US$0.0019 a
+command (US$0.016 before commit 5fabc2f, which stopped Jev from taking each screenshot about 31
+times a request). Real screens hold more text: adding the US$0.0007 a command that the earlier
+estimate of US$0.003 allowed for it gives about US$0.0026, an estimate, not a measurement. It
+leaves out early requests that go unused, which are billed too (about US$0.0004 each on rendered
+screens, about US$0.0006 on real ones). Jev costs the same per token on OpenRouter as on
+TypeSafe's own API (Jev 1.14: US$0.042 per million input tokens; output is free, and screenshots
+count as input tokens).
 
 ### On the offline tests
+
+On 18 December 2026, with commit 5fabc2f, the main suite had 345 cases: Jev 1.14 passed 336, 335
+and 334 of them in 3 runs (97%), and Gemini Decision 2 passed 331 in one run. The measurements
+below are from 17 December, when the main suite had 301 cases.
 
 Measured on 2026-12-17 with the real Jev (`typesafe/jev-1.14`) over OpenRouter, on the offline
 tests, for the mouse-first version (commit f7d9ba3) and the version before it (commit 19b1858),
@@ -211,8 +225,10 @@ A test command is one case: what you say, sometimes with several commands in it.
 From the end of speech to the decision, on recorded speech (`tests/check_voice.py --jev -n 3`):
 a median of 0.51 s on 5 of 6 recordings, against 0.85 to 1.24 s without the first request at
 0.2 s. As 0.5 s of that is the pause it waits for, the answer was ready when you stopped
-talking. A drag, which needs the screenshot, took 1.37 s. Sometimes an early request gets no
-answer, and is asked again 2 s after the pause.
+talking. A drag, which needs the screenshot, took 1.37 s. In an earlier run of the same kind
+(17 December, earlier code, 6 recordings 3 times each), the first action was handed to the
+simulated desktop a median of 0.71 s after speech ended (0.51 to 0.94 s). Sometimes an early
+request gets no answer, and is asked again 2 s after the pause.
 
 The misses in the main suite: typing into a field that already has text adds to it instead of
 replacing it ("put lunch on friday in the subject"), "close the one you just opened" after a

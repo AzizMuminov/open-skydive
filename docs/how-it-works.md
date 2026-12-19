@@ -172,7 +172,7 @@ each with a comment.
 From the [demo](demo.mp4), recorded on 18 Dec 2026 on a MacBook with Jev over OpenRouter, in
 one take. "Done" is from the end of your speech to the agent's last action for that line;
 most of it is the clicking, typing and app switching you watch, not waiting for the model.
-The model's 22 answers took 0.13 to 1.6 s each, with a median of 0.19 s.
+The model took 0.13 to 1.6 s per step, with a median of 0.19 s.
 
 | You say | Steps | Done after you stop talking |
 |---|---|---|
@@ -184,7 +184,8 @@ The model's 22 answers took 0.13 to 1.6 s each, with a median of 0.19 s.
 | "Make the title bold and center it." | 3 | 4.4 s |
 | "Stop listening." | | 0.7 s |
 
-The seven commands used about 8 US cents of OpenRouter credit.
+Replayed as an offline test, the same seven commands cost US$0.016 to 0.017 on OpenRouter; real
+screens hold more text, which brings a command to about US$0.003.
 
 ### On the offline tests
 

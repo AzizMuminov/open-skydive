@@ -1,158 +1,190 @@
 # Open Skydive
 
-**Talk to your Mac. Watch it do the work.**
+Open Skydive is a voice-control agent for macOS. It transcribes speech on the Mac with Whisper,
+asks a decision model typed questions about each step (is this a command, which app, which
+element on screen, which menu command, what to type), and carries out the answers with the
+mouse and keyboard in the foreground.
 
-Say what you want in plain words, and Open Skydive does it in the apps you already use, right
-in front of you: it clicks, picks menu commands and types, with a big gold pointer so you can
-follow every step. Run it with TypeSafe's Jev in the cloud for about a cent a command, or try
-it **free and private** with an open decision model on your own Mac (that part is new:
-[what to expect](#run-it-free-on-your-mac)).
+The default decision model is TypeSafe's Jev, through OpenRouter, at about US$0.003 per command.
+An open model can run on the Mac with llama.cpp instead, with no API key and no cost per
+command; this local mode has not been tested with a real model yet. Open Skydive is a
+prototype.
 
 [![Open Skydive on a real Mac: asked by voice, it searches the web for a pizza place's address, then copies just the address into TextEdit](docs/demo.gif)](docs/demo.mp4)
 
-*Recorded on a real Mac in one take on 18 December 2026: the real screen, real apps, and the
-agent's real decisions (with Jev). The spoken lines are text-to-speech clips fed in as
-microphone audio. Still pauses between commands are shortened; every action plays at real
-speed. Click the picture for the full 67-second video with sound.*
+*Recorded in one take on a real Mac on 18 December 2026, with Jev: the real screen, apps and
+decisions. The spoken commands are text-to-speech clips fed in as microphone audio. Pauses
+between commands are shortened; actions play at real speed. Full video with sound (67 s):
+[docs/demo.mp4](docs/demo.mp4).*
 
-## In the video
+## Demo
 
-| You say | Open Skydive | Done after you stop talking |
+| Spoken command | Result | End of speech to last action |
 |---|---|---|
-| "Search the web for the address of Juliana's Pizza in Brooklyn." | Opens Google's results in a new Safari tab | 1.5 s |
-| "Copy the address and paste it into TextEdit without the formatting." | Selects just the address in Google's answer, copies it, switches to TextEdit and pastes it as plain text | 6.2 s |
-| "Close the Google tab, then work out 96 divided by 3, no wait, 96 divided by 4." | Closes the tab, then works out 96 ÷ 4 in Calculator: it caught the change of mind | 6.2 s |
-| "Copy the result and paste it at the end of my TextEdit doc." | Copies 24 from Calculator and pastes it at the end of the document | 5.6 s |
-| "On a new line, type Sam brings the drinks." | Starts a new line and types it | 1.7 s |
-| "Make the title bold and center it." | Selects the title, then Format > Font > Bold and Format > Text > Center | 4.4 s |
-| "Stop listening." | Stops | 0.7 s |
+| "Search the web for the address of Juliana's Pizza in Brooklyn." | Opened Google's results in a new Safari tab | 1.5 s |
+| "Copy the address and paste it into TextEdit without the formatting." | Selected the address in Google's answer, copied it, switched to TextEdit and pasted it as plain text | 6.2 s |
+| "Close the Google tab, then work out 96 divided by 3, no wait, 96 divided by 4." | Closed the tab, then computed 96 ÷ 4 in Calculator | 6.2 s |
+| "Copy the result and paste it at the end of my TextEdit doc." | Copied 24 from Calculator and pasted it at the end of the document | 5.6 s |
+| "On a new line, type Sam brings the drinks." | Started a new line and typed the text | 1.7 s |
+| "Make the title bold and center it." | Selected the title, then Format > Font > Bold and Format > Text > Center | 4.4 s |
+| "Stop listening." | Stopped | 0.7 s |
 
-The times run to the last click or keystroke, so they include the moving, clicking and typing
-you watch. The model's own answers took a median of 0.19 s each. All seven commands together
-cost about 8 US cents on OpenRouter.
+The times include pointer movement, clicks, typing and app switching. The model took a median
+of 0.19 s per step.
 
-## Why you'll like it
+## How it works
 
-- **It works in the apps you already use.** Safari, Chrome, Finder, Mail, Notes, TextEdit,
-  Calculator, System Settings and other apps with standard menus and buttons. It reads them
-  the way a screen reader does, so there is nothing to install in them.
-- **You see every step.** Nothing happens behind your back: it clicks, picks menu commands
-  and types in front of you, and the gold pointer glides to each spot first.
-- **Talk the way you talk.** Several commands in one breath, a change of mind halfway ("no
-  wait, 96 divided by 4"), "this", "that" and "here". It ignores chatter like "um, let me
-  think".
-- **Quick.** It reads the screen while you talk and asks the model at your first short
-  pause. With Jev, it acts about half a second after you stop.
-- **It asks before anything it can't undo.** Sending a message, deleting files for good,
-  buying something: it waits for your spoken "yes".
-- **Little sounds, no chatter.** A soft swoosh when it starts acting, a pop when it waits
-  for your yes, a thud when it can't act on what it heard. It never talks back.
-- **Free and private, if you like.** With an open decision model on your Mac there is no
-  account, no key and no bill, and nothing you say or see leaves your computer. Speech
-  recognition runs on your Mac either way. Local mode is new and hasn't been tried with a
-  real model yet: [what to expect](#run-it-free-on-your-mac).
+For each step, Open Skydive sends the decision model one request: a text description of the
+current state (what was said, the last few commands, what is on screen) and a set of typed
+questions (choice, yes/no, score). The options of each question come from the Mac itself: the
+running and installed apps, the front app's menu commands, and the elements on screen, read
+through the macOS accessibility API (buttons, links, lines of text). The agent can therefore
+only pick targets that exist. A screenshot is added only when a step has to locate something
+visually.
 
-## How it's different
-
-Most AI assistants either chat with you or work out of sight. Open Skydive asks a *decision
-model* a handful of quick multiple-choice questions for each step (is this a command? which
-app? which button on screen? which menu command?), and every app, button and menu command it
-can pick comes from your own screen, menus and apps. So it can only pick things that are
-really there, and Jev answers in a fraction of a second. The same questions can go to an open
-model on your own computer instead. There is no chat model and there are no keyword rules:
-the only words it knows by heart are the four that end it ("quit", "exit", "stop
-listening", "goodbye").
+There is no chat model and no keyword matching. The only fixed phrases are the four that end
+the session: "quit", "exit", "stop listening" and "goodbye".
 
 ```mermaid
 flowchart LR
-    A(["You speak"]) --> B["Whisper writes it down,<br/>on your Mac"]
-    B --> C["The decision model answers quick<br/>multiple-choice questions: which app,<br/>which button, which menu command"]
-    C --> D["Open Skydive acts in front of you:<br/>a click, a menu command or typing"]
+    A(["Speech"]) --> B["Whisper, on the Mac"]
+    B --> C["Decision model answers typed questions:<br/>a command? which app? which element?<br/>which menu command?"]
+    C --> D["Action in the foreground:<br/>a click, a menu command or typing"]
     D --> E{"Done?"}
-    E -->|"not yet: look again"| C
-    E -->|"yes"| F(["Listens for the next command"])
+    E -->|"no: read the screen again"| C
+    E -->|"yes"| F(["Listen for the next command"])
 ```
 
-## Things you can say
+The questions, the request flow and the timing: [docs/how-it-works.md](docs/how-it-works.md).
 
-| You say | Open Skydive |
+## Features
+
+- Works with standard macOS apps through the accessibility API: Safari, Chrome, Finder, Mail,
+  Notes, TextEdit, Calculator, System Settings and other apps with standard menus and
+  controls. Nothing is installed in the apps.
+- Acts in the foreground. A gold overlay pointer moves to each target before the click.
+- Handles several commands in one utterance, corrections ("96 divided by 3, no wait, 96
+  divided by 4") and references such as "this", "that" and "here". Filler such as "um, let me
+  think" is ignored.
+- Sends a first request after 0.2 s of silence and acts after 0.5 s. With Jev, the decision
+  was ready by then on 5 of 6 recorded commands (median 0.51 s from the end of speech).
+- Asks for a spoken "yes" before actions that can't be undone: sending a message, deleting
+  permanently, buying.
+- Gives sound cues instead of speech: a swoosh when it starts acting, a pop when it waits for
+  a "yes", a thud when it can't act on what it heard.
+
+## Comparison with similar projects
+
+OpenAI's Skydive, in the ChatGPT desktop app since 14 December 2026, is closed source. Many
+open-source projects with a similar aim have appeared;
+[awesome-skydive-alternatives](https://github.com/manuelpaulo/awesome-skydive-alternatives)
+indexes about 255 related repositories. The table covers projects that publish speed or cost
+figures, chosen from the most-starred ones on 18 December 2026. Each project measured on its own
+machines, tasks and clocks, and apart from airglide's test of itself against Freefall, no
+benchmark has compared them, so the figures are rough guides only.
+
+| Project | Decides with | Speed, as published | Cost, as published |
+|---|---|---|---|
+| Open Skydive | Jev: one request per step, and a second with a screenshot when a step needs one | 0.19 s per step (median, real Mac) | About US$0.003 per command |
+| [Freefall](https://github.com/walidboulanouar/freefall) | A planner model with a screenshot; a decision model (OpenAI Luna, Jev or another) checks steps such as risky clicks; built-in commands use none | 1.2 s to first token (Gemini 3.1 Flash Lite), plus about 0.4 s for the safety check before a click | US$0.0012 to 0.0023 per test task (estimate) |
+| [Opensky](https://github.com/saadkamal/opensky) | ChatGPT, Gemini or another model with a screenshot each round, or a local model | 1.2 to 1.3 s from end of speech to the first action (Gemini Live, simulated desktop); 3.5 s (ChatGPT, Linux) | A ChatGPT plan, or US$0 with the local model; US$0.02 to 3.08 an hour for 30 commands with API keys (estimate) |
+| [DeskDive](https://github.com/lymvista/DeskDive) | DeepSeek or another API model with a screenshot, Gemini Live or Qwen Omni, or local models through Ollama; an optional decision model | 1.36 s to first token (DeepSeek, text-only prompt, Linux); local decision models 0.01 to 0.17 s (RTX 4090) | US$0 with local models; not published for API models |
+| [airglide](https://github.com/castor639/airglide) | A model the user picks; built-in commands use none | 2.8 s per step, median (gpt-6-luna; 2.2 s at low effort); built-in commands 1.0 to 1.1 s after speech | Not published |
+| [iCode Dive](https://github.com/icodehq/icode-dive) | A realtime speech model (Qwen Omni or Gemini Live) that also sees the active window | 6.1 s median for a one-click test task, from the start of the spoken request to the end of the turn (Gemini Live) | Not published |
+| [Valen-Team/open-skydive](https://github.com/Valen-Team/open-skydive) | A model with a screenshot each step (OpenAI by default, or DeepSeek); Dual mode adds a decision model (Valen or Jev) | 0.50 s per action, median (DeepSeek, Linux); 0.10 to 0.23 s per decision, median (Valen, Linux) | Not published |
+| [localdive](https://github.com/EschatiaLabs/localdive) | A local decision model through Ollama (Qwen 3.5) that scores actions read from the accessibility tree | Not published for Macs | US$0 (local) |
+
+**Latency.** Jev's 0.19 s per step (median) is shorter than the 0.5 to 3.5 s the others report for
+general-purpose models, though the clocks and machines differ. Decision models are as fast
+elsewhere: Valen's take 0.10 to 0.23 s and DeskDive's local ones 0.01 to 0.17 s on an RTX 4090,
+and Freefall and Valen can use Jev too. Projects that run common commands without a model are
+faster for those (Opensky's built-in "scroll down" takes 0.27 s); Open Skydive sends every step
+to the model, and acts only after 0.5 s of silence. Whole commands can't be compared from these
+figures.
+
+**Cost.** About US$0.003 per command. That is more than the cheapest cloud setups others
+estimate (Freefall US$0.0012 to 0.0023 per test task; Opensky with DeepSeek about US$0.0008 per
+command off-peak) and less than realtime speech models (about US$0.007 to 0.10 per command).
+Opensky's per-command figures are its hourly estimates divided by its 30 commands an hour. Local
+models cost nothing. Skydive is included in ChatGPT Pro (outside the EEA, UK and Switzerland) and
+Business Premium plans.
+
+## Example commands
+
+| Command | Action |
 |---|---|
 | "Open Safari and go to youtube.com" | Opens Safari, then the site |
 | "Close the second tab" | Clicks the second tab, then File > Close Tab |
-| "Search wikipedia for vanilla" | Clicks the site's search box, types "vanilla", presses Return |
-| "Copy the second paragraph", "make it bold", "undo that" | Selects the paragraph and copies it; Format > Font > Bold; ⌘Z |
+| "Search wikipedia for vanilla" | Clicks the site's search field, types "vanilla", presses Return |
+| "Copy the second paragraph", "make it bold", "undo that" | Selects and copies the paragraph; Format > Font > Bold; ⌘Z |
 | "Open Finder, go to downloads and switch to list view" | Opens Finder, opens Downloads, clicks the list view button |
 | "Drag report.pdf to the downloads folder" | Drags the file onto the folder in the sidebar |
 | "Go to bluetooth", in System Settings | Clicks it |
 | "What's 10,241 times 10,000" | Types `10241*10000=` into Calculator |
-| "Pause the music", "turn the volume down three times" | The media keys |
+| "Pause the music", "turn the volume down three times" | Presses the media keys |
 | "Move the mouse to report.pdf", then "double-click here" | Double-clicks report.pdf, under the gold pointer |
-| "Send the email" | Waits for your "yes" first |
-| "Um, let me think" | Nothing: that's not a command |
+| "Send the email" | Waits for a spoken "yes" first |
+| "Um, let me think" | Nothing: not a command |
 
-[Everything you can say](docs/commands.md)
+All commands: [docs/commands.md](docs/commands.md)
 
-## Get started
+## Installation
 
-You need a Mac with Apple silicon and [uv](https://docs.astral.sh/uv/) (`brew install uv`).
+Requirements: a Mac with Apple silicon and [uv](https://docs.astral.sh/uv/) (`brew install uv`).
 
-**1. Install it** (Python 3.13). The first time you speak to it, it also downloads the speech
-model from Hugging Face, about 145 MB.
+**1. Install** (Python 3.13). On first use, the speech model (about 145 MB) is downloaded from
+Hugging Face.
 
 ```bash
 git clone https://github.com/AzizMuminov/open-skydive.git && cd open-skydive
 uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r requirements.txt
 ```
 
-**2. Let it see and use your Mac.** In System Settings > Privacy & Security, turn on **Screen
-Recording**, **Accessibility** and **Microphone** for the app you run it from (Terminal,
-iTerm…), then quit and reopen that app, and go back to the project: `cd open-skydive`.
+**2. Permissions.** In System Settings > Privacy & Security, turn on **Screen Recording**,
+**Accessibility** and **Microphone** for the terminal app it runs from (Terminal, iTerm…), then
+quit and reopen that app.
 
-**3. Pick a decision model:** free on your Mac, or Jev in the cloud.
+**3. Choose a decision model.**
 
-| | Free, on your Mac | Jev, in the cloud |
+| | Jev (default) | Local |
 |---|---|---|
-| What you need | [llama.cpp](https://github.com/ggml-org/llama.cpp) and Liquid AI's open d1-2B model, about a 1.9 GB download ([how](#run-it-free-on-your-mac)) | An [OpenRouter](https://openrouter.ai) key, kept in your Keychain |
-| Start it with | `.venv/bin/python agent.py --local --voice` | `.venv/bin/python agent.py --voice` |
-| Cost | Nothing | About a cent a command (8 cents for the demo's seven) |
-| What leaves your Mac | Nothing | What you said, and what's on screen by name; a screenshot when a step needs one |
-| Sees the screen as | Text: the names of buttons, links and lines, so it clicks things by name | Text, plus a screenshot when it must find something or isn't sure without one |
-| Tested | Not with a real model yet, only a stand-in server | The offline tests, and the demo on a real Mac |
+| Requires | An [OpenRouter](https://openrouter.ai) API key, stored in the Keychain | [llama.cpp](https://github.com/ggml-org/llama.cpp) and Liquid AI's d1-2B, a 1.85 GB download ([Local mode](#local-mode)) |
+| Start with | `.venv/bin/python agent.py --voice` | `.venv/bin/python agent.py --local --voice` |
+| Cost | About US$0.003 per command | None |
+| Sent off the Mac | The transcript, the last few commands and the on-screen elements by name; a screenshot when a step needs one | Nothing |
+| Screen input | Element names, plus a screenshot when needed | Element names only |
+| Tested | The offline test suite and the real-Mac demo | Against a stand-in server only |
 
-For Jev, store your key once (it asks for the key, so it never sits in a file or in your
-shell history):
+To store the OpenRouter key (the command prompts for it, so the key is not written to a file or
+to the shell history):
 
 ```bash
 security add-generic-password -a "$USER" -s openrouter-api-key -w
 ```
 
-**4. Talk.** Say a command and pause. Open Skydive acts about half a second later (with Jev),
-with a soft swoosh, and prints each step in the terminal. Say "stop listening", or press
-Ctrl-C, when you are done. To type commands instead, leave out `--voice`.
+**4. Run.** Say a command and pause. Each step is printed in the terminal. "Stop listening" or
+Ctrl-C ends the session. Without `--voice`, commands are typed instead.
 
-Keyboard shortcuts are sent as key positions on a U.S. keyboard, so use the ABC or U.S.
-layout while it runs. More options, settings and a `mac-agent` launcher:
-[How it works](docs/how-it-works.md#run).
+Keyboard shortcuts are sent as U.S. key positions, so use the ABC or U.S. input source while it
+runs. Options, settings and the `mac-agent` launcher:
+[docs/how-it-works.md](docs/how-it-works.md#run).
 
-## Run it free on your Mac
+## Local mode
 
-With an open decision model on your own Mac, Open Skydive needs no account, no key and no
-bill, and nothing you say or see leaves your computer. We suggest
-[d1-2B](https://huggingface.co/LiquidAI/d1-2B-GGUF) by Liquid AI: a 1.85 GB model that takes
-lists as long as Open Skydive's, up to 255 choices in one question. It runs on your Mac's
-graphics chip with [llama.cpp](https://github.com/ggml-org/llama.cpp), which is free and open
-source.
+Local mode runs an open decision model on the Mac with llama.cpp: no account, no API key, no
+cost per command, and nothing is sent off the Mac. The default model is
+[d1-2B](https://huggingface.co/LiquidAI/d1-2B-GGUF) by Liquid AI (1.85 GB). It accepts up to
+255 options per choice question, the same limit as Jev, and runs on the Mac's GPU.
 
-**Still early.** Local mode has only been tried against a stand-in server, not a real model,
-and Open Skydive was tuned with Jev, so expect more misses. Expect it to be slower too: a step
-asks 20 to 30 questions, about 10,000 tokens of text (a token is a word or part of one), which
-probably takes a few seconds or more, depending on your Mac; nobody has timed it yet. Local
-models get no screenshots, so Open Skydive clicks things by their names, and a button that is
-only an icon can't be clicked. If the model turns a request down, Open Skydive stops and says
-why.
+Status: local mode has only been tested against a stand-in server, not a real model. Open
+Skydive was tuned with Jev, so more misses are likely. It is probably slower too: a step asks
+20 to 30 questions, about 10,000 tokens of text, which llama-server reads in passes of up to 16
+questions; it has not been timed. Local models get no screenshots, so elements are clicked by
+name, and a button that is only an icon can't be clicked. If the model rejects a request, the
+agent stops and prints the reason.
 
-In Terminal, download llama.cpp and start it (Homebrew's llama.cpp was still too old for d1-2B
-on 18 December 2026). The first start also downloads d1-2B from Hugging Face:
+Setup (Homebrew's llama.cpp was too old for d1-2B on 18 December 2026; the first start also
+downloads d1-2B from Hugging Face):
 
 ```bash
 cd ~
@@ -162,81 +194,75 @@ tar -xzf llama-b13467-bin-macos-arm64.tar.gz
   -ngl 99 -np 1 -c 8192 -b 8192 -ub 8192 --host 127.0.0.1 --port 8080
 ```
 
-Leave that running. In a second Terminal window:
+Then, in a second terminal:
 
 ```bash
-cd open-skydive          # where you installed it
+cd open-skydive          # where it is installed
 .venv/bin/python agent.py --local --voice
 ```
 
-If Open Skydive stops because a request is too big for llama.cpp's batch, start llama-server
-again with `-c 16384 -b 16384 -ub 16384` (it then needs more memory).
+If a request is rejected as too large for llama.cpp's batch, restart llama-server with
+`-c 16384 -b 16384 -ub 16384` (it then uses more memory).
 
-Open models that take Open Skydive's long lists, all from Hugging Face (none tried with Open
+Other open models on Hugging Face that accept lists of this length (none tested with Open
 Skydive yet):
 
 | Model | Download | Licence | Notes |
 |---|---|---|---|
 | [d1-2B](https://huggingface.co/LiquidAI/d1-2B-GGUF), Liquid AI | 1.85 GB | [LFM Open License](https://huggingface.co/LiquidAI/d1-2B-GGUF/blob/main/LICENSE): free, except for commercial use by organizations with US$10 million or more in yearly revenue | The default. About 0.3 s for a five-question request in [an independent test on an M3 Max](https://github.com/tak-bro/local-jev-bench) |
 | [Jev-Style 2B v4](https://huggingface.co/chaoliangUNSW/Jev-Style-2B-Decision-v4-MLX), chaoliangUNSW | 3.8 GB (2.0 GB in 8-bit) | Apache 2.0; trained partly on Jev's answers, so check TypeSafe's terms for business use | About as accurate as d1-2B in that test, and somewhat slower. Runs with its own server |
-| [H2O Lightning 4B](https://huggingface.co/h2oai/h2o-lightning-4b-gguf), H2O.ai | 4.5 GB | Apache 2.0 | 203 of 231 on JevBench with llama.cpp, says its card. Runs on the same llama.cpp, but nobody has shown it on a Mac's graphics chip yet |
-| [d1 3B](https://huggingface.co/LiquidAI/d1-3B-GGUF), Liquid AI | 2.9 GB | LFM Open License | For [Ollaya](https://github.com/ollaya-dev/ollaya) users (`d1:3b`). Slower: Ollaya reads the screen again for every question |
+| [H2O Lightning 4B](https://huggingface.co/h2oai/h2o-lightning-4b-gguf), H2O.ai | 4.5 GB | Apache 2.0 | 203 of 231 on JevBench with llama.cpp, according to its card. Runs on the same llama.cpp; not yet shown on a Mac's GPU |
+| [d1 3B](https://huggingface.co/LiquidAI/d1-3B-GGUF), Liquid AI | 2.9 GB | LFM Open License | For [Ollaya](https://github.com/ollaya-dev/ollaya) (`d1:3b`). Slower: Ollaya reads the state again for every question |
 
-Winnow, Credence, OpenJev and snap take at most 64, 64, 52 and 26 choices in a question, and
-every Open Skydive request has a longer list (your apps, the menu commands), so they can't be
-used yet. How to run each model, and the details:
-[Local models in detail](docs/how-it-works.md#local-models-in-detail).
+Winnow, Credence, OpenJev and snap accept at most 64, 64, 52 and 26 options per question, and
+every Open Skydive request has a longer list (the apps, the menu commands), so they are not
+supported. Setup for each model:
+[docs/how-it-works.md](docs/how-it-works.md#local-models-in-detail).
 
-## How well it works
+## Test results
 
-Open Skydive is tested on rendered Mac screens (Safari, Chrome, Finder, Notes, TextEdit,
-Mail, Calculator, System Settings, Spotlight and dialogs) with the real model answering, while
-a stand-in for the Mac checks every click and key. With Jev, on 17 December 2026 (commit
-f7d9ba3):
+The offline tests render Mac screens (Safari, Chrome, Finder, Notes, TextEdit, Mail,
+Calculator, System Settings, Spotlight and dialogs) and query the real model, while a stand-in
+for the Mac checks every click and key. Results with Jev on 17 December 2026 (commit f7d9ba3):
 
 | | |
 |---|---|
-| 131 commands worded in ways it was never tuned on | Right in 350 of 393 runs (89%) |
-| The main test suite, 301 cases | 889 of 903 runs (98.4%) |
-| Waiting for the model, per command | 0.46 s (median) |
-| From the end of your speech to its decision, on recorded speech | 0.51 s on 5 of 6 recorded commands (0.5 s of it is the pause it waits for); 1.37 s for a drag, which needs a screenshot |
+| 131 commands worded in ways it was never tuned on | 350 of 393 runs (89%) |
+| Main suite, 301 cases | 889 of 903 runs (98.4%) |
+| Model wait per command, median | 0.46 s |
+| End of speech to decision, on recorded speech | 0.51 s on 5 of 6 recordings, of which 0.5 s is the pause it waits for; 1.37 s for a drag, which needs a screenshot |
 
-The [demo](docs/demo.mp4) shows it on a real Mac. The misses, and how to run the tests
-yourself: [How it works](docs/how-it-works.md#how-fast-how-well).
+The misses, and how to run the tests:
+[docs/how-it-works.md](docs/how-it-works.md#how-fast-how-well).
 
 ## Privacy
 
-- **Your voice stays on your Mac.** Speech recognition (Whisper) runs on it; at most the
-  words you said are sent, and only to the model you chose.
-- **With a local model, nothing you say or see leaves your Mac.** The speech model and the
-  decision model are downloaded from Hugging Face once.
-- **With Jev**, each command sends what you said, your last few commands, and what is on
-  screen by name (buttons, links, lines of text, the selected text, your apps' names, and a
-  little of the apps or tabs you just used) to OpenRouter and TypeSafe. A screenshot goes too
-  when a step has to find something on screen, scrolls where you didn't say, or isn't sure
-  without one. Close anything private before you give a command.
-  [Exactly what is sent](docs/how-it-works.md#privacy)
-- Screenshots and decisions are saved in `logs/` on your Mac, so you can see why it did
-  something. `AGENT_LOG=0` turns that off.
+- Speech recognition (Whisper) runs on the Mac. Only the transcript is sent, and only to the
+  selected decision model.
+- In local mode nothing leaves the Mac. The speech and decision models are downloaded from
+  Hugging Face once.
+- With Jev, each command sends the transcript, the last few commands and what is on screen by
+  name (buttons, links, lines of text, the selected text, the apps' names, and a little of the
+  apps or tabs used just before) to OpenRouter and TypeSafe. A screenshot is sent too when a
+  step has to find something on screen, scrolls where no place was named, or can't decide
+  without one. [Exactly what is sent](docs/how-it-works.md#privacy)
+- Screenshots and decisions are saved in `logs/` on the Mac. `AGENT_LOG=0` turns this off.
 
-## Good to know
+## Limitations
 
-Open Skydive is a prototype, made to show what a decision model can do with a Mac.
-
-- It needs a Mac with Apple silicon, runs from a terminal window, and listens for English.
-- It acts: it doesn't talk, and it can't answer questions.
-- Saying just "quit" ends Open Skydive itself. To quit an app, name it: "quit Safari".
-- It sees the main display only.
-- macOS has one pointer, so yours jumps along with each of its clicks; the gold pointer
-  makes them easy to follow.
-- When the words to select sit in a coloured box, as Google draws an address, the selection
-  can take the space before them: in the demo, the pasted address starts with one.
+- A prototype: Apple silicon only, runs from a terminal, English only.
+- It acts; it does not speak or answer questions.
+- "Quit" on its own ends Open Skydive. To quit an app, name it: "quit Safari".
+- Main display only.
+- macOS has one pointer, so the user's pointer moves with each click.
+- When the words to select sit in a coloured box, as in Google's address card, the selection
+  can include the space before them: the address pasted in the demo starts with a space.
 
 [All known limits](docs/how-it-works.md#known-limits)
 
-## Learn more
+## Documentation
 
-- [Everything you can say](docs/commands.md), from tabs and files to Calculator and the gold
-  pointer
-- [How it works](docs/how-it-works.md): the questions it asks, the numbers, every option and
-  setting, the offline tests, and how the demo was recorded
+- [docs/commands.md](docs/commands.md): every supported command, from tabs and files to
+  Calculator and the gold pointer
+- [docs/how-it-works.md](docs/how-it-works.md): the questions, the measurements, the options and
+  settings, the offline tests, and how the demo was recorded

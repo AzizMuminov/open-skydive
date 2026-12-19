@@ -3,7 +3,7 @@
 </h1>
 
 <p align="center">
-  Voice control for macOS. A decision model answers typed questions about each step,<br>
+  Voice control for macOS. A decision model answers typed questions about each step,
   and the agent acts with the mouse and keyboard, in front of you.
 </p>
 

@@ -8,6 +8,7 @@ expected steps the moment it happens, and the pretend screen changes as the scen
     .venv/bin/python tests/run.py --failed         # the ones that failed in the last run
     .venv/bin/python tests/run.py -j 8 --repeat 3  # 8 at a time, each one 3 times
     .venv/bin/python tests/run.py --check          # only check the scenarios themselves
+    .venv/bin/python tests/run.py --local -j 1     # llama-server or Ollama on this Mac, as agent.py --local
 
 Writes tests/out/<time>/report.txt and report.json, and for each scenario the agent's log
 (screenshots with its marks, Jev's answers) in tests/out/<time>/<scenario>/.
@@ -2218,11 +2219,14 @@ def _print(*args, **kw):
 agent.print = _print
 
 
+LOCAL: dict | None = None  # with --local: llama-server's url and model on this Mac (start_local)
+
+
 class TimedJev(decide.Jev):
     """Jev, keeping each request's time and size; one retry if the network hiccups."""
 
     def __init__(self, key: str):
-        super().__init__(key)
+        super().__init__(key, *((LOCAL["url"], LOCAL["model"]) if LOCAL else ()))
         self.calls: list[dict] = []
 
     def ask(self, state, questions, images=None):
@@ -2287,6 +2291,9 @@ def run_case(case: Case, screens: dict, folder: str | None, key: str) -> dict:
     fake = FakeMac(screens, case)
     jev = TimedJev(key)
     _local.out = io.StringIO()
+    if LOCAL:  # asked in passes, as agent.py --local asks (local_dm.py); start_local waited
+        import local_dm
+        jev = local_dm.client(jev, vars(agent), wait=False)
     log = StepLog(folder) if folder else NoLog()
     brain = agent.Brain(jev, log, env=fake)
     verdict, why, slot, t0 = "pass", "", None, time.time()
@@ -2365,6 +2372,8 @@ def run_case(case: Case, screens: dict, folder: str | None, key: str) -> dict:
               "transcript": transcript}
     if fake.world:  # how the demo world ended: apps, tabs, document, Calculator, clipboard
         report["world"] = {**fake.world.report(), "stopped_listening": fake.exited}
+    if LOCAL and getattr(jev, "server", None) is not None:  # its passes (requests stays 0)
+        report["passes"] = list(jev.server.passes)
     return report
 
 
@@ -2536,6 +2545,34 @@ def summary(results: list[dict], took: float, repeat: int = 1) -> str:
     return "\n".join(lines)
 
 
+def start_local() -> str:
+    """--local: the server and model agent.py --local would use (LOCAL), its key if it wants
+    one (DECISIONS_KEY), once the server answers: waits while llama-server loads the model,
+    quits if nothing is there. Each scenario then gets its own client (local_dm.client)."""
+    global LOCAL
+    import local_dm
+    local_dm.print = _print  # its lines go with the scenario's, as the agent's do
+    url = decide.ENV_URL or decide.LOCAL
+    try:
+        decide.check_url(url)
+        if not decide.on_this_mac(url):
+            raise SystemExit(f"--local keeps everything on this Mac, but the decisions URL (from "
+                             f"{decide.ENV_URL_NAME}) is {url}. Leave out --local to use it.")
+        key = decide.api_key(url)
+        LOCAL = {"url": url, "model": decide.ENV_MODEL or decide.LOCAL_MODEL}
+        # "model" stays: the scenarios' clients (wait=False) find the start's server by it
+        LOCAL["served"] = local_dm.client(TimedJev(key), vars(agent), wait=True).model
+    except decide.DecisionError as e:
+        raise SystemExit(str(e))
+    return key
+
+
+def model_name() -> str:
+    """The model the report names: with --local the one that answers (Ollama's name for it
+    when Ollama stands in for llama-server), else Jev's."""
+    return (LOCAL.get("served") or LOCAL["model"]) if LOCAL else decide.MODEL
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Run the agent's test scenarios offline.")
     p.add_argument("only", nargs="*", help="groups or scenario ids (or their beginnings)")
@@ -2546,6 +2583,10 @@ def main() -> None:
     p.add_argument("--no-log", action="store_true", help="don't save screenshots and answers")
     p.add_argument("--held-out", action="store_true",
                    help="the held-out scenarios (never tuned on) instead of the main ones")
+    p.add_argument("--local", action="store_true",
+                   help="the decision model on this Mac, asked as agent.py --local asks it "
+                        f"(llama-server at {decide.LOCAL}, else Ollama at 127.0.0.1:11434, or "
+                        "DECISIONS_URL and DECISIONS_MODEL on this Mac); -j 1 for its timings")
     args = p.parse_args()
 
     cases = pick(args)
@@ -2567,12 +2608,15 @@ def main() -> None:
             raise SystemExit(1)
         return
 
-    try:
-        key = decide.api_key()
-    except decide.DecisionError as e:
-        raise SystemExit(str(e))
-    if not key and decide.on_openrouter(decide.URL):
-        raise SystemExit("No OpenRouter key in the Keychain or OPENROUTER_API_KEY.")
+    if args.local:
+        key = start_local()
+    else:
+        try:
+            key = decide.api_key()
+        except decide.DecisionError as e:
+            raise SystemExit(str(e))
+        if not key and decide.on_openrouter(decide.URL):
+            raise SystemExit("No OpenRouter key in the Keychain or OPENROUTER_API_KEY.")
     stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
     out_dir = os.path.join(OUT, stamp)
     os.makedirs(out_dir, exist_ok=True)
@@ -2595,11 +2639,15 @@ def main() -> None:
     order = {c.id: i for i, c in enumerate(CASES + HELD_OUT)}
     results.sort(key=lambda r: order.get(r["id"], 0))
     text = summary(results, time.time() - t0, args.repeat)
+    if LOCAL:  # the passes of every scenario (each has its own client and pass log)
+        import local_dm
+        text += "\n" + local_dm.pass_totals([e for r in results for e in r.get("passes", ())])
     print("\n" + text)
     with open(os.path.join(out_dir, "report.txt"), "w") as f:
         f.write(text + "\n")
     with open(os.path.join(out_dir, "report.json"), "w") as f:
-        json.dump({"model": decide.MODEL, "results": results}, f, indent=1, ensure_ascii=False, default=str)
+        json.dump({"model": model_name(), "results": results}, f,
+                  indent=1, ensure_ascii=False, default=str)
     print(f"\nReport and logs: tests/out/{stamp}/")
 
 

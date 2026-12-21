@@ -11,6 +11,7 @@ decision model is a stand-in that answers after 430 ms (Jev's median), or Jev it
     .venv/bin/python tests/check_voice.py                # rules, events, decisions (stand-in)
     .venv/bin/python tests/check_voice.py --jev -n 3     # decisions with Jev, 3 rounds
     .venv/bin/python tests/check_voice.py --only events  # or rules, decisions
+    .venv/bin/python tests/check_voice.py --local        # the stand-in as --local asks it
 
 "rules" checks the early request with the stand-in: its answers are used only for the same
 request, a failed, stale or stalled one doesn't hold up the pause, a server that may answer one
@@ -25,12 +26,23 @@ mac_actions' sound player with a stand-in for NSSound (nothing is played): it ne
 never raises, plays the same sound once within REPEAT_S, loads a sound that fails once, plays
 nothing after a sound failed, waits for a sound to end before the agent exits, and
 SKYDIVE_SOUNDS=off turns it off (silent: lines without sounds).
+
+--local asks the stand-in as agent.py --local asks llama-server: it no longer takes pictures and
+answers one request at a time, and local_dm.client wraps it, so each request goes out in passes
+(SKYDIVE_LOCAL_REQUESTS, staged by default). Each pass is answered from the same answers, after
+as long as d1-2B would take on a base M3: its estimated tokens / 880 tokens a second
+(--local-speed) + 0.08 s. "rules" then also checks that this client gets one early request at a
+time, and "decisions" measures, with the early request (now): a pause that is not a command, or
+not finished ("wait"), decided within 0.8 s after the pause; a one-step command's first action
+within 16 s of the pause; and a done check (the command_done pass the agent asks after a step)
+of 1.5 s or less. Real time: a command clip takes about 15 s.
 """
 
 from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import shutil
 import statistics
@@ -59,6 +71,12 @@ DEMO = os.path.join(ROOT, "docs", "demo", "voice")
 WORK = os.path.join(tempfile.gettempdir(), "open-skydive-check-voice")  # the clips, remade each run
 LEAD_S, TAIL_S = 1.0, 2.0  # silence before the speech (its first 0.5 s is room noise) and after
 JEV_MS = 430               # the stand-in answers after this long: Jev's median for this request
+# --local: the stand-in as llama-server with d1-2B on a base M3 (FINAL_DESIGN sections 11.4, 13)
+LOCAL = {"on": False, "speed": 880.0}  # prompt tokens a second (--local-speed)
+PASS_S = 0.08              # a pass's own time, besides its tokens
+LOCAL_DECIDED_S = 0.8      # a pause that is no command, or "wait": decided this soon after it
+LOCAL_ACTED_S = 16.0       # a one-step command: its first action this soon after the pause
+LOCAL_DONE_S = 1.5         # a done check (command_done) takes at most this long
 CASE = {c.id: c for c in CASES}
 CONFIGS = {  # name: (EARLY_S, PAUSE_S)
     # as before this change: no early request, and the pause came after 0.55 s of quiet (0.05 s
@@ -244,6 +262,58 @@ class StandIn(decide.Jev):
         if early and self.fail_early:
             raise decide.DecisionError("The stand-in failed on purpose.")
         return {k: v for k, v in answers(said).items() if k in questions}
+
+
+def local_model(standin: StandIn | None = None):
+    """(client, stand-in): the stand-in as agent.py --local asks llama-server. It takes no
+    pictures and answers one request at a time; local_dm.client wraps it as agent.main does,
+    and its passes go to local_post instead of the network."""
+    import local_dm
+    standin = standin or StandIn()
+    standin.sees = False  # (with pictures client() would hand it back unwrapped)
+    standin.parallel = False
+    jev = local_dm.client(standin, vars(agent), wait=False)
+    if getattr(jev, "server", None) is None:
+        raise SystemExit(f"--local: local_dm.client gave back {type(jev).__name__}, not its own "
+                         "client (is SKYDIVE_LOCAL_REQUESTS=one set?)")
+    jev.server.post = lambda body: local_post(standin, jev.server, body)
+    return jev, standin
+
+
+_ON_WIRE = [0]  # passes being answered (the lane allows one)
+_WIRE = threading.Lock()
+
+
+def local_post(standin: StandIn, server, body: bytes) -> tuple[int, bytes]:
+    """One pass, as llama-server would answer it: after its estimated tokens at --local-speed
+    (or the stand-in's own slow/early_s times), the stand-in's answers to its questions. Noted
+    in the stand-in's calls, as StandIn.ask notes a request."""
+    import local_dm
+    data = json.loads(body)
+    state, keys = data.get("state"), list(data.get("questions") or {})
+    if isinstance(state, str):
+        try:
+            state = json.loads(state)
+        except ValueError:
+            state = {}
+    said = state.get("what_the_user_said", "") if isinstance(state, dict) else ""
+    early = threading.current_thread().name == "early-request"
+    tokens = local_dm.estimate_tokens(body, ratio=server.ratio)
+    t = time.time()
+    with _WIRE:
+        _ON_WIRE[0] += 1
+        overlap = _ON_WIRE[0] > 1
+    try:
+        time.sleep(standin.early_s if early and standin.early_s is not None
+                   else standin.slow.get(said, tokens / LOCAL["speed"] + PASS_S))
+    finally:
+        with _WIRE:
+            _ON_WIRE[0] -= 1
+    standin.calls.append({"said": said, "early": early, "start": t, "end": time.time(),
+                          "keys": keys, "tokens": tokens, "overlap": overlap})
+    got = {k: v for k, v in answers(said).items() if k in keys}
+    return 200, json.dumps({"model": "d1-2b", "answers": got,
+                            "usage": {"input_tokens": tokens, "output_tokens": 0}}).encode()
 
 
 def answers(said: str) -> dict:
@@ -495,6 +565,39 @@ def check_rules(screens: dict) -> list[str]:
     return wrong
 
 
+def check_local_rules(screens: dict) -> list[str]:
+    """--local: the early request with the stand-in as --local asks it. Returns what went wrong."""
+    wrong: list[str] = []
+
+    def check(ok: bool, what: str) -> None:
+        print(f"  {'ok  ' if ok else 'FAIL'} {what}")
+        if not ok:
+            wrong.append(what)
+
+    said = "Open the downloads folder"
+    fake = TimedMac(screens, CASE["sp-uh"])
+    fake.expect = run.Expect(CASE["sp-uh"].steps)
+    jev, standin = local_model()
+    standin.slow = {"Open the": 1.0}
+    b = agent.Brain(jev, Log(), env=fake)
+    shot = b.look()
+    b.hear_early("Open the", shot)
+    b.hear_early("Open the downloads", shot)  # then speech went on, twice
+    b.hear_early(said, shot)
+    out = b._early_asks
+    b.hear(said, shot)
+    deadline = time.time() + 3
+    while b._early_asks and time.time() < deadline:
+        time.sleep(0.01)
+    early = [c for c in standin.calls if c["early"]]
+    check(out == 1 and [c["said"] for c in early] == ["Open the"] and len(fake.actions) == 1,
+          f"the local client gets one early request at a time ({len(early)} early pass(es): "
+          f"{[c['said'] for c in early]}; {len(standin.calls)} passes in all)")
+    check(not any(c["overlap"] for c in standin.calls),
+          "its passes never overlap (one at a time on the wire)")
+    return wrong
+
+
 class StandInSound:
     """Stands in for an NSSound: notes what it is asked and on which thread, and plays nothing."""
 
@@ -698,11 +801,19 @@ def run_clip(clip: Clip, config: str, jev, screens: dict) -> dict:
 
     b.hear = timed_hear
     verdict = "pass"
+    done_check = None
     run._local.out = io.StringIO()
     try:
         agent.voice_loop(b, clip.wav)
         if not fake.expect.complete():
             verdict = "did not do " + " or ".join(fake.expect.missing())
+        acted = [r for _, r in log.records if r.get("kind") == "listen"
+                 and r.get("decision") == "act"]
+        if LOCAL["on"] and acted:  # the request after a step: is the command done?
+            t = time.time()
+            a, _ = b.ask(acted[-1]["said"], b.look(), ["the step just done"], look=False)
+            decide.noul(a, "command_done")
+            done_check = time.time() - t
     except run.Mismatch as e:
         verdict = f"wrong: {e}"
     finally:
@@ -724,11 +835,16 @@ def run_clip(clip: Clip, config: str, jev, screens: dict) -> dict:
         pauses.append({"said": r["said"], "decision": r.get("decision", "?"),
                        "early": r.get("early", ""), "wait_ms": r.get("early_wait_ms"),
                        "decided": at - end, "acted": acts[0] - end if acts else None})
-    return {"clip": clip.name, "config": config, "verdict": verdict, "pauses": pauses}
+    return {"clip": clip.name, "config": config, "verdict": verdict, "pauses": pauses,
+            "done_check": done_check, "passes": list(getattr(jev, "calls", None) or [])
+            if LOCAL["on"] else []}
 
 
 def show_decisions(clips: list[Clip], rounds: int, real: bool, screens: dict) -> list[str]:
-    who = "Jev" if real else f"the stand-in decision model ({JEV_MS} ms)"
+    who = "Jev" if real else (
+        f"the stand-in asked as --local asks llama-server (its estimated tokens at "
+        f"{LOCAL['speed']:g} tokens/s + {PASS_S:g} s a pass)" if LOCAL["on"]
+        else f"the stand-in decision model ({JEV_MS} ms)")
     print(f"\nFrom the end of speech to the decision (hear() has Jev's answers) and the first "
           f"action, with {who}, {rounds} round(s):")
     if real:
@@ -738,6 +854,8 @@ def show_decisions(clips: list[Clip], rounds: int, real: bool, screens: dict) ->
             raise SystemExit(str(e))
 
     def model():
+        if LOCAL["on"]:
+            return local_model()[0]
         if not real:
             return StandIn()
         jev = run.TimedJev(key)
@@ -770,6 +888,51 @@ def show_decisions(clips: list[Clip], rounds: int, real: bool, screens: dict) ->
                 row.append(f"{config} {statistics.median(p['decided'] for p in acted):.2f}s "
                            f"({statistics.median(p['acted'] for p in acted):.2f}s)")
         print(f"  {clip.name:12s} " + "   ".join(row))
+    if LOCAL["on"]:
+        wrong += local_budgets(results)
+    return wrong
+
+
+def local_budgets(results: list[dict]) -> list[str]:
+    """--local: the time budgets, after the pause, with the early request (now)."""
+    wrong: list[str] = []
+    pause = CONFIGS["now"][1]
+    print(f"\n--local budgets (now: the pause {pause:g} s after the end of speech):")
+
+    def check(ok: bool, what: str) -> None:
+        print(f"  {'ok  ' if ok else 'FAIL'} {what}")
+        if not ok:
+            wrong.append(what)
+
+    now = [r for r in results if r["config"] == "now"]
+    quiet = [(r["clip"], p) for r in now for p in r["pauses"]
+             if p["decision"] in ("not a command", "wait")]
+    late = [f"{c} {p['said']!r} +{p['decided'] - pause:.2f}s" for c, p in quiet
+            if p["decided"] - pause > LOCAL_DECIDED_S]
+    worst = max((p["decided"] - pause for _, p in quiet), default=None)
+    check(bool(quiet) and not late,
+          f"a pause that is not a command, or 'wait', is decided within {LOCAL_DECIDED_S:g} s "
+          f"after the pause ({len(quiet)} pauses, the slowest "
+          + (f"+{worst:.2f}s" if worst is not None else "none") + ")"
+          + (f": late {late[:4]}" if late else ""))
+    acts = [(r["clip"], p) for r in now for p in r["pauses"] if p["acted"] is not None]
+    slow = [f"{c} +{p['acted'] - pause:.2f}s" for c, p in acts if p["acted"] - pause > LOCAL_ACTED_S]
+    worst = max((p["acted"] - pause for _, p in acts), default=None)
+    check(bool(acts) and not slow,
+          f"a one-step command reaches its first action within {LOCAL_ACTED_S:g} s of the pause "
+          f"({len(acts)} commands, the slowest " + (f"+{worst:.2f}s" if worst is not None
+                                                     else "none") + ")"
+          + (f": {slow[:4]}" if slow else ""))
+    done = [r["done_check"] for r in results if r.get("done_check") is not None]
+    check(bool(done) and max(done) <= LOCAL_DONE_S,
+          f"a done check takes {LOCAL_DONE_S:g} s or less ({len(done)} checks, the slowest "
+          + (f"{max(done):.2f}s" if done else "none") + ")")
+    passes = [c for r in results for c in r.get("passes") or []]
+    check(not any(c.get("overlap") for c in passes), "passes never overlap on the wire")
+    if passes:
+        tokens = sorted(c["tokens"] for c in passes)
+        print(f"  ({len(passes)} passes, estimated tokens: median {statistics.median(tokens):.0f}, "
+              f"largest {tokens[-1]})")
     return wrong
 
 
@@ -779,8 +942,17 @@ def main() -> None:
                    help="decide with Jev itself (uses the OpenRouter key; a few requests a clip)")
     p.add_argument("-n", "--rounds", type=int, default=2, help="rounds of the decisions")
     p.add_argument("--only", choices=["rules", "events", "decisions"])
+    p.add_argument("--local", action="store_true",
+                   help="the stand-in as agent.py --local asks llama-server (local_dm.py)")
+    p.add_argument("--local-speed", type=float, default=LOCAL["speed"], metavar="TOK_S",
+                   help="--local: prompt tokens a second (default: a base M3's 880)")
     p.add_argument("clips", nargs="*", help="clip names (default: all)")
     args = p.parse_args()
+    if args.local and args.jev:
+        p.error("--local asks the stand-in; it does not go with --jev")
+    if args.local_speed <= 0:
+        p.error("--local-speed must be above 0")
+    LOCAL["on"], LOCAL["speed"] = args.local, args.local_speed
     clips = [c for c in CLIPS if not args.clips or c.name in args.clips]
     print(f"Loading the test screens; clips in {WORK}")
     names = sorted(SCREEN_INFO)
@@ -791,6 +963,9 @@ def main() -> None:
     if args.only in (None, "rules"):
         print("\nThe early request's rules:")
         wrong += check_rules(screens)
+        if LOCAL["on"]:
+            print("\nThe early request's rules, asked as --local asks:")
+            wrong += check_local_rules(screens)
         print("\nThe sounds (a stand-in for NSSound: nothing is played):")
         wrong += check_sounds()
     if args.only in (None, "events", "decisions"):

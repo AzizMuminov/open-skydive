@@ -18,6 +18,12 @@ recognition read it on a real Google page: the drag that ends after the word mus
 before the button (agent.fit_words), and a release that would land on the button is moved off
 it (agent.off_buttons). A release on the button is a failure: the page takes it as a hover.
 
+And select_text itself (agent.Brain.plan, with made-up readings and answers, a stand-in Mac): a
+one-line title in a browser whose drag would press at the page's left edge (YouTube's side menu
+opens there) is a triple-click on a word near its middle, off links and the edge; in another
+app, away from the edge, for some words, in a block of lines, or with no word to click, the
+drag (triples).
+
     .venv/bin/python tests/check_select.py             # the counts, the failures
     .venv/bin/python tests/check_select.py --verbose   # and each miss
 """
@@ -29,6 +35,7 @@ import os
 import re
 import sys
 from dataclasses import replace
+from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -163,6 +170,199 @@ def chips(font: str, size: float, aspect: float, count: collections.Counter, mis
             misses.append(f"button, not moved off: {font} {size}")
 
 
+TW, TH = 1470, 956  # the triple-click checks' screen, in points
+TITLE = "Apollo 11: Landing on the Moon"
+
+
+def tline(text: str, left: float, top: float, right: float, bottom: float) -> mac.TextLine:
+    """A made-up line of text read on screen, its words spread over it by their characters."""
+    words, per = [], (right - left) / len(text)
+    for m in re.finditer(r"\S+", text):
+        words.append((m.group(), left + m.start() * per, left + m.end() * per))
+    return mac.TextLine(text, left, top, right, bottom, words)
+
+
+def triple_cases() -> list:
+    """select_text on made-up readings: (name, shot, answers, the words pick_words picks of the
+    title: None (not asked: the whole line), "whole", "some" or "none", and what must happen:
+    "triple" or "drag"). A YouTube watch page in a browser as wide as the screen: the
+    player's time above the title, the channel row below it."""
+    def shot(app="Safari", title=(0.0087, 0.186), window=(0.0, 0.03, 1.0, 1.0), extra=(), elements=()):
+        lines = [tline("0:07 / 2:36", 0.045, 0.760, 0.095, 0.778),
+                 tline(TITLE, title[0], 0.8013, title[1], 0.8259),
+                 tline("NASA •", 0.040, 0.842, 0.075, 0.858), *extra]
+        els = [mac.Element("link", "NASA", 0.039, 0.838, 0.076, 0.862), *elements]
+        return mac.Shot(None, "", TW, TH, (0, 0, TW, TH), lines, els, app=app, window=window)
+
+    def ans(name: str, part: float) -> dict:
+        sure = {"type": "choice", "choice": name, "confidence": 0.97}
+        return {"select_from": sure, "select_to": sure,
+                "select_part": {"type": "noul", "noul": part}}
+    t = f"{TITLE} (text)"
+    second = tline("Streamed live on 20 July 1969", 0.0087, 0.8285, 0.17, 0.8531)
+    return [
+        ("browser, whole line", shot(), ans(t, 0.0), None, "triple"),
+        ("browser, words: the whole line", shot(), ans(t, 0.59), "whole", "triple"),
+        ("browser, words: none, so the whole line", shot(), ans(t, 0.59), "none", "triple"),
+        ("browser, window not at the screen's edge", shot(title=(0.3087, 0.486), window=(0.3, 0.03, 1.0, 1.0)),
+         ans(t, 0.0), None, "triple"),
+        ("TextEdit, whole line", shot(app="TextEdit"), ans(t, 0.0), None, "drag"),
+        ("TextEdit, words: the whole line", shot(app="TextEdit"), ans(t, 0.59), "whole", "drag"),
+        ("browser, far from the window's edge", shot(title=(0.3087, 0.486)), ans(t, 0.0), None, "drag"),
+        ("browser, far from the window's edge, words", shot(title=(0.3087, 0.486)), ans(t, 0.59), "whole", "drag"),
+        ("browser, some words", shot(), ans(t, 0.59), "some", "drag"),
+        ("browser, a line of a two-line block", shot(extra=[second]), ans(t, 0.0), None, "drag"),
+        ("browser, a line of a two-line block, words", shot(extra=[second]), ans(t, 0.59), "whole", "drag"),
+        ("browser, every word in a link", shot(elements=[mac.Element("link", "", 0.0, 0.795, 0.19, 0.832)]),
+         ans(t, 0.0), None, "drag"),
+        ("browser, the middle words in a link",  # «Landing on»: the triple-click goes on «11:»
+         shot(elements=[mac.Element("link", "", 0.07, 0.795, 0.14, 0.832)]), ans(t, 0.0), None, "triple"),
+        ("browser, a short line inside the edge zone",
+         shot(extra=[tline("Home", 0.0087, 0.10, 0.0306, 0.12)]), ans("Home (text)", 0.0), None, "drag"),
+    ]
+
+
+class Recorder:
+    """Stands in for mac_actions in a Brain: notes the click or drag, does nothing."""
+    def __init__(self):
+        self.did = []
+
+    def click(self, shot, fx, fy, button="left", count=1):
+        self.did.append(("click", count, (fx, fy)))
+        return "clicked"
+
+    def drag(self, shot, start, end, slow=False):
+        self.did.append(("drag", tuple(start), tuple(end)))
+        return "dragged"
+
+
+def run_plan(shot, a: dict, got) -> tuple:
+    """agent.Brain.plan's select_text on made-up answers, pick_words picking `got` of the title
+    (see triple_cases) -> (what the stand-in Mac was asked to do, key, marks, desc)."""
+    brain = agent.Brain.__new__(agent.Brain)  # no Jev, no apps: plan only needs a Mac
+    brain.mac = Recorder()
+
+    def pick_words(command, steps, shot, rows, starts, ends, marks):
+        i = next(i for i, r in enumerate(rows) if r.text == TITLE)
+        return None if got == "none" else ((i, 0, 0), (i, 5, 4)) if got == "whole" else ((i, 2, 0), (i, 5, 4))
+    brain.pick_words = pick_words
+    do, key, marks, desc = brain.plan("select_text", a, "Pause it and copy the title", [], shot)
+    if callable(do):
+        do()
+    return brain.mac.did, key, marks, desc
+
+
+def triples(count: collections.Counter, misses: list) -> None:
+    """A one-line title in a browser, whose drag would press at the page's left edge (where a
+    swipe-in menu can open, as YouTube's does), is selected with a triple-click on a word near
+    the line's middle, inside the window, past the edge zone and off links and buttons; every
+    other selection is the drag as before."""
+    for name, shot, a, got, want in triple_cases():
+        did, key, marks, desc = run_plan(shot, a, got)
+        title = next(t for t in shot.lines if t.text == TITLE)
+        why = ""
+        if len(did) != 1:
+            why = f"did {did}"
+        elif want == "drag":
+            if did[0][0] != "drag":
+                why = f"not a drag: {did[0]}"
+        elif did[0][:2] != ("click", 3):
+            why = f"not a triple-click: {did[0]}"
+        else:
+            x, y = did[0][2]
+            w = shot.window
+            words = [(wl + wr) / 2 for _, wl, wr in title.words]
+            mid = (title.left + title.right) / 2
+            fine = [c for c in words if (c - w[0]) * TW > agent.EDGE_PT and not any(
+                e.left <= c <= e.right and e.top <= y <= e.bottom for e in shot.elements)]
+            if not (title.top <= y <= title.bottom and x in words):
+                why = f"not on a word of the title: {(x, y)}"
+            elif (x - w[0]) * TW <= agent.EDGE_PT:
+                why = f"in the edge zone: {(x - w[0]) * TW:.0f} pt from the window's edge"
+            elif any(e.left <= x <= e.right and e.top <= y <= e.bottom for e in shot.elements):
+                why = "on a link or button"
+            elif abs(x - mid) > min(abs(c - mid) for c in fine) + 1e-9:
+                why = "not the word nearest the line's middle"
+            elif ("triple-click" not in " ".join(marks.get("atoms") or []) or marks.get("text") is None
+                  or tuple(marks.get("point") or ()) != (x, y)):
+                why = f"marks: {marks}"
+            elif got is None and (key[0] != "select_text" or desc != f"select «{TITLE}»"):
+                why = f"key {key}, desc {desc!r}"
+        count["triple: ok" if not why else "triple: wrong"] += 1
+        if why:
+            misses.append(f"triple: {name}: wants a {want}, {why}")
+
+
+def brackets(count: collections.Counter, misses: list) -> None:
+    """agent.no_half_brackets: a picked span never keeps one bracket of a pair without the other."""
+    for lines, start, end, want in (
+            (["Apollo 11 (July 16-24, 1969) was the"], "July", "1969)", "July 16-24, 1969"),
+            (["Apollo 11 (July 16-24, 1969) was the"], "(July", "1969", "July 16-24, 1969"),
+            (["Apollo 11 (July 16-24, 1969) was the"], "(July", "1969)", "(July 16-24, 1969)"),
+            (["Apollo 11 (July 16-24, 1969) was the"], "July", "1969", "July 16-24, 1969"),
+            (["Apollo 11 (July 16-24, 1969) was the"], "1969)", "the", "1969) was the"),
+            (["Apollo 11 (July 16-24, 1969) was the"], "Apollo", "1969", "Apollo 11 (July 16-24, 1969)"),
+            (["Apollo 11 (July 16-24, 1969) was the"], "July", "was", "(July 16-24, 1969) was"),
+            (["landed in the (Mare", "Tranquillitatis) on July 20"], "(Mare", "Tranquillitatis)",
+             "(Mare Tranquillitatis)"),
+            (["landed in the (Mare", "Tranquillitatis) on July 20"], "Mare", "Tranquillitatis)",
+             "Mare Tranquillitatis"),
+            (["call f(x) twice"], "f(x)", "f(x)", "f(x)"),
+            (["see [1] below"], "1", "1]", "1")):
+        rows = [SimpleNamespace(text=t, words=[(w, 0.0, 0.0) for w in t.split()]) for t in lines]
+        at = [(ri, k, w) for ri, t in enumerate(rows) for k, (w, _, _) in enumerate(t.words)]
+        r0, k0, w0 = next(x for x in at if start in x[2])
+        r1, k1, w1 = next(x for x in at if end in x[2] and x[:2] >= (r0, k0))
+        a, b = agent.no_half_brackets(
+            rows, ((r0, k0, w0.index(start)), (r1, k1, w1.index(end) + len(end))))
+        ws = [w for ri, k, w in at if a[:2] <= (ri, k) <= b[:2]]
+        cut = len(ws[-1]) - b[2]
+        got = " ".join(ws)[a[2]:]
+        got = got[:len(got) - cut]
+        count["brackets" if got == want else "brackets wrong"] += 1
+        if got != want:
+            misses.append(f"brackets: {start!r} to {end!r} gives {got!r}, not {want!r}")
+
+
+def snippets(count: collections.Counter, misses: list) -> None:
+    """agent._pick_words with a stand-in for Jev: a start and an end that don't go together are
+    settled by its choice among whole selections; when that request fails, the likeliest stays."""
+    text = ["see Apollo 11 (disambiguation).", "Apollo 11 (July 16-24, 1969) was the American"]
+    rows = [SimpleNamespace(text=t, words=[(w, 0.0, 0.0) for w in t.split()]) for t in text]
+    starts, ends = agent.word_marks(rows)
+
+    def label(marks: dict, *mark) -> str:
+        return next(k for k, v in marks.items() if v == mark)
+    first = {"select_start": {"type": "choice", "confidence": 0.64, "choice": label(starts, 1, 2, 0), "probabilities": {
+                 label(starts, 1, 2, 0): 0.64, label(starts, 1, 0, 0): 0.2}},
+             "select_end": {"type": "choice", "confidence": 0.28, "choice": label(ends, 1, 7, 8), "probabilities": {
+                 label(ends, 1, 7, 8): 0.28, label(ends, 1, 4, 5): 0.22, label(ends, 1, 4, 4): 0.2}}}
+    for name, second, want in (
+            ("settled", "(July 16-24, 1969)", "(July 16-24, 1969)"),
+            ("none of them", "none", "(July 16-24, 1969) was the American"),
+            ("the request fails", None, "(July 16-24, 1969) was the American")):
+        asked = []
+
+        def ask(state, questions, images=None):
+            asked.append(questions)
+            if len(asked) == 1:
+                return first
+            if second is None:
+                raise agent.decide.DecisionError("made up")
+            assert second in questions["select_exact"]["criteria"], questions
+            return {"select_exact": {"type": "choice", "choice": second, "confidence": 0.9}}
+        me = SimpleNamespace(jev=SimpleNamespace(ask=ask, last_ms=1.0),
+                             memory=SimpleNamespace(summary=lambda shot: "none"))
+        kind = next(c for c in vars(agent).values() if isinstance(c, type) and hasattr(c, "_pick_words"))
+        span = kind._pick_words(me, "copy the dates", [], SimpleNamespace(app="Safari", context={}),
+                                rows, starts, ends, {}, "lines")
+        got = agent.span_text(rows, span)
+        ok = got == want and len(asked) == 2
+        count["snippets" if ok else "snippets wrong"] += 1
+        if not ok:
+            misses.append(f"snippets, {name}: {got!r}, not {want!r} ({len(asked)} requests)")
+
+
 def caret(line, x0: float, fx: float) -> int:
     """The place between characters a press at fx (a fraction of the screen's width) goes to."""
     pos = (fx * PW - x0) * S
@@ -247,6 +447,9 @@ def main() -> int:
                 if kind != "ok":
                     misses.append(f"{kind}: {font} {size} {text!r} at {text[:got]!r}|")
         chips(font, size, aspect, count, misses)
+    triples(count, misses)
+    brackets(count, misses)
+    snippets(count, misses)
     print(", ".join(f"{k} {v}" for k, v in sorted(count.items())))
     bad = [x for x in misses if not x.startswith(("takes a mark", "button, takes a mark"))]
     for x in (misses if verbose else bad):

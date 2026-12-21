@@ -46,6 +46,7 @@ Every request is saved with its screenshot in logs/ (see steplog.py).
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -62,6 +63,8 @@ from decide import Image, Jev
 from steplog import StepLog
 
 MAX_STEPS = 6
+PAGE_WAIT = 2.5  # s: at most this long for a page to come (after Return, a link, a site opened)
+PAGE_WALK = (0.3, 250)  # its reads of the page's elements: time budget (s) and most elements
 FINISHED = 0.6       # at a pause: act once Jev is this sure you have finished
 HAS_COMMAND = 0.5    # below this, what was said isn't a command
 SPLIT = 0.5          # a new command starts at a break point at or above this
@@ -177,16 +180,23 @@ ACTIONS = {
                 "'open Terminal', 'go to Safari', 'back to Mail'. Also the first step when the "
                 "user names an app that isn't in front to quit, hide, minimize or close it: "
                 "'quit Preview' while Safari is in front opens Preview, then quits it. Not for "
-                "hiding, quitting or closing the app in front",
+                "hiding, quitting or closing the app in front. Not for a website named like "
+                "an app ('open YouTube', 'open Gmail'): that is go_to_website",
     "open_folder": "open a usual folder in Finder: Desktop, Documents, Downloads, Home, "
                    "Applications, Pictures, Music, Movies, iCloud Drive or Trash",
     "go_to_website": "open a website or web address in one step (it types the address "
                      "itself, in a new tab of its own, so no new tab is needed first; in the "
                      "browser the user names, if any): 'go to nasa.gov', 'open wikipedia "
-                     "dot org', 'go to nasa.gov in Firefox', 'a new tab with nasa.gov'",
+                     "dot org', 'open YouTube', 'open Gmail', 'go to nasa.gov in Firefox', "
+                     "'a new tab with nasa.gov'",
     "web_search": "search the web in one step (opens the browser with the results, in a new "
                   "tab of its own; the browser the user names, if any): 'google cheap hotels', "
-                  "'search the web for flights to Rome', 'look up pasta recipes in Safari'",
+                  "'search the web for flights to Rome', 'look up pasta recipes in Safari'. "
+                  "Also to open or look up something on a website that isn't in front: 'open "
+                  "the Eiffel Tower on Wikipedia' (the results lead to its page). Not to find "
+                  "something on the website in front, such as one the user just had opened: "
+                  "'open Amazon and find red socks' uses Amazon's own search box (click it, "
+                  "then type_text)",
     "click": "click something visible on `screen` with your pointer: a tab (in any app with "
              "tabs: a browser, Finder, Terminal...), button, link, menu, file, item, checkbox, "
              "switch, field, search box or the address bar ('click Save', 'go to the last "
@@ -198,7 +208,10 @@ ACTIONS = {
              "close button closes all its tabs), even when a toolbar or format bar on `screen` "
              "has a button, checkbox or pop-up of the same name: saying the command doesn't "
              "name the button. Click one of those only when the user says to click or press "
-             "it. Not "
+             "it. The buttons of a video or music player shown on `screen` are different: they "
+             "are clicked, also when a key or a menu command does much the same ('pause it', "
+             "'press play', 'mute the video', 'make the video full screen': its Full screen "
+             "button, as the menu's Enter Full Screen is for the window). Not "
              "to copy the words of a link: clicking a link opens it (select_text selects them). "
              "Not Calculator's number and sign keys for a sum: calculate types the whole sum",
     "double_click": "double-click something on `screen`, such as a file or folder to open it",
@@ -230,12 +243,13 @@ ACTIONS = {
                     "own keys): 'new tab', 'close the tab', 'close the window', 'new note', "
                     "'save', 'print this', 'find', 'make it bold', 'make the page bigger', "
                     "'reload', 'go back', 'bookmark this', 'get info', 'rename', 'put the "
-                    "selected files in the Trash', 'quit', 'hide it', 'minimize', 'full "
-                    "screen', 'show the sidebar', 'sort by name', 'export as PDF', 'make it "
+                    "selected files in the Trash', 'quit', 'hide it', 'minimize', 'make the "
+                    "window full screen', 'show the sidebar', 'sort by name', 'export as PDF', 'make it "
                     "upper case', 'align it to the right', 'add a bulleted list'; also when a "
                     "toolbar or format bar has a button or checkbox of the same name, unless the "
                     "user says to click or press it. Just opening a menu to look in it is click",
-    "system_key": "a media key: volume up or down, mute, play or pause, next or previous song",
+    "system_key": "a media key: volume up or down, mute, play or pause, next or previous song; "
+                  "when the player's own button for it is on `screen`, that is click",
     "scroll": "scroll up, down, left or right: 'scroll down', 'scroll up a bit', 'show more of "
               "the page'",
     "select_text": "select (highlight) text on `screen` that the user names or describes: "
@@ -550,6 +564,21 @@ def _words(s: str) -> set[str]:
     return set(re.findall(r"\w+", s.lower()))
 
 
+def click_point(t: Target, lines: list) -> tuple[float, float]:
+    """Where to click a target that isn't a line of text: its middle, but for a link with
+    several lines of text (`lines`: the screen's) the middle of its title, the line its name
+    starts with. A link's outline also takes in the empty space beside short lines, where a
+    click does nothing: the middle of a Google result's outline is on the very edge between its
+    address and the gap beside its title, and clicks there opened nothing."""
+    inside = [x for x in lines if x.text.strip() and _inside(t.box, *x.center)]
+    if t.kind != "link" or len(inside) < 2:
+        return t.center
+    name = t.name.lower().split()
+    titles = [x for x in inside if x.text.lower().split() == name[:len(x.text.split())]]
+    return (titles[0] if titles
+            else min(inside, key=lambda x: abs(x.center[1] - t.center[1]))).center
+
+
 def _inside(box, x: float, y: float, pad: float = 0.0) -> bool:
     return box[0] - pad <= x <= box[2] + pad and box[1] - pad <= y <= box[3] + pad
 
@@ -815,18 +844,61 @@ def word_point(lines: list, rows: list, mark: tuple, end: bool, aspect: float = 
     return x, t.center[1]
 
 
-def best_span(a: dict, starts: dict, ends: dict) -> tuple | None:
-    """The likeliest start and end Jev chose (select_start, select_end) that are in order: the
-    start before the end. None when it chose none."""
+def best_spans(a: dict, starts: dict, ends: dict, rows: list, n: int = 16) -> dict:
+    """The likeliest selections from the starts and ends Jev chose (select_start, select_end)
+    that are in order, the start before the end, and never with half a pair of brackets:
+    {its text: (start, end)}, likeliest first, at most `n`."""
     ps = {k: v or 0.0 for k, v in ((a.get("select_start") or {}).get("probabilities") or {}).items()
           if k in starts and (v or 0.0) >= 0.01}
     pe = {k: v or 0.0 for k, v in ((a.get("select_end") or {}).get("probabilities") or {}).items()
           if k in ends and (v or 0.0) >= 0.01}
     pairs = [(ps[s] * pe[e], s, e) for s in ps for e in pe if starts[s] < ends[e]]
-    if not pairs:
-        return None
-    _, s, e = max(pairs)
-    return starts[s], ends[e]
+    out: dict = {}
+    for _, s, e in sorted(pairs, reverse=True):
+        span = no_half_brackets(rows, (starts[s], ends[e]))
+        out.setdefault(span_text(rows, span), span)
+        if len(out) >= n:
+            break
+    return out
+
+
+def span_text(rows: list, span: tuple, longest: int = 300) -> str:
+    """The text a selection takes, its middle left out if it is very long."""
+    (r0, k0, c0), (r1, k1, c1) = span
+    words = [w for ri in range(r0, r1 + 1) for k, (w, _, _) in enumerate(row_words(rows[ri]))
+             if (r0, k0) <= (ri, k) <= (r1, k1)]
+    text = " ".join(words)
+    text = text[c0:len(text) - (len(words[-1]) - c1)]
+    half = longest // 2
+    return text if len(text) <= longest else f"{text[:half]} … {text[-half:]}"
+
+
+def no_half_brackets(rows: list, span: tuple) -> tuple:
+    """A picked span that never keeps one bracket of a pair without the other. A bracket at its
+    start or end whose other half it leaves out goes: from "July" to "1969)" in "Apollo 11
+    (July 16-24, 1969) was" it ends at "1969". For one further in, the other half comes too if
+    it is the next character: from "Apollo" to "1969" it ends at "1969)"."""
+    (r0, k0, c0), (r1, k1, c1) = span
+    words = [(ri, k, w) for ri in range(r0, r1 + 1)
+             for k, (w, _, _) in enumerate(row_words(rows[ri])) if (r0, k0) <= (ri, k) <= (r1, k1)]
+    first, last = words[0][2], words[-1][2]
+    text = " ".join(w for _, _, w in words)[c0:]
+    text = text[:len(text) - (len(last) - c1)]
+    (a, _), (_, z) = _core(first), _core(last)
+    s, e = c0, c1
+    for left, right in ("()", "[]", "{}"):
+        extra = text.count(left) - text.count(right)
+        if extra < 0 and right in last[z:c1]:
+            e = z
+        elif extra > 0 and left in first[c0:a]:
+            s = a
+        elif extra > 0 and last[c1:] == right:
+            e = len(last)
+        elif extra < 0 and first[:c0] == left:
+            s = 0
+    if len(words) == 1 and s >= e:
+        return span
+    return (r0, k0, s), (r1, k1, e)
 
 
 def onto_words(lines: list, b: dict, aspect: float = 1.6, img=None) -> tuple | None:
@@ -891,6 +963,32 @@ def paragraphs(lines: list) -> list[list]:
         if len(block) > 1:
             blocks.append(block)
     return blocks
+
+
+EDGE_PT = 40.0  # a web page's left-edge zone, in points from the window's left edge
+
+
+def triple_point(shot, lines: list, t, p: tuple) -> tuple | None:
+    """Where a triple-click selects line t whole, instead of a drag pressed at p: in a browser,
+    when p is within EDGE_PT of the window's left edge (a drag that starts at a page's left
+    edge can open a swipe-in menu, as YouTube's does, instead of selecting) and t is a block of
+    its own (paragraphs: a triple-click selects the paragraph under the point). On a word near
+    the line's middle, inside the window, past that zone and off any link or button (a click
+    there would follow it). ((x, y), word), or None: the drag as before."""
+    w, pts = getattr(shot, "window", None), (getattr(shot, "bounds", None) or (0, 0, 0, 0))[2]
+    if shot.app not in mac_actions.BROWSERS or not w or not pts:
+        return None
+    edge = w[0] + EDGE_PT / pts
+    if not w[0] <= p[0] <= edge or any(x is t for b in paragraphs(lines) for x in b):
+        return None
+    y, mid = t.center[1], t.center[0]
+    for word, wl, wr in sorted(row_words(t), key=lambda x: abs((x[1] + x[2]) / 2 - mid)):
+        x = (wl + wr) / 2
+        if edge < x < w[2] and w[1] <= y <= w[3] and not any(
+                getattr(e, "role", "") in CLICKABLE and e.left <= x <= e.right
+                and e.top <= y <= e.bottom for e in shot.elements):
+            return (x, y), word
+    return None
 
 
 def targets(shot: mac_actions.Shot, limit: int = 253) -> dict[str, Target]:
@@ -981,6 +1079,34 @@ def tab_places(T: dict) -> dict[str, str]:
     return {t.name: f"tab {i} of {len(row)} from the left"
             for row in rows if len(row) > 1
             for i, t in enumerate(sorted(row, key=lambda t: t.box[0]), 1)}
+
+
+def sends_page(action: str, key, desc: str, shot: mac_actions.Shot, point=None) -> bool:
+    """Whether a step in a browser goes to a page: Return or Enter (a search or a form sent),
+    or a click on a link: a target that is one, or a spot inside a link's frame (Jev's own box,
+    a link's text). The next look waits for that page (Agent.await_page)."""
+    if action == "click":
+        t = targets(shot).get(desc.removeprefix("click "))
+        x, y = point or (t.center if t else (-1.0, -1.0))
+        return (t is not None and t.kind == "link") or any(
+            e.role == "link" and e.left <= x <= e.right and e.top <= y <= e.bottom
+            for e in shot.elements)
+    if action != "shortcut" or not (isinstance(key, tuple) and key[:1] == ("shortcut",)):
+        return False
+    name = str(key[1])
+    keys = name[5:] if name.startswith("keys ") else SHORTCUTS.get(name, ("",))[0]
+    return keys.strip().lower() in ("return", "enter")
+
+
+def inserted(old: list, now: list, whole: bool) -> int:
+    """How many things `now` has that `old` hadn't (lists of elements' (role, label) in the
+    order of the walk, matched in order: a second "Action menu" is a new one). A walk stops at a
+    time budget or a count, which cuts off the END of its list: unless `old` was walked whole,
+    only what comes before the last thing both have counts, i.e. what was put in among old
+    things, not what a longer walk reached (Safari lists its toolbar after the page)."""
+    blocks = difflib.SequenceMatcher(None, old, now, autojunk=False).get_matching_blocks()
+    end = len(now) if whole else max((b + n for _, b, n in blocks if n), default=0)
+    return end - sum(n for _, _, n in blocks)
 
 
 def changes(before: mac_actions.Shot, after: mac_actions.Shot) -> dict:
@@ -1558,6 +1684,7 @@ class Brain:
     def __init__(self, jev: Jev, log: StepLog, env=None):
         self.mac = env or mac_actions  # tests pass a stand-in that records actions
         self.jev = jev
+        self._to_page: tuple | None = None  # the last step went to a page: (the look before, opened)
         self.log = log
         installed = self.mac.installed_apps(250)
         apps = dict.fromkeys(["Finder", *self.mac.running_apps(), *installed])
@@ -1593,14 +1720,66 @@ class Brain:
         m = self.mac
         shot = m.screenshot()
         lines = self.workers.submit(m.read_text, shot.full)
-        elements = self.workers.submit(m.ui_elements)
+        elements = self.workers.submit(self.walk)
         menus = self.workers.submit(lambda: m.menu_items(max_age=0.0) if fresh else m.menu_items())
         context = self.workers.submit(m.app_context)
         shot.app, shot.focus = m.frontmost_app(), m.focused_field()
-        shot.lines, shot.elements, shot.menus = lines.result(), elements.result(), menus.result()
+        shot.lines, (shot.elements, shot.whole), shot.menus = (
+            lines.result(), elements.result(), menus.result())
         shot.context = context.result()
         shot.window = (shot.context or {}).pop("window_frame", None)  # where a scroll goes
         return shot
+
+    def walk(self, budget: float = 0.15, limit: int = 150) -> tuple[list, bool]:
+        """The front app's elements, and whether the walk ended by itself: one cut short by its
+        time budget or count lacks the end of the list."""
+        t = time.time()
+        els = self.mac.ui_elements(budget=budget, limit=limit)
+        return els, time.time() - t < budget and len(els) < limit
+
+    def await_opened(self, before: mac_actions.Shot, opened: bool) -> None:
+        """After a step that went to a page, before the next look: between two steps of a
+        command, and between two commands of a sentence. A look at YouTube 0.3 s after it was
+        opened read little of it, not its search box, and the search went to Google instead.
+        opened: a website or a search, in a tab of its own (else a link or Return in a page)."""
+        self._to_page = None
+        if opened:
+            time.sleep(1.0)
+        self.await_page(before, new_tab=opened)  # until its page can be read
+
+    def await_page(self, before: mac_actions.Shot, new_tab: bool = False) -> None:
+        """After a step that goes to a page (sends_page): until the page shows new things, the
+        browser has stopped loading and what came has stopped changing, at most PAGE_WAIT s.
+        Suggestions closing, a tab's new title or the Stop button isn't the page yet: YouTube's
+        results came about a second after Return, and a look before them clicked Search again,
+        which hid them. The page is compared with the look before the step (whose walk shared
+        the time with other reads) and with a first read right after it. new_tab: a website or
+        a search just opened in a tab of its own, so the page before isn't in the way, but the
+        new one's elements can be late: a look 1.6 s after a Google search saw its results
+        drawn but read none of them, and its click on one did nothing. So this waits only until
+        3 links show that the look before didn't read: a browser's toolbar has none, and a read
+        can reach it while the page itself can't be read yet."""
+        def page(els: list) -> list:
+            return [(e.role, e.label) for e in els if e.role != "tab"]  # a tab's title comes early
+        refs = [(page(before.elements), before.whole)]
+        had = Counter(refs[0][0])
+        end, came, last = time.time() + PAGE_WAIT, False, None
+        while time.time() < end:
+            els, whole = self.walk(*PAGE_WALK)
+            now = page(els)
+            if new_tab:
+                if sum((Counter(x for x in now if x[0] == "link") - had).values()) >= 3:
+                    return  # its page can be read, loading or not: no later than that
+            elif any(label.lower().startswith("stop loading") for _, label in now):
+                pass
+            elif came and inserted(last[0], now, last[1]) < 3:
+                return  # what came has stopped changing
+            elif not came:
+                came = any(inserted(old, now, w) >= 3 for old, w in refs)
+            if len(refs) == 1:
+                refs.append((now, whole))  # right after the step: the page before, mostly
+            last = (now, whole)
+            time.sleep(0.1)
 
     def look_soon(self) -> Future:
         return self.pool.submit(self.look)
@@ -1760,7 +1939,11 @@ class Brain:
                                          "keeps every word that says what to find, including "
                                          "what about it is wanted: 'search for the opening "
                                          "hours of the Louvre' searches 'the opening hours of "
-                                         "the Louvre', not just 'the Louvre'. "
+                                         "the Louvre', not just 'the Louvre'. When the user says "
+                                         "which website it is on, a web search keeps that too: "
+                                         "'open the Eiffel Tower on Wikipedia' and 'look up the "
+                                         "Eiffel Tower on Wikipedia' both search 'the Eiffel "
+                                         "Tower on Wikipedia', not 'the Eiffel Tower'. "
                                          "For Calculator, a sum written with symbols."}
             if self.browsers:  # where a website or search opens, asked along with what it is
                 q["browser"] = {"type": "choice", "criteria": {
@@ -1807,7 +1990,9 @@ class Brain:
                                  "'copy the fourth paragraph' is 2 (select it, then copy), "
                                  "'find the word cat on this page' is 2 (open Find, then type "
                                  "the word), 'search Wikipedia for cats' is 3 (click the search box, type, "
-                                 "press Return), 'quit Keynote' or 'minimize Keynote' while "
+                                 "press Return), 'play a cooking video on YouTube' is 4 or "
+                                 "more (search: those 3 actions, then click a video), "
+                                 "'quit Keynote' or 'minimize Keynote' while "
                                  "another app is in front is 2 (switch to Keynote, then quit or "
                                  "minimize it), 'close the weather tab' while another tab is in "
                                  "front is 2 (click it, then close it), 'print the receipt' in "
@@ -2059,6 +2244,14 @@ class Brain:
             first, final = rows[got[0][0]], rows[got[1][0]]
             p = in_window(shot, word_point(lines, rows, got[0], False, aspect, shot.full),
                           first.left, first.right, first.center[1])
+            ws = row_words(first)
+            whole = (first is final and got[0][1:] == (0, 0)
+                     and got[1][1:] == (len(ws) - 1, len(ws[-1][0])))
+            tp = triple_point(shot, lines, first, p) if whole else None
+            if tp is not None:
+                marks.update(point=tp[0], text=first, text_end=final, atoms=atoms(
+                    tp[0], f"«{tp[1]}» in «{first.text[:40]}»", "triple-click"))
+                return self.mac.click(shot, *tp[0], count=3)
             q = in_window(shot, word_point(lines, rows, got[1], True, aspect, shot.full),
                           final.left, final.right, final.center[1])
             q = off_buttons(shot.elements, p, q, final.left, final.bottom - final.top, aspect)
@@ -2088,12 +2281,13 @@ class Brain:
         request fails)."""
         meant = (f"The next step selects the words of text_on_screen ({text}) that the user "
                  "means: just the thing they named or pointed to, nothing before or after it.")
+        state = {"what_the_user_said": command,
+                 "steps_already_done_for_this_command": steps or "none yet",
+                 "earlier_commands": self.memory.summary(shot),
+                 "app_in_front": shot.app, **(shot.context or {}),
+                 "text_on_screen": [t.text for t in rows]}
         a = self.jev.ask(
-            {"what_the_user_said": command,
-             "steps_already_done_for_this_command": steps or "none yet",
-             "earlier_commands": self.memory.summary(shot),
-             "app_in_front": shot.app, **(shot.context or {}),
-             "text_on_screen": [t.text for t in rows]},
+            state,
             {"select_start": {"type": "choice", "criteria": {
                 **dict.fromkeys(starts), "none": "the text meant isn't in text_on_screen"},
                 "instructions":
@@ -2115,7 +2309,26 @@ class Brain:
                            "end": decide.choice(a, "select_end"), "ms": round(self.jev.last_ms)}
         if "none" in (decide.choice(a, "select_start")[0], decide.choice(a, "select_end")[0]):
             return None
-        return best_span(a, starts, ends)
+        spans = best_spans(a, starts, ends, rows)
+        if len(spans) < 2:
+            return next(iter(spans.values()), None)
+        # A start and an end picked apart need not go together (from "(July" on to "that", in "(July
+        # 16-24, 1969) was the American spaceflight that"): Jev picks among the likeliest whole
+        # selections, word for word. On saved pages: 37 of 38 right, against 23 without this
+        try:
+            b = self.jev.ask(state, {"select_exact": {"type": "choice", "criteria": {
+                **dict.fromkeys(spans), "none": "none of these is what the user means"},
+                "instructions":
+                    "The next step selects the words of text_on_screen that the user means. Each "
+                    "option is a selection, word for word. Which one is exactly the thing they "
+                    "named or pointed to: all of it, and nothing before or after it that they "
+                    "didn't ask for?"}})
+        except decide.DecisionError as e:
+            print(f"    (choosing among the selections failed: {e})")
+            return next(iter(spans.values()))
+        exact = decide.choice(b, "select_exact")
+        marks["picked"].update(exact=exact, exact_ms=round(self.jev.last_ms))
+        return spans.get(exact[0]) or next(iter(spans.values()))
 
     def refine(self, said: str, steps: list[str], shot: mac_actions.Shot, b: dict) -> dict:
         """Small target: look again at a zoomed-in crop around it for a precise position."""
@@ -2389,19 +2602,24 @@ class Brain:
             return True
         self.log.save({**record, "decision": "act"}, shot)
         print(f"heard> {said}   [{ms:.0f} ms, finished {fin:.2f}]")
+        self.run_all(commands, shot, (a, state, ms) if len(commands) == 1
+                     and not self.leans_to(a, dropped) else None)
+        return True
+
+    def run_all(self, commands: list[str], shot: mac_actions.Shot | None, first) -> None:
+        """Carry out the commands of one sentence, in order. first: the answers about what was
+        said, for a sentence of one command (with several, they mix the commands up: 'open
+        Firefox. close the tab' pressed cmd+w first), unless they point at a step dropped for
+        these words (leans_to)."""
         for n, command in enumerate(commands, 1):
             if len(commands) > 1:
                 print(f"  command {n}/{len(commands)}: {command}")
-            # answers about the whole of what was said are only reused when it is one command:
-            # with several, they mix them up ('open Firefox. close the tab' pressed cmd+w first).
-            # Nor when they point at a step dropped for these words (leans_to).
-            if not self.run(command, shot if n == 1 else None,
-                            first=(a, state, ms) if len(commands) == 1
-                            and not self.leans_to(a, dropped) else None):
+            if n > 1 and self._to_page:
+                self.await_opened(*self._to_page)  # 'open YouTube and find ...': its page first
+            if not self.run(command, shot if n == 1 else None, first=first):
                 if n < len(commands):
                     print("  Stopped; the rest of what you said was not done.")
                 break
-        return True
 
     def _remember(self, said: str, did: list[str]) -> None:
         self.memory.end(said, did)
@@ -2455,6 +2673,7 @@ class Brain:
         start = time.time()
         steps = list(steps or [])
         shot = shot or self.look(fresh=True)
+        self._to_page = None
         self.memory.begin(command, shot)
         ok, done = True, set(done or ())
         changed = None  # what looks different since the last step
@@ -2606,6 +2825,10 @@ class Brain:
             if failed:
                 ok = False
                 break
+            opened = action in ("go_to_website", "web_search")
+            self._to_page = (shot, opened) if opened or (
+                shot.app in mac_actions.BROWSERS and sends_page(action, key, desc, shot,
+                                                                marks.get("point"))) else None
             way, p_way = top(a, "get_to")
             sure_rest = (len(steps) == 1 and way in THEN_STEP and p_way >= GO_FIRST
                          and decide.noul(a, "one_more") >= ONE_MORE)
@@ -2619,7 +2842,10 @@ class Brain:
             elif len(steps) >= need or finishes(a, action, ranked, ways):
                 break
             # let the screen update; a web page needs longer before it shows what it is
-            time.sleep(1.0 if action in ("go_to_website", "web_search") else 0.15)
+            if self._to_page:
+                self.await_opened(*self._to_page)
+            else:
+                time.sleep(0.15)
             before, shot = shot, self.look(fresh=True)
             self.memory.saw(shot)
             changed = changes(before, shot)
@@ -2909,6 +3135,13 @@ class Brain:
                                                  tlines)
                 start = in_window(shot, (drag_x(tlines, l0, 0, False, aspect), l0.center[1]),
                                   l0.left, l0.right, l0.center[1])
+                tp = triple_point(shot, tlines, l0, start) if l0 is l1 else None
+                if tp is not None:
+                    p = tp[0]
+                    marks.update(point=p, text=l0, text_end=l1, atoms=atoms(
+                        p, f"«{tp[1]}» in «{l0.text[:40]}»", "triple-click"))
+                    return ((lambda: m.click(shot, *p, count=3)), at(p), marks,
+                            f"select «{l0.text[:40]}»")
                 end = in_window(shot, (drag_x(tlines, l1, len(row_words(l1)) - 1, True, aspect),
                                        l1.center[1]), l1.left, l1.right, l1.center[1])
                 end = off_buttons(shot.elements, start, end, l1.left, l1.bottom - l1.top, aspect)
@@ -2985,7 +3218,7 @@ class Brain:
             if t.line:
                 marks["text"] = t.line
                 return self.point_on(t.line, command, b), name
-            return t.center, name
+            return click_point(t, shot.lines), name
         if not b or visible < 0.3:
             return None, None
         cx, cy = (b["left"] + b["right"]) / 2, (b["top"] + b["bottom"]) / 2
@@ -2996,14 +3229,16 @@ class Brain:
             if near:  # the likeliest by name, weighed by how much of the box it covers
                 t = max(near, key=lambda t: probs[t.name] * (_share(t.box, bb) + 0.1))
                 marks["target"] = t.box
-                return (self.point_on(t.line, command, b) if t.line else t.center), t.name
+                return (self.point_on(t.line, command, b) if t.line
+                        else click_point(t, shot.lines)), t.name
             if max(bb[2] - bb[0], bb[3] - bb[1]) > 0.1:
                 return None, None
         under = [t for t in T.values() if _inside(t.box, cx, cy) and _area(t.box) <= 6 * _area(bb) + 1e-4]
         if under:
             t = min(under, key=lambda t: _area(t.box))
             marks["target"] = t.box
-            return (self.point_on(t.line, command, b) if t.line else t.center), t.name
+            return (self.point_on(t.line, command, b) if t.line
+                    else click_point(t, shot.lines)), t.name
         w, h = b["right"] - b["left"], b["bottom"] - b["top"]
         if (w < SMALL or h < SMALL) and max(w, h) < 0.12:
             b = self.refine(command, steps, shot, b)
@@ -3128,6 +3363,10 @@ def main() -> None:
                              "out --local to use it.")
         key = decide.api_key(url)
         jev = Jev(key, url, model)
+        if args.local:  # the local model's own request structure (local_dm.py)
+            import local_dm
+            jev = local_dm.client(jev, globals())
+            model = jev.model  # the model that answers (Ollama's name for it, if Ollama does)
     except decide.DecisionError as e:
         raise SystemExit(str(e))
     if not key and decide.on_openrouter(url):

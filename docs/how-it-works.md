@@ -52,8 +52,11 @@ flowchart TD
    screenshot goes out for every 4 test commands. When a command selects only some words of a
    line (an address inside a sentence), one more short request, without the screenshot, asks
    where those words start and end in the text read on screen. The drag then starts just
-   before the first letter and ends just after the last one, never on a button.
-4. **Acting, mouse first.** Tabs, buttons, links, files and fields are clicked, with the gold
+   before the first letter and ends just after the last one, never on a button. A whole line
+   that stands alone in a browser, whose drag would start at the page's left edge (where
+   YouTube opens its side menu), is selected with a triple-click on it instead.
+4. **Acting, mouse first.** Tabs, buttons (a video player's too), links, files and fields are
+   clicked, a link on its title, with the gold
    pointer gliding there first. An app's own commands are picked from its menus: the gold
    pointer goes to the menu's name in the menu bar, and the command is pressed through
    Accessibility, without the menu dropping down (only if the app refuses that, its keys are
@@ -65,12 +68,15 @@ flowchart TD
    soft swoosh when a command starts acting (`sounds/swoosh.wav`, made for Open Skydive), a
    hollow pop when a step waits for your yes (macOS's Bottle), and a low thud when it heard a
    command but couldn't act on it (Basso). `--no-sounds` turns them off.
-5. **Again, until done.** After a short wait (0.15 s, or 1 s after opening a website or a web
-   search) it looks again, tells the model what changed, and asks again, until the model says
-   the command is done, at most 6 actions. It doesn't ask again when the model said beforehand
-   that this action finishes the command, or once it has taken as many actions as the model
-   said the command needs, or when the first action only got somewhere and the model had
-   already picked the action that follows.
+5. **Again, until done.** After a short wait (0.15 s; after Return or a link in a browser,
+   until the new page has come and stopped changing, at most 2.5 s; after opening a website
+   or a web search, 1 s and then until its page can be read, at most 2.5 s more; the same
+   between two commands of one sentence) it looks
+   again, tells the model what changed, and asks again,
+   until the model says the command is done, at most 6 actions. It doesn't ask again when the
+   model said beforehand that this action finishes the command, or once it has taken as many
+   actions as the model said the command needs, or when the first action only got somewhere
+   and the model had already picked the action that follows.
 
 ![One step from the offline tests, on a rendered test screen](one-step.png)
 
@@ -123,7 +129,7 @@ levels are described. `box` is a place in a picture. These are the main question
 | `folder` | choice | Which usual folder: Desktop, Documents, Downloads, Home, Applications, Pictures, Music, Movies, iCloud Drive or Trash |
 | `shortcut` | choice | Which key: one of 42 that mean the same in every app or work across the system, or keys you said |
 | `menu_0`, `menu_1`, … | choice | Which command from the menus of the app in front (up to 254 per question) |
-| `text` | choice | The words to type, the website or the search, picked from the phrases in what you said; for Calculator, the sum in symbols |
+| `text` | choice | The words to type, the website or the search (with the website's name, if you named one), picked from the phrases in what you said; for Calculator, the sum in symbols |
 | `browser` | choice | Which browser opens a website or search: the one you named, or else the one in front or your default |
 | `target` | choice | Which thing on screen to click, drag, select or move to, by name (up to 253), or the spot under the pointer. Asked in every request: when the model is sure, no screenshot is needed |
 | `select_from`, `select_to` | choice | Where a text selection starts and ends, by the lines of text on screen |
@@ -142,6 +148,7 @@ levels are described. `box` is a place in a picture. These are the main question
 | `scroll_at` | box | Where to scroll when you didn't say where: a spot in the page, document or list you are looking at (a short request of its own) |
 | **Some words of a line** | | |
 | `select_start`, `select_end` | choice | Where the words you mean start and end, from the text read on those lines: a short request of its own, without the screenshot, when `select_part` says some words |
+| `select_exact` | choice | Which of the likeliest selections, word for word, is exactly what you mean: a second short request, about 75 ms, because a start and an end picked apart don't always go together |
 
 A model that takes no pictures gets `drop_target` in its text-only request too, and picks
 everything by name. The thresholds that turn answers into actions are at the top of `agent.py`,
@@ -153,11 +160,12 @@ each with a comment.
 |---|---|
 | `agent.py` | The questions, the thresholds and the step loop |
 | `decide.py` | The decision-model client: OpenRouter's `/api/v1/decisions` with `typesafe/jev-1.14` by default, or any server with the same API |
+| `local_dm.py` | With `--local` only: asks the model on this Mac in passes, only what each step needs ([more](#local-models-in-detail)) |
 | `voice.py` | Speech to text on your Mac (Whisper base, MLX) |
 | `mac_actions.py` | The actions (open an app, folder or website, click, drag, type, keys, menu commands, media keys, scroll), screenshots, on-screen text (Vision) and Accessibility. No AI. |
 | `overlay.py` | The gold pointer |
 | `steplog.py` | Saves each command's screenshots and answers in `logs/` |
-| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end |
+| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
 | `tools/record_demo.py` | Records the demo on a real Mac: feeds the spoken lines to the agent as microphone audio, records the screen, checks each scene, adds the captions and the music, and with `--tighten` shortens the still pauses between commands ([more](#the-demo-video)) |
 | `tools/make_music.py`, `tools/add_music.py` | The demo's music, written from scratch for it, and its mix under the voice |
 | `tools/make_sounds.py`, `sounds/swoosh.wav` | The soft swoosh a command makes when it starts acting, made from filtered noise (nothing recorded) |
@@ -169,27 +177,26 @@ each with a comment.
 
 ### On a real Mac
 
-From the [demo](demo.mp4), recorded on 18 Dec 2026 on a MacBook with Jev over OpenRouter, in
-one take. "First action" is from the end of your speech to the start of the agent's first action
+From the [demo](demo.mp4), recorded on a MacBook with Jev over OpenRouter, in one take. "First action" is from the end of your speech to the start of the agent's first action
 for that line, and "Done" to the end of its last; most of "Done" is the clicking, typing and app
-switching you watch, not waiting for the model. The model took 0.13 to 1.6 s per step, with a
-median of 0.19 s. The answers to the early request are reused only when a sentence holds one
+switching you watch, not waiting for the model. The model took 0.12 to 0.53 s per step, with a
+median of 0.17 s. The answers to the early request are reused only when a sentence holds one
 command (with several, they mix the commands up), so a sentence with two commands waits for at
 least one more request before its first action; so does a first step that must see the screen,
 as the screenshot goes in a second request.
 
 | You say | Steps | First action | Done |
 |---|---|---|---|
-| "Search the web for the address of Juliana's Pizza in Brooklyn." | 1 | 0.8 s | 1.5 s |
-| "Copy the address and paste it into TextEdit without the formatting." | 4 | 1.7 s | 6.2 s |
-| "Close the Google tab, then work out 96 divided by 3, no wait, 96 divided by 4." | 3 | 1.3 s | 6.2 s |
-| "Copy the result and paste it at the end of my TextEdit doc." | 4 | 1.2 s | 5.6 s |
-| "On a new line, type Sam brings the drinks." | 2 | 0.7 s | 1.7 s |
-| "Make the title bold and center it." | 3 | 2.1 s | 4.4 s |
+| "Open YouTube and find NASA's Apollo 11 landing." | 5 | 0.8 s | 6.6 s |
+| "Click on the first video." | 1 | 0.7 s | 0.9 s |
+| "Pause it and copy the title." | 3 | 1.1 s | 3.5 s |
+| "Open Apollo 11 on Wikipedia." | 2 | 0.5 s | 3.1 s |
+| "Copy the mission dates into TextEdit." | 4 | 0.9 s | 5.1 s |
+| "Go back to YouTube, press play and make the video full screen." | 4 | 0.6 s | 4.8 s |
 | "Stop listening." | | | 0.7 s |
 
-Replayed as offline tests, the same seven commands cost US$0.013 on OpenRouter, US$0.0019 a
-command (US$0.016 before commit 5fabc2f, which stopped Jev from taking each screenshot about 31
+The seven commands of an earlier demo, replayed as offline tests, cost US$0.013 on OpenRouter,
+US$0.0019 a command (US$0.016 before commit 5fabc2f, which stopped Jev from taking each screenshot about 31
 times a request). Real screens hold more text: adding the US$0.0007 a command that the earlier
 estimate of US$0.003 allowed for it gives about US$0.0026, an estimate, not a measurement. It
 leaves out early requests that go unused, which are billed too (about US$0.0004 each on rendered
@@ -312,8 +319,9 @@ French AZERTY, ⌘A arrives as ⌘Q and quits the app.
 Open Skydive works with any server that has Jev's decisions API. `--local` expects llama.cpp's
 `llama-server` (free and open source, MIT licence) on this Mac, running Liquid AI's
 [d1-2B](https://huggingface.co/LiquidAI/d1-2B-GGUF). What you say and what's on your screen
-stay on your Mac, and no key is needed. Local mode hasn't been tried with a real model yet:
-only with a stand-in server, and its requests checked offline against llama-server's rules.
+stay on your Mac, and no key is needed. Ollama works too ([below](#with-ollama)). Local mode has
+had only a short try with a real model: d1-2B on Ollama answered 30 recorded requests and passed
+2 of 3 sample commands. The full test suite hasn't been run with it yet.
 
 Why d1-2B: Open Skydive asks with long lists (every app on your Mac, the menu commands of the
 app in front, everything on screen by name), and d1-2B takes up to 255 options in a choice
@@ -364,28 +372,85 @@ or more in yearly revenue (non-profits that qualify are exempt).
 
    With the `mac-agent` launcher ([Run](#run)), `mac-agent --local --voice` does the same.
 
-**How much it reads.** Each step, Open Skydive sends one request: the screen's text and 20 to
-30 questions with their options. On the 342 test screens that came to 24 questions (median; 32
-at most), about 1,500 characters of screen text (3,600 at most) and 31,000 characters in all
-(42,000 at most): roughly 8,000 to 10,000 tokens, a token being a word or part of one.
-llama-server gives d1-2B the screen's text followed by up to 16 questions at a time, and the
-screen's text with each set must fit in `-ub` tokens; it is read again for each set, one set
-after another. The screen's text and the first 16 questions came to about 21,500 characters
-(median; 32,000 at most), roughly 5,500 to 7,000 tokens, so 8,192 fits most requests, though
-a real Mac's menus can be longer than the test screens'. If llama-server turns a request down
-as too long, Open Skydive stops with its message: start llama-server again with
-`-c 16384 -b 16384 -ub 16384`, which takes more memory.
+**How much it reads.** Each step, the agent asks 20 to 30 questions with their options. On the
+342 test screens that came to 24 questions (median; 32 at most), about 1,500 characters of
+screen text (3,600 at most) and 31,000 characters in all (42,000 at most): roughly 8,000 to
+10,000 tokens, a token being a word or part of one. llama-server gives d1-2B the screen's text
+followed by up to 16 questions at a time, and the screen's text with each set must fit in `-ub`
+tokens; it is read again for each set, one set after another. So by default, with `--local` a
+step is not one request: the agent asks in passes, one at a time, each with at most 16
+questions and at most 7,400 tokens by its own count (`SKYDIVE_LOCAL_BUDGET`, 90% of
+`-ub 8192`), and each pass sends only the part of the state its questions need. The first pass
+of a request goes out at once, the others only when the agent comes to read one of their
+answers, so a pause that isn't a command costs only G, and a later step that finds the command
+done only C.
 
-**Speed.** Nobody has timed d1-2B with requests this long. In an independent benchmark,
-[local-jev-bench](https://github.com/tak-bro/local-jev-bench), it answered requests of five
-questions on average in 0.3 s (median) on an M3 Max, with an earlier version of its files and
-of llama.cpp. Open Skydive's requests are several times longer, so expect a few seconds a step,
-and more on a Mac with fewer graphics cores. In the same benchmark it got 65% of typed
-decisions right.
+| Pass | When | Its questions | What it sends with them | Tokens, median (estimated) |
+|---|---|---|---|---|
+| G | At each pause in speech (the first request, at 0.2 s of quiet, asks only this) and for each typed command | `finished`, `has_command`, and where asked `continues_last`, `reply`, `split_…` and `corrects_…` | What you said, the app in front with its window title, selection and any dialog, keyboard focus, and the previous command or a step waiting for a yes. Not what's on screen, your earlier commands or the steps done | 564 |
+| A | When what you said is a command | `action` with `risky`, `steps_needed`, `get_to`, `one_more`, `last_step` | All of it, as one request would | 5,898 |
+| C | At each later step of a command | `command_done`. If the command is done, nothing more is asked | As G, plus the steps done and what changed after the last one | 729 |
+| A2 | At a later step, when the command isn't done | `action` with `risky`, `last_step` | All of it | 4,582 |
+| D1, D2 | When the agent reads a detail | The details (`target`, `text`, `shortcut`, `menu_…`, `app`…) of the actions that can still be chosen. D1 also asks the questions that can change the actions' shares or how to get there; D2 adds any action D1's answers leave in the running | All but the list of things on screen: a question that picks one of them lists them as its options | 2,127 to 5,847 |
+| P | When a command selects some words of a line | `select_start`, `select_end` | Its own state, as one request would: the lines of text, what you said and the steps done | |
+
+The token counts are estimates, at 3.3 characters a token, for the median request the agent
+made on a real Mac; D's depend on how many actions are still in the running. On the test
+screens, counted with GPT-2's tokenizer as a stand-in for d1-2B's, the medians were G 352, A
+3,834, A2 3,085, C 631, D 859 and P 1,560. `risky` always goes in the same pass as `action`: if
+it gets no usable answer, the action is dropped and the step stops, not sure. A question too
+long for the budget on its own still goes, in a pass of its own. The agent counts a pass's
+tokens before it sends it: English letters, digits and punctuation at 3.3 characters a token at
+first, then by the token counts llama-server reports; any other character (an accented or
+Cyrillic letter, Chinese, Japanese, Korean, an emoji) as a token for each of its 2 to 4 bytes,
+the most it can take, so a screen in another script isn't counted short.
+llama-server shows d1-2B an option's description instead of its key, so where the key is the
+thing's name (a tab, a menu command, the words to type) the name goes in front:
+`Inbox (tab 2 of 5 from the left)`.
+
+**Speed (estimated, not timed).** Nobody has timed d1-2B with Open Skydive's requests. In an
+independent benchmark, [local-jev-bench](https://github.com/tak-bro/local-jev-bench), it
+answered requests of five questions on average in 0.3 s (median) on an M3 Max, with an earlier
+version of its files and of llama.cpp, and got 65% of typed decisions right. The times below are
+worked out from the token estimates above, not measured: llama-server reading 880 tokens a
+second on a base M3 and 2,500 on an M3 Max (scaled from llama.cpp's own figures for Llama 2 7B
+at 8 bits on Apple silicon), 0.08 s (base M3) or 0.04 s (M3 Max) more for each pass, and 3 to
+14% more for passes of 2,000 to 8,000 tokens. For what you said, they run from the pause, 0.5 s
+after you stop speaking; for a step, from its start. The last column sends each step as one
+request (`SKYDIVE_LOCAL_REQUESTS=one`), which llama-server reads in sets of 16 questions, with
+the screen's text again for each set.
+
+| Estimated | Passes | Tokens | Base M3 | M3 Max | One request a step: base M3, M3 Max |
+|---|---|---|---|---|---|
+| A pause that isn't a command, or "wait" | G | 564 | 0.4 s | 0 s (answered before the pause) | 27 s, 9.5 s |
+| A command, to its first action | G, A, D | 8,589 / 10,739 / 12,309 | 10.5 / 13.2 / 15.3 s | 3.6 / 4.5 / 5.3 s | 27 s, 9.5 s |
+| A command's first step asked on its own (each of several said together) | A, D | 7,949 / 10,099 / 11,669 | 10.0 / 12.7 / 14.8 s | 3.5 / 4.5 / 5.2 s | 27 s, 9.6 s |
+| A later step | C, A2, D | 7,437 / 9,587 / 11,157 | 9.2 / 11.9 / 14.0 s | 3.3 / 4.2 / 5.0 s | 23 s, 8.1 s |
+| A later step that finds the command done | C | 729 | 0.9 s | 0.3 s | 23 s, 8.1 s |
+| The largest request: a long utterance and the longest lists | 4 passes | 22,862 | 29 s | 10 s | 96 s, 34 s |
+
+The three figures are for a step with one clear action, one where a second action comes close
+(so its details and the shortcut question are asked too), and one that may also use a menu or
+switch app; how often d1-2B leaves actions that close isn't known. With 44% of later steps
+finding the command done, as in the agent's logs from a real Mac, a later step averages 7.1 s on
+a base M3 and 2.5 s on an M3 Max. At 4 characters a token, a command would take 10.8 s in
+passes against 17.7 s as one request (the middle figure); at 3, 14.6 s against 30.6 s.
+`SKYDIVE_LOCAL_REQUESTS=packed`, which sends all of a command's questions at once, would take
+23.6 s on a base M3 and 8.3 s on an M3 Max (18,381 tokens in 3 passes).
 
 **On another computer.** Without `--local`, `--url` can point at a server on another computer:
 then what you say and the names of what's on your screen go to that computer, unencrypted if
 the address starts with `http://`. With `--local`, the server must be on this Mac.
+
+### With Ollama
+
+[Ollama](https://ollama.com) (0.40 or newer) can serve d1-2B instead of llama-server:
+`ollama pull d1:2b`, then `OLLAMA_CONTEXT_LENGTH=16384 ollama serve`, then step 3 of
+[Set it up](#set-it-up). When `DECISIONS_URL` isn't set and nothing answers at llama-server's
+address, `--local` uses Ollama at 127.0.0.1:11434 (or set
+`DECISIONS_URL=http://127.0.0.1:11434/v1/systemone`). Ollama takes at most 26 options in a choice
+and 64 questions in a request, so a longer list is asked in parts, then among the parts' best
+options. Every request asks Ollama to keep the model loaded; `ollama stop d1:2b` unloads it.
 
 ### Other models
 
@@ -488,13 +553,33 @@ Looked at on 18 December 2026:
   names of what's on screen (buttons, fields, links, lines of text, read by Accessibility and
   macOS text recognition on your Mac), and the model picks what to click by name. An
   icon-only button that has no Accessibility name can't be clicked. If a server takes
-  screenshots and box questions the way Jev does, set `DECISIONS_PICTURES=1`.
+  screenshots and box questions the way Jev does, set `DECISIONS_PICTURES=1`; each step then
+  goes as one request, as with Jev.
 - **Long lists.** One question lists every app on your Mac (over 90 on the Mac Open Skydive
   was tested on), one the menu commands of the app in front (about 160 in a typical app, up
   to 254 in one question), and others everything on screen by name. Every list is kept to 255
   options, d1-2B's limit.
-- **A request turned down stops it.** If the server turns a request down (llama-server answers
-  400, Ollaya 422), Open Skydive stops and shows the server's message instead of guessing.
+- **Asked in stages.** A pause that isn't a command costs one short pass, and so does a later
+  step that finds the command done; the details of actions that can't win aren't asked (see How
+  much it reads, above). In the offline check (below), with made-up answers for every case of
+  the main suite, the passes led to the same actions as one request in all but 12 of 15,870
+  runs, each of those 12 from a shortcut or menu question left out at a share under 5%; with
+  `SKYDIVE_LOCAL_EXACT=1`, in all of them. `SKYDIVE_LOCAL_REQUESTS=one` sends each step as one
+  request instead.
+- **A request turned down is trimmed and asked again.** If llama-server turns a pass down
+  (400), the agent asks once more without the other apps and tabs it saw and your earlier
+  commands, and with at most 100 things on screen, then one question at a time, and leaves out
+  only what is still turned down. A pass that fails (500) is asked again in another order, then
+  in halves. A pass with no reply within 30 s (`SKYDIVE_LOCAL_TIMEOUT`) is skipped and never
+  sent again, and so is one that gets any other error, such as Ollaya's 422; when that happens
+  to a question or a half asked on its own, the rest of the pass isn't sent either. A pause
+  whose G pass got no answer counts as no command, and a step without its action or details
+  stops, not sure. The agent quits only if the server wants a key (401, 403) or has nothing at
+  that address (404), or if llama-server isn't running when the agent starts; if it is still
+  loading the model then, the agent waits for it (up to 2 minutes). With
+  `SKYDIVE_LOCAL_REQUESTS=one` or `DECISIONS_PICTURES=1`, each step is one request, as without
+  `--local`: the agent doesn't wait for the model to load, and a request turned down stops Open
+  Skydive with the server's message.
 - **Tuned with Jev.** The wording and thresholds were tuned with Jev. Run the offline tests
   with your model to see how it does (below).
 - **Licences differ by model.** Check a model's licence before you use it for work.
@@ -509,6 +594,12 @@ Looked at on 18 December 2026:
 | `DECISIONS_URL` (or `JEV_URL`) | `https://openrouter.ai/api/v1/decisions`; `http://127.0.0.1:8080/v1/systemone` with `--local` | Another server with the same API (with `--local`, one on this Mac). OpenRouter is always reached over HTTPS |
 | `DECISIONS_KEY` | not set | A key for a server other than OpenRouter, if it wants one |
 | `DECISIONS_PICTURES` | `1` on OpenRouter, `0` elsewhere | Whether the model gets screenshots; of the models on OpenRouter, only Jev also gets box questions |
+| `SKYDIVE_LOCAL_REQUESTS` | `staged` | How `--local` asks: `staged` in passes, as the agent reads the answers ([Local models in detail](#local-models-in-detail)); `packed` every question at once, in as few passes as fit; `one` each step in one request, as without `--local` |
+| `SKYDIVE_LOCAL_BUDGET` | `7400` | Tokens per pass, by the agent's own count: 90% of llama-server's `-ub 8192`. Use `15000` with `-ub 16384`, `3600` with `-ub 4096` (1000 to 60000) |
+| `SKYDIVE_LOCAL_TIMEOUT` | `30` | Seconds without a reply before a pass is skipped; it isn't sent again (5 to 600) |
+| `SKYDIVE_LOCAL_STATE` | `trim` | `trim`: each pass sends only the part of the state its questions need; `full`: all of it with every pass, an estimated 1.5 to 1.9 s more for each pause, done check or step's details on a base M3 |
+| `SKYDIVE_LOCAL_EXACT` | `0` | `1` also asks the shortcut, menu and app questions when the model gives them a share under 5%: an estimated 0.8 to 2.2 s more on a base M3 when it does. `0` skips them then, unless the answer could move the other actions' shares by more than 5%, end a command at its first step, or decide whether a first action gets to what the command acts on |
+| `SKYDIVE_LOCAL_LOG` | `0` | `1` prints a line for each pass: its kind, how many questions, the tokens the agent estimated and the server counted, seconds, the server's answer and the questions' names (never what's on screen) |
 | `WHISPER_MODEL` | `mlx-community/whisper-base-mlx` | The speech model. `mlx-community/whisper-small-mlx` is more accurate but about 3x slower |
 | `WHISPER_LANGUAGE` | `en` | The language to transcribe. Another code, such as `de`, transcribes that language |
 | `EARLY_S` | `0.2` | Seconds of quiet before Whisper writes down what you said and the first request goes out |
@@ -516,6 +607,10 @@ Looked at on 18 December 2026:
 | `SKYDIVE_POINTER` | on | `off` hides the gold pointer |
 | `SKYDIVE_SOUNDS` | on | `off` plays no sounds (the same as `--no-sounds`); `silent` prints the `(sound: …)` lines without playing them |
 | `AGENT_LOG` | on | `0` saves nothing to `logs/` |
+
+The `SKYDIVE_LOCAL_*` settings apply only with `--local`, and the last five only when it asks
+in passes (not with `SKYDIVE_LOCAL_REQUESTS=one` or `DECISIONS_PICTURES=1`). They are read once,
+at the start; a value the agent doesn't know is replaced by the default, with a line saying so.
 
 Thresholds are at the top of `agent.py`.
 
@@ -537,14 +632,19 @@ Jev they need the API key but no permissions.
 .venv/bin/python tests/check_menus.py          # history and bookmarks stay out of the menu list
 .venv/bin/python tests/check_voice.py          # the voice path, timed, with a stand-in for Jev
 .venv/bin/python tests/check_voice.py --jev -n 3   # the same with Jev, 3 rounds
+.venv/bin/python tests/check_voice.py --local  # the same as --local asks, timed as on a base M3
 .venv/bin/python tests/check_select.py         # where text selections start and end (no model)
+.venv/bin/python tests/check_page_wait.py      # the wait for a page after a site or a search (no model)
+.venv/bin/python tests/check_modifiers.py      # shortcuts let go of their modifiers; clicks carry none (nothing sent)
+.venv/bin/python tests/check_click.py          # links are clicked on their title, not in the space beside it
+.venv/bin/python -B tests/check_requests.py local .   # the main suite as --local asks (no model)
 .venv/bin/python tools/record_demo.py --selftest   # the demo recorder, on a stand-in screen
 ```
 
 The groups are `apps`, `web`, `text`, `finder`, `dlg`, `menu`, `calc`, `sys`, `win`, `mouse`,
 `sp` (speech: pauses, several commands, chatter), `icon`, `form`, `safe`, `sound` (which sound
-a command makes), `demo` (an earlier demo's lines), `demo4` (the scenes of the demo in the
-video), `exp` (first get to a tab, file, paragraph, app or field, then act on it) and `atom`
+a command makes), `demo` (an earlier demo's lines), `demo4` (the scenes of another
+earlier demo), `exp` (first get to a tab, file, paragraph, app or field, then act on it) and `atom`
 (54 cases of one command becoming several actions, several commands becoming one, tabs in
 Finder and Terminal, and what the agent remembers). A name picks the cases that start with it,
 so `demo` also runs `demo4`. The 49 held-out cases (`hold-…`) run only with `--held-out`. `--repeat N` runs each case N times; `--no-log` saves no screenshots or
@@ -554,12 +654,38 @@ answers.
 the recordings in `docs/demo/voice` to the agent in real time, on the stand-in Mac. It needs no
 microphone and moves nothing on your screen.
 
-With a local model, point them at it with the environment variables above (and fewer at a
-time, `-j 2`):
+`check_requests.py local .` runs every case of the main suite as `--local` asks, against a
+pretend llama-server, with no model and nothing sent, in about 4 minutes. It checks that:
+
+- every pass asks the agent's questions word for word, with the part of the state its kind
+  sends;
+- every pass keeps to llama-server's limits (with `--big`, also on made-up screens with long
+  lists, and in Chinese, Japanese, Korean, Russian and emoji);
+- the passes lead to the same actions and test results as one request, apart from questions
+  left out at a share under 5% (with `--exact`, with none left out), and in 60,000 requests with
+  random answers to the same decisions, with the same answers for carrying them out;
+- in 14,000 more random requests, made so that the questions left out under 5% matter most,
+  the other actions' shares stay within 5.3% of one request's, and a first step ends the
+  command in both or in neither;
+- a copy of the answers holds every answer, as one request's would;
+- each way the server can fail ends as [described above](#what-is-different-with-a-local-model);
+- only one pass is on the wire at a time.
+
+`check_voice.py --local` plays the same speech to the stand-in, asked as `--local` asks, each
+pass taking as long as estimated for a base M3 (its tokens at 880 a second, plus 0.08 s). It
+checks that a pause that isn't a command, or "wait", is decided within 0.8 s of the pause, that
+a one-step command's first action comes within 16 s, and that a done check takes at most 1.5 s.
+
+With a local model, run them with `--local`, one case at a time for its timings:
 
 ```bash
-DECISIONS_URL=http://127.0.0.1:8080/v1/systemone DECISIONS_MODEL=d1-2b .venv/bin/python tests/run.py -j 2
+.venv/bin/python tests/run.py --local -j 1
 ```
+
+They then ask llama-server at `http://127.0.0.1:8080/v1/systemone` (or `DECISIONS_URL` and
+`DECISIONS_MODEL`, on this Mac) as `agent.py --local` does, and the report adds the passes of
+each kind, with their median tokens and time. Without `--local`, `DECISIONS_URL` and
+`DECISIONS_MODEL` send each step as one request.
 
 Screenshots and decisions for each case go to `tests/out/` (the last 3 runs are kept). The
 screens render at your display's scale: 2880×1800 on a Retina display, which is what the
@@ -570,7 +696,7 @@ results above used.
 The demo was recorded on a real Mac with `tools/record_demo.py`: the real screen, the real
 agent and Jev's real decisions, in one take. The spoken lines are text-to-speech clips
 (`docs/demo/voice/<scene>.wav`) fed to the agent as microphone audio, so nothing plays out
-loud. The recorder sets the scene up (a sample document in TextEdit, Calculator, a Safari
+loud. The recorder sets the scene up (a sample document in TextEdit and a private Safari
 window), hides other apps without quitting them, checks each scene's result, and stops at once
 if a page could show something private. Afterwards it adds the captions and the music written
 for the video and, with `--tighten`, cuts the still seconds between commands (never while the
@@ -578,7 +704,9 @@ agent works or its effects still move on screen; the video says so). It writes `
 `demo.gif` to `out/` in its work folder (`/tmp/open-skydive-demo-<time>`, or the folder given
 with `--out`), never over files already there unless you add `--overwrite`; copy them to
 `docs/` yourself. It needs ffmpeg (`brew install ffmpeg`) and takes over the screen for a few
-minutes, so run it only with nothing private open.
+minutes, so run it only with nothing private open. With `--stop-early`, a take ends at the first
+scene that fails. Its checks read addresses, titles and the document, not the picture: watch the
+video before using it.
 
 ```bash
 .venv/bin/python tools/record_demo.py                                  # the plan and the checks; does nothing
@@ -644,6 +772,6 @@ are saved in `logs/` on your Mac (`AGENT_LOG=0` turns that off).
 - Shortcuts need the ABC or U.S. keyboard layout (see [Run](#run)).
 - A local model gets no screenshot (see [Local models in detail](#local-models-in-detail)).
 - When the words to select sit in a coloured box, as Google's answers draw an address, the
-  selection can take the space before them: the demo's pasted address starts with one.
+  selection can take the space before them.
 - The offline tests don't cover real screenshots, the real timing of clicks and typing, or
   speech.

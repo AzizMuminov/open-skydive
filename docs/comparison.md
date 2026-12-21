@@ -8,7 +8,7 @@ figures are rough guides only.
 
 | Project | Stars | Platforms | Local model | Speed, as published | Cost, as published |
 |---|---|---|---|---|---|
-| Open Skydive | – | macOS (Apple silicon) | In progress | First action 0.72 to 0.80 s after speech ends, or 1.23 to 2.09 s when it must ask the model again first, as for two commands in a sentence or to see the screen (real Mac, one take); 0.71 s median on a simulated desktop (17 December, earlier code); decision model 0.19 s per step, median (Jev 1.14) | About US$0.0026 per command, estimated (Jev 1.14 on OpenRouter) |
+| Open Skydive | – | macOS (Apple silicon) | Yes (d1-2B) | First action 0.54 to 1.08 s after speech ends (real Mac, one take); 0.71 s median on a simulated desktop (17 December, earlier code); decision model 0.17 s per step, median (Jev 1.14) | About US$0.0026 per command, estimated (Jev 1.14 on OpenRouter) |
 | [Skydive][skydive] (OpenAI) | Closed source | ChatGPT desktop app: macOS 26 or later, Windows | No | Mostly relative: responds 17 times (Default) or 26 times (Fastest) faster than ChatGPT's earlier computer use; about 2 min per OSWorld 2.1 task, against 11 | In ChatGPT Pro, from US$100 a month (not in the EEA, UK or Switzerland), and in Business Premium seats (US$100 a month billed annually, US$125 monthly); Plus users can try it free, up to 60 minutes a week, during a holiday promotion |
 | [Freefall][freefall] | 31,483 | macOS 14+ (Apple silicon); Windows and Linux in preview | Yes (Ollama, LM Studio, vLLM) | 1.2 s to first token (Gemini 3.1 Flash Lite), plus about 0.4 s for a safety check before a click; on a simulated app with the model's time as a fixed stand-in, 1.23 s (typing) to 1.68 s (clicking) from releasing the talk keys, 2.06 to 2.45 s hands-free | US$0.0012 to 0.0023 per test task (estimate, in [BENCHMARKS.md][ff-bench]) |
 | [Opensky][opensky] | 5,831 | macOS (Apple silicon), Windows, Linux | Yes (Qwen3-VL 2B) | 1.16 to 1.31 s from the end of the audio clip to an action handed to a simulated desktop (Gemini Live); 3.47 s from end of speech to the first action request (ChatGPT, Linux) | A ChatGPT plan, US$0 with its local model, or US$0.02 to 3.08 an hour with API keys, at 30 commands an hour (estimate, in [docs/costs.md][os-costs]) |
@@ -49,10 +49,9 @@ costs less, but fewer tests pass ([Decision models][models]). Local models cost 
 
 No two projects time the same span. From the end of speech to the first action:
 
-- Open Skydive: 0.72 and 0.80 s on a real Mac when the early answer could be used, 1.23 to 2.09 s
-  when it had to ask the model again first, as for two commands in a sentence or to see the screen
-  (one take); 0.71 s median on a simulated desktop (17 December, earlier code). It waits for 0.5 s
-  of silence.
+- Open Skydive: 0.54 to 1.08 s on a real Mac (six commands in one take), the longest when it asks the
+  model again first, as for two commands in a sentence or to see the screen; 0.71 s median on a
+  simulated desktop (17 December, earlier code). It waits for 0.5 s of silence.
 - Valen-Team/open-skydive: 0.88 s to a click for one command (Linux). With several in a sentence,
   its first click lands before you finish talking.
 - Opensky: 1.16 to 1.31 s from the end of the audio clip to an action handed to a simulated

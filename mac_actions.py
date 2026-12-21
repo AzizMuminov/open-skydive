@@ -309,6 +309,7 @@ class Shot:
     focus: str = ""                            # what had keyboard focus (focused_field())
     context: dict = field(default_factory=dict)  # what the app says of itself (app_context())
     window: tuple | None = None                # its front window (fractions), from app_context()
+    whole: bool = False                        # the walk for `elements` ended by itself
 
     def to_screen(self, fx: float, fy: float) -> tuple[float, float]:
         x, y, w, h = self.bounds
@@ -454,9 +455,24 @@ def load_shot(path: str, max_px: int = SHOT_PX) -> Shot:
 # Positions are fractions of the screenshot (what the decision model's boxes give).
 
 
+# Command, Shift, Control, Option and Fn, and which of the left or right keys is down.
+_HELD = (Quartz.kCGEventFlagMaskCommand | Quartz.kCGEventFlagMaskShift
+         | Quartz.kCGEventFlagMaskControl | Quartz.kCGEventFlagMaskAlternate
+         | Quartz.kCGEventFlagMaskSecondaryFn | 0x207F)
+
+
+def _plain(ev) -> None:
+    """No modifier keys on the agent's own clicks and scrolls. An event made with no source
+    takes the keys macOS thinks are down, and a shortcut once left Command looking held after
+    it: every click after Cmd+C was a Cmd-click (Safari opened a link in a background tab and
+    didn't switch to a tab clicked)."""
+    Quartz.CGEventSetFlags(ev, Quartz.CGEventGetFlags(ev) & ~_HELD)
+
+
 def _mouse(kind: int, x: float, y: float, button: int, clicks: int = 1) -> None:
     ev = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), button)
     Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, clicks)
+    _plain(ev)
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
 
@@ -523,6 +539,7 @@ def scroll(shot: Shot, fx: float, fy: float, direction: str = "down", lines: int
     dy = {"up": lines, "down": -lines}.get(direction, 0)
     dx = {"left": lines, "right": -lines}.get(direction, 0)
     ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 2, dy, dx)
+    _plain(ev)  # Command or Control with a scroll zooms in some apps
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
     return f"Scrolled {direction} {lines} lines at ({x:.0f}, {y:.0f})."
 
@@ -791,14 +808,36 @@ def parse_keys(keys: str) -> list[tuple[int, int]]:
     return out
 
 
+# The key behind each modifier flag (the left one), to let go of after a shortcut.
+MODIFIER_KEYS = [(Quartz.kCGEventFlagMaskShift, 56), (Quartz.kCGEventFlagMaskControl, 59),
+                 (Quartz.kCGEventFlagMaskAlternate, 58), (Quartz.kCGEventFlagMaskSecondaryFn, 63),
+                 (Quartz.kCGEventFlagMaskCommand, 55)]
+
+
 def _key(code: int, flags: int = 0, text: str | None = None) -> None:
-    for down in (True, False):
-        ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
-        Quartz.CGEventSetFlags(ev, flags)
-        if text is not None:
-            Quartz.CGEventKeyboardSetUnicodeString(ev, len(text.encode("utf-16-le")) // 2, text)
-        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)  # goes to the app in front
-        time.sleep(0.003)
+    try:
+        for down in (True, False):
+            ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
+            Quartz.CGEventSetFlags(ev, flags)
+            if text is not None:
+                Quartz.CGEventKeyboardSetUnicodeString(ev, len(text.encode("utf-16-le")) // 2, text)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)  # goes to the app in front
+            time.sleep(0.003)
+    finally:
+        _let_go(flags)  # even when Ctrl-C lands mid-shortcut
+
+
+def _let_go(flags: int) -> None:
+    """A shortcut's key goes up with its modifiers' flags still on it, and macOS then keeps
+    those modifiers held (Command stayed held for minutes after a Cmd+C): let go of each,
+    one at a time, as a keyboard does."""
+    for mask, code in MODIFIER_KEYS:
+        if flags & mask:
+            flags &= ~mask
+            ev = Quartz.CGEventCreateKeyboardEvent(None, code, False)
+            Quartz.CGEventSetFlags(ev, flags)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+            time.sleep(0.003)
 
 
 def type_text(text: str) -> str:

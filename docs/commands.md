@@ -10,17 +10,17 @@ the gold pointer goes to the menu's name in the menu bar. ⌘ is Command, ⇧ Sh
 
 ### From the demo
 
-The seven lines of the [demo video](demo.mp4), recorded on a real Mac on 18 Dec 2026, and what
-the agent did for each.
+The seven lines of the [demo video](demo.mp4), recorded on a real Mac, and what the agent does
+for each.
 
 | You say | What happens |
 |---|---|
-| "Search the web for the address of Juliana's Pizza in Brooklyn." | Opens Google's results for "the address of Juliana's Pizza in Brooklyn" in a new Safari tab |
-| "Copy the address and paste it into TextEdit without the formatting." | Drags across just the address in Google's answer, ⌘C, switches to TextEdit, Edit > Paste and Match Style |
-| "Close the Google tab, then work out 96 divided by 3, no wait, 96 divided by 4." | Switches to Safari, File > Close Tab, then types `96/4=` into Calculator: the correction wins |
-| "Copy the result and paste it at the end of my TextEdit doc." | ⌘C in Calculator, switches to TextEdit, ⌘↓ to the end, ⌘V |
-| "On a new line, type Sam brings the drinks." | Return, then types the words |
-| "Make the title bold and center it." | Drags across the title, Format > Font > Bold, Format > Text > Center |
+| "Open YouTube and find NASA's Apollo 11 landing." | Opens YouTube, waits for the page, clicks its search box and searches |
+| "Click on the first video." | Clicks the first video in the results |
+| "Pause it and copy the title." | Two commands: a click on the player's Pause button, then a triple-click on the title and ⌘C |
+| "Open Apollo 11 on Wikipedia." | Searches the web for "Apollo 11 on Wikipedia" and opens the article from the results |
+| "Copy the mission dates into TextEdit." | Drags across just the dates in the article's first sentence, ⌘C, switches to TextEdit, ⌘V |
+| "Go back to YouTube, press play and make the video full screen." | Three commands: the video's tab, then clicks on the player's Play and Full screen buttons |
 | "Stop listening." | Stops |
 
 ### Apps and websites

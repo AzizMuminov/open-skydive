@@ -8,7 +8,6 @@ are played out loud with afplay for the real microphone instead.
 
     .venv/bin/python tools/record_demo.py                 # the plan and the checks; does nothing
     .venv/bin/python tools/record_demo.py --record --yes  # set the scene up and record (3-5 min)
-    .venv/bin/python tools/record_demo.py --record --yes --alt closecalc  # a fallback line
     .venv/bin/python tools/record_demo.py --remake /tmp/open-skydive-demo-<time>  # video again
     .venv/bin/python tools/record_demo.py --selftest      # offline: no screen, mic or speakers
 
@@ -18,18 +17,16 @@ What --record --yes does:
   2. sets the scene up without touching your files: your clipboard is kept in memory (never
      shown or written) and "Open Skydive demo" put on it; it is put back when the run ends,
      however it ends. A new folder /tmp/open-skydive-demo-<time> (only your account can open
-     it) with "Pizza plan.rtf" open in TextEdit, the caret on its empty third paragraph (it
-     stops if TextEdit has another window open); Calculator cleared and hidden (it stops
-     unless Calculator is in View > Basic without History); a new Safari private window with
-     one tab (Wikipedia's Pizza page) in front (it stops if Safari shows its Favorites bar or
-     sidebar); every other app hidden (never quit). The find scene's Google search is opened
-     once the way the agent opens pages, to check that it lands in the private window, that
-     Google asks for no consent or sign-in (if it asks, answer it there yourself; the script
-     waits) and that the address shows near the top without scrolling; that tab is closed
-     again. It stops if a window of another app (Picture in Picture, a floating panel) would
-     show over the private window. It reads Safari's and Calculator's View menus through
-     Accessibility (no menu opens) and never changes them; File > New Private Window is
-     pressed on Safari's own menu
+     it) with "Apollo 11 notes.rtf" open in TextEdit, the caret after its "Mission dates: " (it
+     stops if TextEdit has another window open); a new Safari private window with one tab
+     (NASA's Moon page) in front (it stops if Safari shows its Favorites bar or
+     sidebar); every other app hidden (never quit). YouTube's search for the video and
+     Wikipedia's Apollo 11 article are opened once each the way the agent opens pages, to
+     check that they land in the private window and that YouTube asks for no consent,
+     sign-in or robot check; those tabs are closed again. It stops if a window of another app
+     (Picture in Picture, a floating panel) would show over the private window. It reads
+     Safari's View menu through Accessibility (no menu opens) and never changes it; File >
+     New Private Window is pressed on Safari's own menu
   3. records the main display (ffmpeg avfoundation, 30 fps, wall-clock timestamps), then
      starts the agent: .venv/bin/python agent.py --voice --voice-input <fifo>
   4. feeds each clip as microphone audio in real time (silence in between), waits until the
@@ -41,8 +38,9 @@ What --record --yes does:
      the agent pressing keys that show the Start Page, the address field's list or your
      bookmarks, or scrolling Google, whose foot shows your location), the recording stops at
      once, before the voice and the agent are stopped
-  5. stops the agent and the recording, shows the hidden apps again and puts your clipboard
-     back; TextEdit and the finished document stay open
+  5. stops the agent and the recording, closes the private window (the video stops with
+     it), shows the hidden apps again and puts your clipboard back; TextEdit and the finished
+     document stay open
   6. makes demo.mp4 (1280 px, H.264 + AAC 48 kHz stereo, under 8 MB), draft_nomusic.mp4
      (the same without the music), demo.gif (900 px, under 3 MB, the first scenes, no sound:
      a sharp close-up of the top of the Safari window, its address field and tab bar, above
@@ -60,7 +58,7 @@ What --record --yes does:
      moments it printed "(sound: ...)", 6 dB under the voice's peaks (the agent plays them as
      usual; they are not recorded but decoded from their files, sounds/swoosh.wav and
      /System/Library/Sounds); and music from
-     tools/make_music.py, 12 dB under the voice between commands (--music-db), made for the
+     tools/make_music.py, 20 dB under the voice between commands (--music-db), made for the
      video's length with its hook kept off the speech and its last chord on the last scene's
      done time, as the final script has it: the agent's exit after "Stop listening."
      (--music-hit end: on the end card's first frame), mixed under the voice and ducked
@@ -105,40 +103,37 @@ HERE = os.path.dirname(THIS)
 FFMPEG = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
 FFPROBE = shutil.which("ffprobe") or "/opt/homebrew/bin/ffprobe"
 
-# Take 3, "Pizza night, by voice": id, what is said (the clip), the caption (the video's band)
+# Take 5, "Apollo 11, by voice" (agreed 19 Dec): id, what is said (the clip), the caption (the
+# video's band)
 SCENES = [
-    ("find", "Search the web for the address of Juliana's Pizza in Brooklyn.",
-     "Searches the web for you"),
-    ("address", "Copy the address and paste it into TextEdit without the formatting.",
-     "Web page to document, minus the formatting"),
-    # The change of mind is here, not in the first scene (the user's choice, 17 Dec)
-    ("closecalc", "Close the Google tab, then work out 96 divided by 3, no wait, 96 divided by 4.",
-     "Two apps, one breath, one change of mind"),
-    ("paste", "Copy the result and paste it at the end of my TextEdit doc.",
-     "Calculator to TextEdit"),
-    ("remind", "On a new line, type Sam brings the drinks.", "Dictation"),
-    ("title", "Make the title bold and center it.", "Formatting through the menus"),
+    # Scene 1 stops at YouTube's results; the next line opens the video. "find", not "play":
+    # "play" can open the video, and the next line's click would then pause it
+    ("youtube", "Open YouTube and find NASA's Apollo 11 landing.", "Finds the video"),
+    ("click", "Click on the first video.", "Clicks the first video"),
+    ("pause", "Pause it and copy the title.", "Two commands in one sentence"),
+    ("wiki", "Open Apollo 11 on Wikipedia.", "Straight to the article"),
+    # "into my TextEdit notes" came out of Whisper as "text edit": this line is heard exactly
+    ("notes", "Copy the mission dates into TextEdit.", "Web page to TextEdit"),
+    ("fullscreen", "Go back to YouTube, press play and make the video full screen.",
+     "Back to the video, full screen"),
     ("stop", "Stop listening.", "Hands off"),
 ]
 # What the viewer should see (the plan prints it)
 SEES = {
-    "find": "a new Safari tab opens Google; the answer at the top reads 19 Old Fulton St",
-    "address": "a drag selects the address; Edit > Copy (or Command-C); TextEdit comes forward; "
-               "Edit > Paste and Match Style",
-    "closecalc": "Safari comes forward; File > Close Tab closes the Google tab; Calculator comes "
-                 "up, 96 ÷ 4 = goes in, and it shows 24, not 32",
-    "paste": "Command-C in Calculator; TextEdit forward; the caret goes to the end; Command-V; "
-             "the line reads \"Each of us pays $24\"",
-    "remind": "Return, then the words are typed",
-    "title": "a drag selects \"Pizza night\"; Format > Font > Bold; Format > Text > Center",
+    "youtube": "a new Safari tab opens YouTube; its search box gets the search; the results show",
+    "click": "the top result opens and plays (not one under an ad)",
+    "pause": "a click on the player's Pause button; the title is selected and copied (Command-C)",
+    "wiki": "Google is searched for it with \"Wikipedia\", and its article opens from the results",
+    "notes": "the mission dates (July 16–24, 1969) are selected and copied; TextEdit "
+             "comes forward; "
+             "they are pasted after 'Mission dates:'",
+    "fullscreen": "Safari comes forward; the YouTube tab; clicks on the player's Play and Full screen buttons",
     "stop": "the agent stops",
 }
 # Fallback lines, used only if a test shows the main line is unreliable (--alt <scene>): the
-# scene keeps its id and its checks, and takes this clip (<clip>.wav), line and caption
-ALT_LINES = {
-    "closecalc": ("closecalc_plain", "Close the Google tab, then work out 96 divided by 4.",
-                  "Two apps in one breath"),
-}
+# scene keeps its id and its checks, and takes this clip (<clip>.wav), line and caption. Take 5
+# has none
+ALT_LINES: dict = {}
 SAID = {sid: said for sid, said, _ in SCENES}
 SCENE_CAPTION = {sid: caption for sid, _, caption in SCENES}  # the band's words
 EXIT_WORDS = {"quit", "exit", "stop listening", "goodbye"}  # agent.py
@@ -157,7 +152,7 @@ LABEL = {
     "selftest": "SELFTEST: a synthetic screen and a fake agent, not a recording. Do not publish.",
 }
 # Pages load, a document is read: a little longer before the next line (the final script)
-HOLD_EXTRA = {"find": 1.5, "address": 1.0, "closecalc": 1.0, "title": 2.0}
+HOLD_EXTRA = {"youtube": 2.0, "click": 2.0, "pause": 1.0, "wiki": 1.5, "notes": 1.5, "fullscreen": 3.0}
 
 # Around the recording (the final script): a title card before the first scene and an end card
 # after the last scene's hold, whole frames at FPS. Everything after the title card, picture
@@ -196,8 +191,8 @@ CUES_MIXED = "after the music's ducking, before the limiter"
 # frame
 MUSIC_HITS = {"done": "the last scene's done time", "end": "the end card's first frame"}
 # The music between commands, this far under the voice's loudness (add_music.mix_arrays' bed_db;
-# its own default is -6 dB, which take 4's viewer found a bit loud: 18 Dec); --music-db
-MUSIC_BED_DB = -12.0
+# its own default is -6 dB, and -12 was still too loud); --music-db
+MUSIC_BED_DB = -20.0
 # The agent's sounds are left out of the video unless --agent-sounds (take 4's viewer found the
 # clicks annoying in a demo: 18 Dec); the agent still plays them while it is recorded
 # --tighten (with --remake, or after recording): the still seconds between the scenes are cut.
@@ -217,21 +212,37 @@ NOT_DONE = ("waiting", "cancelled", "canceled", "dropped", "stopped", "failed", 
 
 SAFARI, TEXTEDIT, CALCULATOR = "com.apple.Safari", "com.apple.TextEdit", "com.apple.calculator"
 DOCK = "com.apple.dock"
-# banner=none hides Wikipedia's fundraising banner (checked 17 Dec); the page opens on a photo
-PIZZA_URL = "https://en.wikipedia.org/wiki/Pizza?banner=none"
-GOOGLE_WARM = "https://www.google.com/search?q=pizza+dough"
-GOOGLE_WARM2 = "https://www.google.com/search?q=pizza+oven"
-# Before recording, each site the scenes open is opened once the way the agent opens it, to see
-# that it lands in the private window (Safari can send a site to a profile's window). Only
-# Google now, and google_check's own probe is the same test (probe_sites runs only without it);
-# the find scene's own search is probed as well (probe_find)
-PROBE_URLS = [("google.com", GOOGLE_WARM)]
-SAFARI_SCENES = ("find", "address", "closecalc")
-# Google's results are the current tab in these scenes (closecalc: until the agent closes that
-# tab): never scroll them. In any scene, a scroll while the guard's last reading had a Google
-# page as the private window's current tab stops the recording too (line_privacy)
-GOOGLE_SCENES = ("find", "address", "closecalc")
-MAX_TABS = 2     # the private window's tabs: 1 at the start, 2 after find, 1 after closecalc
+# The private window's one tab as the recording starts: NASA's Moon page, from its planetary
+# data archive (a static page: no pop-up, no cookie question). Not a Wikipedia page: the agent
+# took a Wikipedia start tab for "look it up on Wikipedia" and stopped there. The
+# scenes open YouTube and Wikipedia's Apollo 11 article in tabs of their own
+START_URL = "https://nssdc.gsfc.nasa.gov/planetary/planets/moonpage.html"
+START_NAME = "Moon"   # in the tab's name ("The Moon") once it has loaded
+PIZZA_URL = START_URL  # take 3's name for the start tab, kept for the code and tests shared with it
+GOOGLE_WARM = "https://www.google.com/search?q=apollo+11"   # google_check: not used in take 5
+GOOGLE_WARM2 = "https://www.google.com/search?q=saturn+v"
+YOUTUBE_SEARCH = "https://www.youtube.com/results?search_query=NASA+Apollo+11+landing"
+WIKI_URL = "https://en.wikipedia.org/wiki/Apollo_11?banner=none"
+# Before recording, each site the scenes open is opened once the way the agent opens pages, to
+# see that it lands in the private window (Safari can send a site to a profile's window), then
+# its tab is closed; YouTube's search is read too (probe_take5): a consent, sign-in or robot
+# question, or no results, stops the run before recording
+PROBE_URLS = [("youtube.com", YOUTUBE_SEARCH), ("wikipedia.org", WIKI_URL)]
+SAFARI_SCENES = ("youtube", "click", "pause", "wiki", "notes", "fullscreen")
+# Google's results are never meant to be open in take 5 (the wiki scene's change of mind). A
+# scroll while the guard's last reading had a Google page as the current tab still stops the
+# recording (line_privacy: the foot of Google's results shows your approximate location)
+GOOGLE_SCENES: tuple = ()
+# The private window's tabs: the Moon page, YouTube, Wikipedia, and up to three more (Google is a
+# way in: a search or two, each a tab of its own): a tab past these is a stop
+MAX_TABS = 6
+# What the checks look for (read only; logged as yes/no and counts)
+VIDEO_WORDS = ("apollo",)                         # in the video's title (its tab's name)
+WIKI_PAGE = "/wiki/Apollo_11"                     # the article's path on en.wikipedia.org
+# how Wikipedia writes the mission dates, in the article's first line (the landing date is only
+# "July 20 at 20:17 UTC" there)
+MISSION_DATES = ("July 16–24, 1969", "July 16-24, 1969", "16–24 July 1969", "16-24 July 1969")
+# Take 3's find scene (not used in take 5; kept for the functions shared with it)
 # The find scene's query as agent.py's phrases() offers it from the spoken line, and what the
 # answer should show; the probe opens agent.search_url(FIND_QUERY) once before recording
 FIND_QUERY = "the address of Juliana's Pizza in Brooklyn"
@@ -240,6 +251,9 @@ ADDRESS_KEY = "Old Fulton"
 OCR_PART = 0.6   # the address must show in the top 60% of the window, with no scrolling
 GUARD_S = 0.5    # how often the private window and the screen's windows are read
 BLANK_GRACE_MAX = 3.0  # the longest the guard lets a tab go without a web address (blank_grace)
+# How long a Safari window without tabs may be in front of the private window while neither
+# fills the screen: Safari going in or out of full screen (front_window_problem)
+FRONT_GRACE = 2.0
 # Safari keys that show your own things: a new tab or window (the Start Page), the address
 # field (its Favorites list), the sidebar, the Favorites bar, bookmarks, history
 SAFARI_PRIVATE_KEYS = {"cmd+t", "cmd+n", "shift+cmd+n", "cmd+l", "shift+cmd+l", "shift+cmd+b",
@@ -259,10 +273,9 @@ NOT_PRIVATE = ("Safari did not open the page as a new tab of the private window,
 # What only the person at the Mac can do or check (the plan prints it; the script checks what it
 # can, read only, and stops if it is not so)
 BEFORE_YOU_RECORD = [
-    "Put the take 3 clips in the clips folder, one voice for all: find, address, closecalc, "
-    "paste, remind, title and stop (.wav), with no pause of "
-    f"{PAUSE_S - 0.05:.2f} s or more inside a line (the agent acts at a {PAUSE_S:.1f} s pause); "
-    "closecalc_plain.wav too if you may use --alt closecalc",
+    "Put the take 5 clips in the clips folder, one voice for all: youtube, pause, wiki, notes, "
+    "fullscreen and stop (.wav), with no pause of "
+    f"{PAUSE_S - 0.05:.2f} s or more inside a line (the agent acts at a {PAUSE_S:.1f} s pause)",
     "Your clipboard is replaced by \"Open Skydive demo\" while the script runs and put back at "
     "the end (kept in memory only). A password manager's copied password is not kept: it is "
     "cleared, as the password manager would clear it",
@@ -281,18 +294,17 @@ BEFORE_YOU_RECORD = [
     "yours; the script still stops the recording if one opens",
     "Safari Settings > Tabs: 'Open pages in tabs instead of windows' is 'Automatically' or "
     "'Always'; with Safari profiles, no site is set to open in a profile",
-    "Calculator, View menu: Basic ticked and 'Show History' offered (the History hidden); open "
-    "the menu once and close it. The script stops otherwise; it never changes it",
     "Turn on Do Not Disturb (Control Center > Focus): the script cannot see it, and a "
     "notification would hold the video back",
     "Close Picture in Picture, floating windows and panels; turn Stage Manager off; check what "
     "your menu bar items show (the menu bar and the Dock are recorded)",
-    "Plug in power. Safari, TextEdit and Calculator are used; every other app is hidden, never "
-    "quit",
+    "Plug in power. Safari and TextEdit are used; every other app is hidden, never quit",
+    "The video plays its sound from the Mac's speakers (the recording itself has no sound); "
+    "the script closes its private window as soon as the recording ends, which stops it",
     "If macOS asks whether this app may control Safari or TextEdit, or record the screen, allow "
     "it straight away",
-    "Stay at the Mac for the first minute: if Google asks for consent in the private window, "
-    "answer it there yourself ('Reject all' is fine); the script waits",
+    "If YouTube asks for consent, a sign-in or a robot check in the private window, the script "
+    "stops before recording: Safari keeps private tabs apart, so the scene would show it too",
     "Hands off the mouse and keyboard until it says it is done (3-5 minutes); Ctrl-C stops and "
     "cleans up",
     "If it says a View menu could not be read: open that menu, check it yourself, and run again "
@@ -303,14 +315,13 @@ BEFORE_YOU_RECORD = [
 ]
 COLOR_TAGS = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
               "-color_range", "tv"]
-# The sample document, work/Pizza plan.rtf: Helvetica throughout, left and right indents of 720
-# twips (0.5 in), a little space after each paragraph (\sa120, 6 pt). 1: the title, 36 pt, plain
-# and left-aligned (the title scene makes it bold and centred); 2: 24 pt; 3: empty, 24 pt (the
-# caret goes here); 4: 24 pt, with no paragraph break after it
-PLAN_NAME = "Pizza plan"
-PLAN_PARAS = ("Pizza night", "Saturday at 7, four of us, about $96 in all.", "",
-              "Each of us pays $")
-PLAN_SIZES = (36, 24, 24, 24)
+# The sample document, work/Apollo 11 notes.rtf: Helvetica throughout, left and right indents of
+# 720 twips (0.5 in), a little space after each paragraph (\sa120, 6 pt). 1: the title, 36 pt,
+# bold; 2: "Mission dates: " at 24 pt, with no paragraph break after it: the caret goes at its
+# end, where the notes scene pastes the date
+PLAN_NAME = "Apollo 11 notes"
+PLAN_PARAS = ("Apollo 11 notes", "Mission dates: ")
+PLAN_SIZES = (36, 24)
 PLAN_FONT = "Helvetica"
 PLAN_INDENT, PLAN_SPACE_AFTER = 720, 120  # twips
 
@@ -324,14 +335,12 @@ def plan_rtf(width_pt: float | None = None) -> str:
     page = "" if not width_pt else rf"\paperw{int(round(width_pt * 20))}\margl0\margr0" "\n"
     return (r"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fswiss\fcharset0 Helvetica;}}" "\n"
             + page +
-            r"\pard\li720\ri720\sa120\ql\f0\fs72 Pizza night\par" "\n"
-            r"\fs48 Saturday at 7, four of us, about $96 in all.\par" "\n"
-            r"\par" "\n"
-            r"Each of us pays $}" "\n")
+            r"\pard\li720\ri720\sa120\ql\f0\b\fs72 Apollo 11 notes\par" "\n"
+            r"\b0\fs48 Mission dates: }" "\n")
 
 
-# The caret: the start of the empty third paragraph (UTF-16 units; the text is ASCII)
-CARET_AT = len(PLAN_PARAS[0]) + 1 + len(PLAN_PARAS[1]) + 1
+# The caret: the end of the document, after "Mission dates: " (UTF-16 units; the text is ASCII)
+CARET_AT = len(PLAN_PARAS[0]) + 1 + len(PLAN_PARAS[1])
 PAYS = "Each of us pays $24"
 REMIND = "Sam brings the drinks"
 
@@ -490,12 +499,47 @@ def no_address(url: str | None) -> bool:
     return not u or u.lower() == "about:blank"
 
 
+def parse_windows(text: str) -> list | None:
+    """Safari's windows as RealMac.safari_state reads them, front to back: "id tabs l,t,r,b;"
+    each -> [(id, tabs, (left, top, right, bottom) or None)]. tabs is -1 for a window without
+    tabs: not a browser window, such as the toolbar Safari shows at the top of a full-screen
+    window, or the window a video goes full screen in. None if text is a plain count (the
+    older answer)."""
+    t = text.strip()
+    if t.lstrip("-").isdigit():
+        return None
+    out = []
+    for part in t.split(";"):
+        bits = part.split()
+        if len(bits) < 2:
+            continue
+        box = None
+        if len(bits) > 2:
+            try:
+                box = tuple(float(v) for v in bits[2].split(","))
+            except ValueError:
+                box = None
+            if box is not None and len(box) != 4:
+                box = None
+        out.append((int(bits[0]), int(bits[1]), box))
+    return out
+
+
+def parse_docked(text: str) -> set:
+    """The ids of the windows in parse_windows' text that are in the Dock (minimized): their
+    entry ends with " m"."""
+    return {int(b[0]) for b in (p.split() for p in text.split(";"))
+            if len(b) >= 3 and b[-1] == "m" and b[0].lstrip("-").isdigit()}
+
+
 def parse_safari_state(out: str) -> dict:
-    """RealMac.safari_state's AppleScript answer -> {"front", "windows", "tabs", "current",
-    "urls"}: one line each, then a line for each tab's web address ("" for none). osa() strips
-    the answer, which takes the empty lines of the last tabs without an address with it: they
-    are put back, so that "urls" has an entry for every tab (a new tab's Start Page has no
-    address, and it is mostly the last tab)."""
+    """RealMac.safari_state's AppleScript answer -> {"front", "wins", "windows", "tabs",
+    "current", "urls"}: a line each for front, Safari's windows (parse_windows; "windows" is how
+    many of them have tabs), tabs and current, then a line for each tab's web address ("" for
+    none). osa() strips the answer, which takes the empty lines of the last tabs without an
+    address with it: they are put back, so that "urls" has an entry for every tab (a new tab's
+    Start Page has no address, and it is mostly the last tab). A plain count of windows in the
+    second line (the older answer) is "windows", with no "wins"."""
     if out.strip() == "not running":
         return {"running": False, "front": None, "windows": 0, "tabs": 0, "current": 0,
                 "urls": []}
@@ -503,8 +547,24 @@ def parse_safari_state(out: str) -> dict:
     tabs = int(lines[2])
     urls = [u.strip() for u in lines[4:]]
     urls += [""] * (tabs - len(urls))
-    return {"front": int(lines[0]), "windows": int(lines[1]), "tabs": tabs,
-            "current": int(lines[3]), "urls": urls}
+    st = {"front": int(lines[0]), "tabs": tabs, "current": int(lines[3]), "urls": urls}
+    wins = parse_windows(lines[1])
+    if wins is None:
+        st["windows"] = int(lines[1])
+    else:
+        st["wins"] = wins
+        st["windows"] = sum(1 for _, k, _ in wins if k > 0)
+        st["docked"] = parse_docked(lines[1])
+    return st
+
+
+def reading_summary(st: dict | None, window: int | None) -> dict:
+    """What a privacy stop keeps of the guard's reading: ids, counts and window frames only,
+    never a page's address."""
+    st = st or {}
+    return {"front": st.get("front"), "window": window, "windows": st.get("windows"),
+            "wins": st.get("wins"), "tabs": st.get("tabs"), "current": st.get("current"),
+            "screen": st.get("screen")}
 
 
 def is_google(url: str | None) -> bool:
@@ -519,10 +579,53 @@ def is_google(url: str | None) -> bool:
     return len(rest) == 1 or (len(rest) == 2 and rest[0] in ("co", "com"))
 
 
-def is_pizza(url: str | None) -> bool:
-    """Wikipedia's Pizza page (PIZZA_URL, whatever its query)."""
-    want, got = urllib.parse.urlsplit(PIZZA_URL), urllib.parse.urlsplit((url or "").strip())
+def is_start(url: str | None) -> bool:
+    """NASA's Moon page (START_URL, whatever its query)."""
+    want, got = urllib.parse.urlsplit(START_URL), urllib.parse.urlsplit((url or "").strip())
     return bool(got.hostname) and got.hostname == want.hostname and got.path == want.path
+
+
+is_pizza = is_start  # take 3's name, in the tests shared with it
+
+
+def is_watch(url: str | None) -> bool:
+    """A YouTube video's page (www.youtube.com/watch?v=...), not its search or a Short."""
+    parts = urllib.parse.urlsplit((url or "").strip())
+    host = (parts.hostname or "").rstrip(".")
+    return (host == "youtube.com" or host.endswith(".youtube.com")) and parts.path == "/watch" \
+        and "v=" in parts.query
+
+
+def is_youtube(url: str | None) -> bool:
+    """A page of YouTube (its consent page included)."""
+    host = (urllib.parse.urlsplit((url or "").strip()).hostname or "").rstrip(".")
+    return host == "youtube.com" or host.endswith(".youtube.com")
+
+
+def is_wiki(url: str | None) -> bool:
+    """A page of Wikipedia (any language)."""
+    host = (urllib.parse.urlsplit((url or "").strip()).hostname or "").rstrip(".")
+    return host == "wikipedia.org" or host.endswith(".wikipedia.org")
+
+
+def opened_google(lines) -> bool:
+    """Did the agent open a Google page itself (its "-> Opened https://www.google...." lines)?"""
+    for s in lines or []:
+        x = (s if isinstance(s, str) else s[1]).strip()
+        if x.startswith("-> Opened ") and is_google(x[len("-> Opened "):].split(" in ")[0]):
+            return True
+    return False
+
+
+def same_title(copied: str, title: str) -> bool:
+    """Is what was copied the video's title (its tab's name without " - YouTube")? Case and
+    spacing aside; a selection that missed a few letters at an end still counts (at least 80%
+    of the title, inside it)."""
+    norm = lambda s: " ".join((s or "").split()).casefold()  # noqa: E731
+    c, t = norm(copied), norm(title)
+    if not c or not t:
+        return False
+    return c == t or (c in t and len(c) >= 0.8 * len(t)) or (t in c and len(t) >= 0.8 * len(c))
 
 
 def google_current(st: dict | None) -> bool:
@@ -534,19 +637,19 @@ def google_current(st: dict | None) -> bool:
 
 
 def start_window_problem(st: dict | None) -> str | None:
-    """Is the private window as the recording starts it: one tab, Wikipedia's Pizza page, the
+    """Is the private window as the recording starts it: one tab, NASA's Moon page, the
     current one? None if so; else what is not, in plain words (never a page's address)."""
     st = st or {}
     if st.get("running") is False:
         return "Safari is not running"
     tabs, urls = st.get("tabs"), st.get("urls") or []
     if tabs != 1:
-        return (f"it has {tabs} tabs, not only the Pizza page (a test page may have stayed "
+        return (f"it has {tabs} tabs, not only the Moon page (a test page may have stayed "
                 "open)")
     if st.get("current") != 1:
         return "its one tab is not the current one"
-    if not is_pizza(urls[0] if urls else ""):
-        return "its tab does not show Wikipedia's Pizza page"
+    if not is_start(urls[0] if urls else ""):
+        return "its tab does not show NASA's Moon page"
     return None
 
 
@@ -570,6 +673,49 @@ def blank_grace(seen_s: float) -> float:
     return round(min(BLANK_GRACE_MAX, GUARD_S + 2 * max(0.0, seen_s)), 2)
 
 
+def covers_screen(box, screen) -> bool:
+    """A window's bounds (left, top, right, bottom) fill the screen (width, height): it is
+    full screen."""
+    if not box or not screen:
+        return False
+    left, top, right, bottom = box
+    return (abs(left) <= 2 and abs(top) <= 2 and abs(right - screen[0]) <= 2
+            and abs(bottom - screen[1]) <= 2)
+
+
+def front_window_problem(st: dict, window: int | None, blank: dict, now: float,
+                         seen: dict) -> str | None:
+    """Safari's front window is not the private window: why that is a stop, or None. Fine if
+    the front window has no tabs (not a browser window: the toolbar Safari shows at the top of
+    a full-screen window, or the window a video goes full screen in) and it or the private
+    window fills the screen; while neither does (Safari going in or out of full screen), for
+    up to FRONT_GRACE s from when it was first seen (blank["front"], kept in seen["front"]).
+    A window with tabs in front, or a reading without the windows (no "wins"), is a stop."""
+    outside = "a page or window opened outside the private window"
+    wins = st.get("wins")
+    if wins is None:
+        return outside
+    by_id = {i: (k, box) for i, k, box in wins}
+    if st.get("front") not in by_id:
+        return outside
+    tabs, box = by_id[st.get("front")]
+    if st.get("front") in (st.get("docked") or ()):
+        # in the Dock, so not on screen: while the private window goes full screen (to a
+        # space of its own), Safari calls your next window its front one
+        return None
+    if tabs > 0:
+        return outside
+    screen = st.get("screen")
+    if covers_screen(box, screen) or covers_screen(by_id.get(window, (0, None))[1], screen):
+        return None
+    t0 = blank.get("front", now)
+    seen["front"] = t0
+    if now - t0 >= FRONT_GRACE:
+        return (f"a Safari window without tabs stayed in front of the private window for "
+                f"{now - t0:.1f} s, and neither is full screen")
+    return None
+
+
 def safari_privacy(st: dict, window: int | None, windows: int, blank: dict,
                    now: float | None = None, grace: float = GUARD_S) -> tuple:
     """Does a reading of the private window (RealMac.safari_state) mean that something private
@@ -578,16 +724,22 @@ def safari_privacy(st: dict, window: int | None, windows: int, blank: dict,
     pages, such as the Start Page with your Favorites); blank: {tab: when it was first seen
     without a web address}, for the next reading. A tab still without one `grace` s later
     (now: the time of this reading) is a new tab, not a page that is starting to load; with
-    grace 0, every tab without an address is."""
+    grace 0, every tab without an address is. Another window in front: front_window_problem
+    (a window without tabs while Safari is full screen is fine); windows counts only Safari's
+    windows with tabs."""
     now = time.time() if now is None else now
     if st.get("running") is False:  # the next page the agent opens would start Safari anew
         return "Safari quit, and the private window with it", "window", {}
-    if st.get("front") != window or st.get("windows", 0) > windows:
+    seen: dict = {}
+    if st.get("front") != window:
+        why = front_window_problem(st, window, blank, now, seen)
+        if why:
+            return why, "window", {}
+    if st.get("windows", 0) > windows:
         return "a page or window opened outside the private window", "window", {}
     if st.get("tabs", 0) > MAX_TABS:
         return (f"the private window has {st['tabs']} tabs, more than the scenes open "
                 f"({MAX_TABS}): a new tab shows Safari's Start Page", "tab", {})
-    seen: dict = {}
     for i, u in enumerate(st.get("urls") or [], 1):
         u = (u or "").strip()
         scheme = urllib.parse.urlsplit(u).scheme.lower() if u else ""
@@ -598,7 +750,7 @@ def safari_privacy(st: dict, window: int | None, windows: int, blank: dict,
             continue
         return (f"tab {i} shows one of Safari's own pages ({scheme}:), such as its Start Page",
                 "tab", {})
-    late = sorted(i for i, t0 in seen.items() if now - t0 >= grace)
+    late = sorted(i for i, t0 in seen.items() if isinstance(i, int) and now - t0 >= grace)
     if late:
         waited = now - seen[late[0]]
         return (f"tab {late[0]} had no web address" + (f" for {waited:.1f} s" if grace > 0 else "")
@@ -636,8 +788,8 @@ def scroll_presses(keys: str) -> list[str]:
     return out
 
 
-def line_privacy(line: str, sid: str | None, google_open: bool = False
-                 ) -> tuple[str, str] | None:
+def line_privacy(line: str, sid: str | None, google_open: bool = False,
+                 typed_in_page: bool | None = None) -> tuple[str, str] | None:
     """Does a line of the agent's output report an action after which Safari may show your own
     things? (why, kind) or None. Its action results ("    -> Pressed cmd+t in Safari.") name
     the app: a new tab or window by keyboard shows the Start Page; the address field lists
@@ -647,7 +799,9 @@ def line_privacy(line: str, sid: str | None, google_open: bool = False
     the guard's last reading had a Google page as the private window's current tab
     (google_open), a scroll ("-> Scrolled down 8 lines at ...", which names no app) or a key
     that scrolls a page, pressed in Safari, is a stop too ("page"): the foot of Google's
-    results shows your approximate location."""
+    results shows your approximate location. Typing in Safari is a stop unless typed_in_page
+    is True: Safari's keyboard focus, read when the line came, was in the page (YouTube's or
+    Wikipedia's search box), not the address field."""
     s = line.strip()
     if not s.startswith("-> "):
         return None
@@ -666,8 +820,10 @@ def line_privacy(line: str, sid: str | None, google_open: bool = False
             (sid in SAFARI_SCENES and x.startswith("Chose "))):
         return None
     if x.startswith("Typed "):
-        return ("the agent typed in Safari: its address field lists your bookmarks and history "
-                "that match", "tab")
+        if typed_in_page is True:
+            return None
+        return ("the agent typed in Safari, and not into the page: its address field lists your "
+                "bookmarks and history that match", "tab")
     hit = [k for k in key_combos(x) if k in SAFARI_PRIVATE_KEYS]
     if hit:
         return (f"the agent pressed {hit[0]} in Safari: a new tab or window shows Safari's Start "
@@ -890,9 +1046,9 @@ def _bold(p: dict) -> tuple[bool, bool]:
     return bool(b) and all(b), any(b)
 
 
-# A scene whose check cannot be done at all (an error while reading) stops the run: closecalc,
-# where the check also finds out whether the Pizza plan window is still there
-CHECK_ABORTS = ("closecalc",)
+# A scene whose check cannot be done at all (an error while reading) stops the run: none in
+# take 5 (each check reads only what its scene changed)
+CHECK_ABORTS: tuple = ()
 
 
 def check_failed(sid: str, e: BaseException) -> dict:
@@ -902,106 +1058,131 @@ def check_failed(sid: str, e: BaseException) -> dict:
             "why": f"could not check ({type(e).__name__})"}
 
 
+def video_title(name: str | None) -> str:
+    """A YouTube tab's name without " - YouTube" (and a leading "(3) ", its count of
+    notifications)."""
+    t = re.sub(r"^\(\d+\)\s*", "", (name or "").strip())
+    return re.sub(r"\s*[-\u2013\u2014]\s*YouTube\s*$", "", t).strip()
+
+
+TOP_RESULT_Y = 340  # points: a click on the first card of YouTube's results is above this
+
+
+def by_key(lines: list) -> bool:
+    """Did a key or a media key work the player, instead of a click on its button?"""
+    return any(re.search(r"-> Pressed (space|play pause|mute|k|f)\b", x) for x in lines)
+
+
+def video_window(st: dict) -> bool:
+    """Is Safari's front window one without tabs that fills the screen: a video's own full
+    screen, not the browser window's?"""
+    by_id = {i: (k, box) for i, k, box in st.get("wins") or []}
+    tabs, box = by_id.get(st.get("front"), (1, None))
+    return tabs <= 0 and covers_screen(box, st.get("screen"))
+
+
 def scene_verdict(sid: str, f: dict) -> dict:
     """Did the scene do what the final script says? f: what was read after it (RealMac.check):
-    "safari" (safari_state), "google" (the current tab's google_state), "ocr" (ocr_address),
-    "front" (the app in front, bundle id), "doc" (parse_doc), "calc" (calculator_shows('24')),
-    "plan_window" (the Pizza plan window is open), "centred" (is_centred), "lines" (the agent's
-    output for the scene), "exited" (the agent has exited). Returns {"ok", "why", yes/no and
-    counts}; "abort": the run cannot go on."""
+    "safari" (safari_state), "name" (the current tab's name), "names" (every tab's name),
+    "clip" (the clipboard's text: compared here, never logged), "front" (the app in front,
+    bundle id), "doc" (parse_doc), "fullscreen" (the private window is full screen), "lines"
+    (the agent's output for the scene), "exited" (the agent has exited). Returns {"ok",
+    "why", yes/no and counts}; "abort": the run cannot go on. Nothing of a page's text, a
+    tab's name or the clipboard is in what it returns."""
     lines = [s if isinstance(s, str) else s[1] for s in f.get("lines") or []]
     st = f.get("safari") or {}
     urls = st.get("urls") or []
     cur_i = st.get("current") or 0
     cur = urls[cur_i - 1] if 0 < cur_i <= len(urls) else ""
+    name = (f.get("name") or "").lower()
     doc = f.get("doc")
     texts = None if doc is None else [p["text"].strip() for p in doc]
     n = None if texts is None else len(texts)
     out: dict = {}
     bad: list[str] = []
-    if doc is None and sid in ("address", "paste", "remind", "title"):
-        bad.append(f"could not read the {PLAN_NAME} document")
-    if sid == "find":
-        q = " ".join(urllib.parse.parse_qs(urllib.parse.urlsplit(cur).query).get("q", []))
-        state = f.get("google")
-        ocr = f.get("ocr") or {}
-        scrolled = any((line_privacy(s, sid) or ("", ""))[1] == "page" for s in lines)
-        out.update(tabs=st.get("tabs"), google_results=state == "results",
-                   query_ok="julian" in q.lower() and "address" in q.lower(),
-                   ocr_hits=int(ocr.get("hits") or 0), one_line=ocr.get("one_line"),
-                   scrolled=scrolled)
-        if state in ("consent", "sign-in", "robot check"):
-            return {"ok": False, "abort": True, **out,
-                    "why": f"Google showed a {state} page in the agent's tab"}
-        if st.get("tabs") != 2:
-            bad.append(f"expected 2 tabs in the private window ({st.get('tabs')})")
-        if state != "results":
-            bad.append(f"the current tab is not Google's results ({state})")
-        if not out["query_ok"]:
-            bad.append("the search is not for the address of Juliana's")
-        if not out["ocr_hits"]:
-            bad.append(f"'{ADDRESS_KEY}' was not read in the top {OCR_PART:.0%} of the window")
-        if scrolled:
-            bad.append("it scrolled Google's results")
-    elif sid == "address":
-        p3 = doc[2] if doc and len(doc) >= 3 else None
-        out.update(front=f.get("front") == TEXTEDIT, paragraphs=n,
-                   address_exact=p3 is not None and texts[2] == ADDRESS,
-                   helvetica_24=p3 is not None and _all_font(p3, PLAN_FONT, 24))
+    watch = is_watch(cur)
+    about = any(w in name for w in VIDEO_WORDS)
+    if sid == "youtube":
+        parts = urllib.parse.urlsplit(cur)
+        results = is_youtube(cur) and parts.path == "/results" and about
+        out.update(tabs=st.get("tabs"), results=results, video_page=watch, apollo_title=about)
+        if not (results or (watch and about)):
+            bad.append("the current tab is neither YouTube's results for the search nor a "
+                       "video about Apollo")
+    elif sid == "click":
+        ys = [int(y) for x in lines for y in re.findall(r"Clicked at \(\d+, (\d+)\)", x)]
+        out.update(tabs=st.get("tabs"), video_page=watch, apollo_title=about,
+                   top_result=not ys or ys[-1] <= TOP_RESULT_Y)
+        if not out["top_result"]:
+            bad.append("the video clicked was not the top result (an ad was above it)")
+        if not watch:
+            bad.append("the current tab is not a YouTube video")
+        elif not about:
+            bad.append("the video's title does not say Apollo")
+    elif sid == "pause":
+        clip = f.get("clip")
+        copied = isinstance(clip, str) and clip.strip() not in ("", PLACEHOLDER)
+        title_ok = copied and same_title(clip, video_title(f.get("name")))
+        out.update(video_page=watch, copied=copied, title_copied=title_ok, by_key=by_key(lines),
+                   copied_chars=len(clip.strip()) if copied else 0)
+        if not watch:
+            bad.append("the current tab is not the video any more")
+        if out["by_key"]:
+            bad.append("a key paused it, not a click on the player's button")
+        if not copied:
+            bad.append("nothing new was copied")
+        elif not title_ok:
+            bad.append("what was copied is not the video's title")
+    elif sid == "wiki":
+        google = opened_google(lines) or any(is_google(u) for u in urls)
+        article = urllib.parse.urlsplit(cur).path == WIKI_PAGE
+        out.update(tabs=st.get("tabs"), wikipedia=is_wiki(cur), apollo_page=about or
+                   "apollo" in cur.lower(), article=article, google_opened=google,
+                   searches_named=all("wikipedia" in x.lower() for x in lines
+                                      if "google.com/search" in x))
+        if not out["wikipedia"]:
+            bad.append("the current tab is not Wikipedia")
+        elif not article:
+            bad.append("the Wikipedia page is not the Apollo 11 article")
+        if not out["searches_named"]:
+            bad.append("the web was searched without the word Wikipedia")
+    elif sid == "notes":
+        p2 = texts[1] if texts and len(texts) >= 2 else ""
+        rest = p2[len(PLAN_PARAS[1].strip()):].strip()  # the dates, in brackets or not, and no more
+        date_ok = p2.startswith(PLAN_PARAS[1].strip()) and rest in {
+            x for d in MISSION_DATES for x in (d, f"({d})")}
+        extra = bool(texts) and any(t for t in texts[2:])
+        out.update(front=f.get("front") == TEXTEDIT, paragraphs=n, date_pasted=date_ok,
+                   title_kept=bool(texts) and texts[0] == PLAN_PARAS[0], more_text=extra,
+                   style_matched=bool(doc) and len(doc) >= 2 and _all_font(doc[1], PLAN_FONT,
+                                                                             PLAN_SIZES[1]))
+        if doc is None:
+            bad.append(f"could not read the {PLAN_NAME} document")
+        else:
+            if not out["front"]:
+                bad.append("TextEdit is not in front")
+            if not date_ok:
+                bad.append("the mission dates are not after 'Mission dates:'")
+            if not out["title_kept"]:
+                bad.append("the title changed")
+            if extra:
+                bad.append("more than the date was pasted")
+    elif sid == "fullscreen":
+        fs = f.get("fullscreen")
+        out.update(front=f.get("front") == SAFARI, video_page=watch, apollo_title=about,
+                   fullscreen=fs, by_key=by_key(lines), video_window=video_window(st),
+                   by_menu=any("Enter Full Screen" in x for x in lines))
         if not out["front"]:
-            bad.append("TextEdit is not in front")
-        if doc is not None:
-            if n != 4:
-                bad.append(f"expected 4 paragraphs ({n})")
-            if not out["address_exact"]:
-                bad.append("paragraph 3 is not exactly the address")
-            if not out["helvetica_24"]:
-                bad.append(f"paragraph 3 is not all {PLAN_FONT} 24 pt")
-    elif sid == "closecalc":
-        pizza = st.get("tabs") == 1 and bool(urls) and is_pizza(urls[0])
-        calc, plan = f.get("calc"), f.get("plan_window")
-        out.update(tabs=st.get("tabs"), pizza_tab=pizza, calc_24=calc, plan_window=plan,
-                   sum_with_3_first=sum_with_3_first(lines))
-        if not pizza:
-            bad.append(f"expected only the Pizza tab in the private window ({st.get('tabs')} "
-                       "tabs)")
-        if calc is not True:
-            bad.append("Calculator does not show 24" if calc is False else
-                       "Calculator's display could not be read")
-        if plan is not True:
-            return {"ok": False, "abort": True, **out,
-                    "why": "; ".join(bad + [f"the {PLAN_NAME} window is gone" if plan is False
-                                            else f"the {PLAN_NAME} window could not be found"])}
-    elif sid == "paste":
-        out.update(paragraphs=n, pays_24=bool(texts) and texts[-1] == PAYS,
-                   address_kept=bool(texts) and len(texts) >= 3 and texts[2] == ADDRESS)
-        if doc is not None:
-            if n != 4:
-                bad.append(f"expected 4 paragraphs ({n})")
-            if not out["pays_24"]:
-                bad.append(f"the last paragraph is not '{PAYS}'")
-            if not out["address_kept"]:
-                bad.append("paragraph 3 changed")
-    elif sid == "remind":
-        out.update(paragraphs=n, remind_ok=bool(texts) and texts[-1] in (REMIND, REMIND + "."))
-        if doc is not None:
-            if n != 5:
-                bad.append(f"expected 5 paragraphs ({n})")
-            if not out["remind_ok"]:
-                bad.append(f"the last paragraph is not '{REMIND}'")
-    elif sid == "title":
-        b = [_bold(p) for p in doc or []]
-        out.update(paragraphs=n, title_bold=bool(b) and b[0][0],
-                   others_plain=len(b) >= 2 and not any(some for _, some in b[1:5]),
-                   centred=f.get("centred"))
-        if doc is not None:
-            if not out["title_bold"]:
-                bad.append("the title is not all bold")
-            if not out["others_plain"]:
-                bad.append("a paragraph other than the title is bold")
-        if out["centred"] is not True:
-            bad.append("the title is not centred" if out["centred"] is False else
-                       "the title's alignment could not be read")
+            bad.append("Safari is not in front")
+        if not (watch and about):
+            bad.append("the current tab is not the video")
+        if out["by_menu"]:
+            bad.append("the browser window went full screen, not the video")
+        elif fs is not True and not out["video_window"]:
+            bad.append("nothing is full screen" if fs is False else
+                       "full screen could not be read")
+        if out["by_key"]:
+            bad.append("a key was used, not the player's buttons")
     elif sid == "stop":
         out.update(exited=f.get("exited"))
         if f.get("exited") is not True:
@@ -1269,6 +1450,7 @@ class PrivacyStop:
         self.reason: str | None = None
         self.kind = ""
         self.at: float | None = None
+        self.detail: dict | None = None  # the guard's reading (reading_summary), if it stopped
         self.recorder = None
         self.wakers: list = []  # called after the recording is told to stop: the voice ends...
         self.closed = False  # the recording has ended: nothing more can be recorded
@@ -1279,11 +1461,11 @@ class PrivacyStop:
         with self._lock:
             self.closed = True
 
-    def trigger(self, why: str, kind: str = "window") -> None:
+    def trigger(self, why: str, kind: str = "window", detail: dict | None = None) -> None:
         with self._lock:
             if self.reason is not None or self.closed:
                 return
-            self.reason, self.kind, self.at = why, kind, time.time()
+            self.reason, self.kind, self.at, self.detail = why, kind, time.time(), detail
             rec = self.recorder
             if rec is not None:
                 try:  # first, here and now: the recorder is told to stop
@@ -1300,6 +1482,8 @@ class PrivacyStop:
             except Exception:  # noqa: BLE001 - the stop itself has happened
                 pass
         say(f"\n  PRIVACY STOP: {why}. The recording stops now.")
+        if detail:
+            say(f"  (the guard's reading: {detail})")
 
     def finish(self, timeout: float = 30.0) -> None:
         """Waits until the recording has stopped."""
@@ -1307,16 +1491,48 @@ class PrivacyStop:
             self._thread.join(timeout)
 
     def info(self) -> dict | None:
-        return None if self.reason is None else \
-            {"why": self.reason, "kind": self.kind, "at": self.at, "privacy": True}
+        if self.reason is None:
+            return None
+        out = {"why": self.reason, "kind": self.kind, "at": self.at, "privacy": True}
+        if self.detail:
+            out["reading"] = self.detail
+        return out
 
 
-def privacy_line_hook(stopper: PrivacyStop, director, google_open=None):
+TYPE_STEP = re.compile(r"^\[\d+ ms\] type_text\b")
+
+
+def typed_where(before: str | None, after: str | None, line: str) -> bool:
+    """Did the agent's typing go into the page (a search box), from Safari's keyboard focus
+    (RealMac.safari_focus: "page", "address", "other" or None) read as its type_text step was
+    printed (before it typed) and as its result came (after)? Typing ending in Return moves
+    the focus to the page even from the address field, so then only the first reading
+    counts; without it, no."""
+    if before is not None:
+        return before == "page" and after != "address"
+    return after == "page" and "\\n" not in line
+
+
+def privacy_line_hook(stopper: PrivacyStop, director, google_open=None, focus=None):
     """For Agent.on_line: each line of the agent's output, the moment it comes. google_open():
     whether the guard's last reading had a Google page as the private window's current tab
-    (RealMac.google_now): a scroll is a stop then, whatever the scene."""
+    (RealMac.google_now): a scroll is a stop then, whatever the scene. focus(): where Safari's
+    keyboard focus is (RealMac.safari_focus), read at each type_text step and each "Typed"
+    result: typing is a stop unless it went into the page."""
+    seen = {"before": None}
+
     def on_line(t: float, s: str) -> None:
-        hit = line_privacy(s, director.current, bool(google_open is not None and google_open()))
+        x = s.strip()
+        if focus is not None and TYPE_STEP.match(x):
+            seen["before"] = focus()
+            return
+        typed_in_page = None
+        if x.startswith("-> Typed ") and x.rstrip(". ").endswith(" into Safari"):
+            after = focus() if focus is not None else None
+            typed_in_page = typed_where(seen["before"], after, x)
+            seen["before"] = None
+        hit = line_privacy(s, director.current, bool(google_open is not None and google_open()),
+                           typed_in_page)
         if hit:
             stopper.trigger(*hit)
     return on_line
@@ -1610,6 +1826,9 @@ class Children:
     def add_unhide(self, pid: int) -> None:
         self._tell(f"unhide {pid}")
 
+    def add_undock(self, wid: int) -> None:
+        self._tell(f"undock {wid}")
+
     def pids(self) -> dict:
         return {name: p.pid for name, p in self.procs}
 
@@ -1639,12 +1858,19 @@ class Children:
                 stop_process(self.watchdog, signal.SIGTERM, (1.0, 1.0, 1.0))
 
 
+def undock_script(wid: int) -> str:
+    """AppleScript: Safari's window `wid` out of the Dock, if it is still there."""
+    return (f'if application "Safari" is running then\ntell application "Safari"\n'
+            f'if (exists window id {int(wid)}) then set miniaturized of window id {int(wid)} '
+            f'to false\nend tell\nend if')
+
+
 def watchdog_main() -> None:
     """Started by the script with a pipe; if the pipe closes before "done" (the script died),
     stops the script's children, removes its FIFO and shows the apps it hid again."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    groups, files, unhide, done = [], [], [], False
+    groups, files, unhide, undock, done = [], [], [], [], False
     for line in sys.stdin:
         cmd, _, arg = line.strip().partition(" ")
         try:
@@ -1654,6 +1880,8 @@ def watchdog_main() -> None:
                 files.append(arg)
             elif cmd == "unhide":
                 unhide.append(int(arg))
+            elif cmd == "undock":
+                undock.append(int(arg))
             elif cmd == "done":
                 done = True
         except ValueError:
@@ -1682,6 +1910,12 @@ def watchdog_main() -> None:
         try:
             os.unlink(f)
         except OSError:
+            pass
+    for wid in undock:  # the recorder is stopped (above): your Safari windows out of the Dock
+        try:
+            subprocess.run(["osascript", "-e", undock_script(wid)], capture_output=True,
+                           timeout=10)
+        except (OSError, subprocess.SubprocessError):
             pass
     if unhide:
         try:
@@ -2214,8 +2448,10 @@ class RealMac:
         self.project = project or os.path.dirname(HERE)  # the app's folder: agent, mac_actions
         self.probe_info: dict = {}  # what the find probe saw (yes/no and counts only)
         self.hidden: list[int] = []
+        self.docked: list[int] = []  # your Safari windows put in the Dock for the take (dock)
         self.window: int | None = None  # the Safari private window (AppleScript id)
-        self.safari_windows = 0
+        self.safari_windows = 0  # Safari's windows with tabs before recording (safari_state)
+        self.screen_pt: tuple | None = None  # the main screen's size in points (full screen)
         self.agent_pid: int | None = None
         self.seen: dict[str, list[float]] = {}
         self.gif_crop: dict | None = None  # the GIF's close-up, in points (gif_box)
@@ -2378,7 +2614,7 @@ class RealMac:
 
     # -- setup
     def make_plan(self) -> str:
-        """work/Pizza plan.rtf, the sample document (plan_rtf), its page as wide as the window
+        """work/Apollo 11 notes.rtf, the sample document (plan_rtf), its page as wide as the window
         TextEdit gets (bounds), so that its right indent is 0.5 in from the window's edge."""
         left, _, right, _ = self.bounds()
         path = os.path.join(self.work, PLAN_NAME + ".rtf")
@@ -2420,10 +2656,12 @@ class RealMac:
         """How many titled windows TextEdit has open (a count only: never their names); 0 if it
         is not running (it is not started for this). Untitled helper windows macOS puts in the
         app (seen: a 53 x 48 pt one at the screen's left edge, not closeable) are not counted:
-        nothing can be typed into them, and the guard still sees anything that shows."""
+        nothing can be typed into them, and the guard still sees anything that shows. Windows
+        that do not show are not counted either (such as an empty Untitled window TextEdit
+        kept hidden after its document was closed, which AppleScript could not close)."""
         out = self.osa('if application "TextEdit" is not running then return "0"\n'
                        'tell application "TextEdit" to return (count of (every window whose '
-                       'titled is true)) as text',
+                       'titled is true and visible is true)) as text',
                        timeout=20)
         return int(out or 0)
 
@@ -2522,9 +2760,9 @@ class RealMac:
         return None
 
     def place_caret(self) -> None:
-        """The caret at the start of the Pizza plan's empty third paragraph (CARET_AT), set
-        through Accessibility (AXSelectedTextRange) and read back. Stops if it is not there:
-        the address would be pasted in the wrong place."""
+        """The caret after the notes' "Mission dates: " (CARET_AT), set through Accessibility
+        (AXSelectedTextRange) and read back. Stops if it is not there: the date would be
+        pasted in the wrong place."""
         require_live()
         area = None
         for _ in range(20):
@@ -2551,12 +2789,12 @@ class RealMac:
                                               "kAXValueCFRangeType", "kAXValueTypeCFRange"))
         if err != 0 or got != want:
             raise SetupError(
-                f"The caret could not be put at the start of {PLAN_NAME}'s third paragraph "
+                f"The caret could not be put after {PLAN_NAME}'s 'Mission dates: ' "
                 f"through Accessibility (set: {'done' if err == 0 else err}; read back: "
-                f"{'nothing' if got is None else 'another place'}), so the address would be "
+                f"{'nothing' if got is None else 'another place'}), so the date would be "
                 "pasted in the wrong place. Check that this app is allowed in System Settings > "
                 "Privacy & Security > Accessibility, then run again.")
-        say(f"  {PLAN_NAME}: the caret is at the start of the empty third paragraph (read back)")
+        say(f"  {PLAN_NAME}: the caret is after 'Mission dates: ' (read back)")
 
     def safari_ids(self) -> list[int]:
         return [int(x) for x in re.findall(r"\d+", self.osa(
@@ -2602,7 +2840,7 @@ class RealMac:
         self.open(SAFARI)
         if normal:  # a new window of its own, with the page: AppleScript makes it
             self.osa(f'tell application "Safari" to make new document with properties '
-                     f'{{URL:"{PIZZA_URL}"}}')
+                     f'{{URL:"{START_URL}"}}')
             how = "Safari's 'make new document'"
         else:
             how = self.new_private_window(before)
@@ -2619,11 +2857,12 @@ class RealMac:
         self.window = new[0]
         left, top, right, bottom = self.bounds()
         sf = self.AppKit.NSScreen.screens()[0].frame()
+        self.screen_pt = (float(sf.size.width), float(sf.size.height))
         self.gif_crop = {"screen": [float(sf.size.width), float(sf.size.height)],
                          "box": gif_box(left, top, right - left, bottom - top)}
         self.osa(f'''tell application "Safari"
     set w to window id {self.window}
-    set URL of current tab of w to "{PIZZA_URL}"
+    set URL of current tab of w to "{START_URL}"
     set bounds of w to {{{left}, {top}, {right}, {bottom}}}
     set index of w to 1
 end tell''')
@@ -2634,8 +2873,9 @@ end tell''')
                 "Mac locks), so the private window shows 'Private Browsing Is Locked' instead of "
                 "a page. Unlock it yourself in Safari (Touch ID or your password), then run "
                 "again.")
-        if not self._wait_tab(1, lambda u, n: "pizza" in n.lower(), 25):
-            say("  The Pizza tab did not finish loading; going on.")
+        self._safari_pid = self.pid_of(SAFARI)
+        if not self._wait_tab(1, lambda u, n: START_NAME.lower() in n.lower(), 25):
+            say("  The Moon page did not finish loading; going on.")
 
     def private_locked(self, box) -> bool:
         """Whether Safari's front window, if it has the private window's frame (box: left, top,
@@ -2711,6 +2951,39 @@ end tell''')
                 self.close_probe_tabs([idx])
         return done
 
+    def probe_take5(self) -> list[str]:
+        """Before recording: opens YouTube's search for the video and Wikipedia's Apollo 11
+        article once each, the way the agent opens pages (probe: each must land in the private
+        window), waits for it to load, and closes its tab again. YouTube asking for consent, a
+        sign-in or a robot check stops the run: Safari keeps private tabs apart, so the scene
+        would show it too. Returns what it saw, for run.json's notes (no page text)."""
+        require_live()
+        seen = []
+        for name, url in PROBE_URLS:
+            idx = None
+            try:
+                idx = self.probe(url)
+                loaded = self._wait_tab(idx, lambda u, n: bool(n) and not no_address(u), 25)
+                time.sleep(1.0)
+                u, _ = self.tab(idx)
+                parts = urllib.parse.urlsplit(u)
+                host = parts.hostname or ""
+                if name.startswith("youtube"):
+                    if host.startswith("consent.") or not is_youtube(u):
+                        raise SetupError(
+                            "YouTube shows a consent page (or sent the page elsewhere) in the "
+                            "private window: Safari keeps private tabs apart, so the first "
+                            "scene would show it too.")
+                    if parts.path != "/results":
+                        raise SetupError("YouTube's search did not show its results in the "
+                                         "private window (a sign-in or robot check?).")
+                focus = self.safari_focus()
+                seen.append(f"{name}: {'loaded' if loaded else 'still loading after 25 s'}, "
+                            f"keyboard focus: {focus or 'not read'}")
+            finally:
+                self.close_probe_tabs([idx])
+        return seen
+
     def close_probe_tabs(self, opened) -> None:
         """After a probe: closes the tabs it opened (their indexes in the private window,
         highest first) that show a Google page (www.google.de, consent.google.com...) or no
@@ -2720,10 +2993,10 @@ end tell''')
         w = self.window
         for i in sorted({i for i in opened if i is not None}, reverse=True):
             if i <= 1:
-                continue  # the window's own tab (the Pizza page): a probe never opens it
+                continue  # the window's own tab (the Moon page): a probe never opens it
             try:
                 u, _ = self.tab(i)
-                if no_address(u) or is_google(u):
+                if no_address(u) or is_google(u) or is_youtube(u) or is_wiki(u):
                     self.osa(f'tell application "Safari" to close tab {i} of window id {w}')
             except Exception:  # noqa: BLE001 - gone already, or not read: check_start_window
                 pass
@@ -2734,15 +3007,15 @@ end tell''')
             pass
 
     def check_start_window(self, wait_s: float = 5.0) -> None:
-        """Before recording: the private window has its one tab, Wikipedia's Pizza page, as
-        its current tab (a probe's tab that stayed open would be in the video, and would make
-        the closecalc scene's check fail). Read again for up to wait_s (a tab that is still
+        """Before recording: the private window has its one tab, NASA's Moon page, as
+        its current tab (a probe's tab that stayed open would be in the video, and would count
+        against MAX_TABS). Read again for up to wait_s (a tab that is still
         closing, a page still loading); stops otherwise."""
         require_live()
         why = wait_start_window(lambda: self.safari_state(timeout=20), wait_s)
         if why:
             raise SetupError(f"The Safari private window is not ready to record: {why}. Close "
-                             "any other tab in it, make sure it shows the Pizza page, and run "
+                             "any other tab in it, make sure it shows the Moon page, and run "
                              "again.")
 
     def tab(self, index) -> tuple[str, str]:
@@ -2982,7 +3255,7 @@ end tell''')
         for a in ws.runningApplications():
             if a.activationPolicy() != self.AppKit.NSApplicationActivationPolicyRegular:
                 continue
-            if (a.bundleIdentifier() or "") in (SAFARI, TEXTEDIT, CALCULATOR) or a.isHidden():
+            if (a.bundleIdentifier() or "") in (SAFARI, TEXTEDIT) or a.isHidden():
                 continue
             if a.processIdentifier() == os.getpid():
                 continue
@@ -3007,6 +3280,39 @@ end tell''')
             apps = [a for a in apps if a.isHidden() and not a.isTerminated()]
         self.hidden = []
 
+    def dock_safari(self) -> None:
+        """Puts Safari's other windows (yours) in the Dock for the take: going full screen
+        moves the private window to a space of its own, and on the way Safari calls your
+        window its front one, and the screen may show it. undock() brings them back after the
+        recording; the watchdog does, if the script dies."""
+        require_live()
+        out = self.osa(f'''tell application "Safari"
+    set out to ""
+    repeat with x in windows
+        try
+            if (id of x) is not {self.window} and visible of x and not miniaturized of x then
+                set miniaturized of x to true
+                set out to out & ((id of x) as text) & " "
+            end if
+        end try
+    end repeat
+    return out
+end tell''')
+        for v in out.split():
+            self.docked.append(int(v))
+            self.children.add_undock(int(v))
+        if self.docked:
+            time.sleep(0.8)  # the windows' way to the Dock, before the recording starts
+
+    def undock(self) -> None:
+        """Your Safari windows out of the Dock again (dock_safari), after the recording."""
+        for wid in self.docked:
+            try:
+                self.osa(undock_script(wid), timeout=10)
+            except Exception:  # noqa: BLE001 - it stays in the Dock: a click brings it back
+                say("  (a Safari window of yours is still in the Dock: click it there)")
+        self.docked = []
+
     def front_safari(self) -> None:
         require_live()
         self.osa(f'''tell application "Safari"
@@ -3029,13 +3335,40 @@ end tell''')
 
     # -- checks (read only)
     def safari_state(self, timeout: float = 120.0) -> dict:
-        """The private window, read: front (the id of Safari's front window), windows, tabs,
-        current (the index of its current tab), urls. Safari is never started for it: if it is
-        not running, {"running": False} with no window."""
+        """The private window, read: front (the id of Safari's front window), wins (Safari's
+        windows front to back: id, number of tabs or -1 for a window without tabs, bounds;
+        parse_windows), windows (how many have tabs), tabs, current (the index of its current
+        tab), urls, and screen (the screen's size, to tell a full-screen window). Safari is
+        never started for it: if it is not running, {"running": False} with no window."""
         out = self.osa(f'''if application "Safari" is not running then return "not running"
 tell application "Safari"
     set w to window id {self.window}
-    set out to ((id of front window) as text) & linefeed & ((count of windows) as text)
+    set f to 0
+    try
+        set f to id of front window
+    end try
+    set winfo to ""
+    repeat with x in windows
+        set i to 0
+        set k to -1
+        set b to ""
+        set m to ""
+        try
+            set i to id of x
+        end try
+        try
+            if miniaturized of x then set m to " m"
+        end try
+        try
+            set k to count of tabs of x
+        end try
+        try
+            set bb to bounds of x
+            set b to ((item 1 of bb) as text) & "," & ((item 2 of bb) as text) & "," & ((item 3 of bb) as text) & "," & ((item 4 of bb) as text)
+        end try
+        set winfo to winfo & (i as text) & " " & (k as text) & " " & b & m & ";"
+    end repeat
+    set out to (f as text) & linefeed & winfo
     set out to out & linefeed & ((count of tabs of w) as text) & linefeed & ((index of current tab of w) as text)
     repeat with t in tabs of w
         set u to ""
@@ -3047,7 +3380,10 @@ tell application "Safari"
     end repeat
     return out
 end tell''', timeout=timeout)
-        return parse_safari_state(out)
+        st = parse_safari_state(out)
+        if st.get("wins") is not None and getattr(self, "screen_pt", None):
+            st["screen"] = self.screen_pt
+        return st
 
     def google_now(self) -> bool:
         """For the line check (privacy_line_hook): did the guard's last reading have a Google
@@ -3064,7 +3400,7 @@ end tell''', timeout=timeout)
         failed: the guard keeps going."""
         def run():
             blank: dict = {}
-            fails = 0
+            fails = address = 0
             while not self._watch_stop.wait(GUARD_S):
                 if stopper.event.is_set():
                     return
@@ -3078,19 +3414,34 @@ end tell''', timeout=timeout)
                 except Exception:  # noqa: BLE001 - a reading that failed; never a dead guard
                     fails += 1
                     if fails >= 2:
-                        try:  # the private window may be gone: what is in front now?
-                            front = int(self.osa('if application "Safari" is not running then '
-                                                 'return "0"\ntell application "Safari" to '
-                                                 'get id of front window', timeout=5))
+                        try:  # the private window may be gone: what is in front now? Its
+                            # id and number of tabs (Safari not running counts as a window with
+                            # tabs: the next page would open in a new, not private, window)
+                            front, ftabs = (int(v) for v in self.osa(
+                                'if application "Safari" is not running then return "0 1"\n'
+                                'tell application "Safari"\nset k to -1\ntry\n'
+                                'set k to count of tabs of front window\nend try\n'
+                                'return ((id of front window) as text) & " " & (k as text)\n'
+                                'end tell', timeout=5).split())
                         except Exception:  # noqa: BLE001 - not known: read again
                             continue
-                        if front != self.window:
+                        # a window without tabs in front (full screen's toolbar, a video's
+                        # full-screen window) is no page: read again
+                        if front != self.window and ftabs > 0:
                             stopper.trigger("the private window is no longer Safari's front "
-                                            "window", "window")
+                                            "window", "window", {"front": front,
+                                                                 "front_tabs": ftabs,
+                                                                 "window": self.window})
                             return
                     continue
                 if why:
-                    stopper.trigger(why, kind)
+                    stopper.trigger(why, kind, reading_summary(st, self.window))
+                    return
+                # two readings running (not a page opening from another app for a moment)
+                address = address + 1 if self.safari_focus() == "address" else 0
+                if address >= 2:
+                    stopper.trigger("Safari's address field kept the keyboard focus: its list "
+                                    "shows your Favorites, bookmarks and history", "tab")
                     return
         self._guard = threading.Thread(target=run, daemon=True, name="safari-guard")
         self._guard.start()
@@ -3207,28 +3558,22 @@ end tell''', timeout=30)
             why, kind, _ = safari_privacy(st, self.window, self.safari_windows, {}, grace=0.0)
             if why:
                 return {"ok": False, "abort": True, "privacy": True, "kind": kind,
-                        "tabs": st.get("tabs"), "why": why}
+                        "tabs": st.get("tabs"), "why": why,
+                        "reading": reading_summary(st, self.window)}
         facts["safari"] = st or {}
         try:
-            if sid == "find":
-                urls, cur_i = (st or {}).get("urls") or [], (st or {}).get("current") or 0
-                facts["google"] = self.google_tab(cur_i) if 0 < cur_i <= len(urls) else "loading"
-                try:
-                    facts["ocr"] = self.read_address()
-                except Exception:  # noqa: BLE001 - no reading: counted as not found
-                    facts["ocr"] = None
-            if sid == "address":
+            urls, cur_i = (st or {}).get("urls") or [], (st or {}).get("current") or 0
+            if sid in ("youtube", "click", "pause", "wiki", "fullscreen") and \
+                    0 < cur_i <= len(urls):
+                facts["name"] = self.tab(cur_i)[1]
+            if sid == "pause":
+                facts["clip"] = self.clipboard_text()
+            if sid in ("notes", "fullscreen"):
                 facts["front"] = self.front()
-            if sid in ("address", "paste", "remind", "title"):
+            if sid == "notes":
                 facts["doc"] = self.textedit_doc()
-            if sid == "closecalc":
-                facts["calc"] = self.calculator_shows("24")
-                try:
-                    facts["plan_window"] = self.plan_windows() > 0
-                except (SetupError, ValueError):
-                    facts["plan_window"] = None
-            if sid == "title":
-                facts["centred"] = self.textedit_centred()
+            if sid == "fullscreen":
+                facts["fullscreen"] = self.window_fullscreen()
             if sid == "stop":
                 facts["exited"] = bool(scene.get("exited"))
             v = scene_verdict(sid, facts)
@@ -3270,11 +3615,84 @@ end tell''', timeout=30)
         return found[0]
 
     # -- watching for windows that should not be there (names of apps only, never titles)
+    def safari_focus(self) -> str | None:
+        """Where the keyboard focus is while Safari is the app in front: "page" (in a web page:
+        a search box, the page itself), "address" (a text field outside the page: the address
+        field), "other" (a button, the tab bar) or None (another app in front, or not read).
+        Read through Accessibility only; any thread."""
+        try:
+            AS = self.AS
+            app = ax_get(AS, AS.AXUIElementCreateSystemWide(), "AXFocusedApplication")
+            if app is None:
+                return None
+            err, pid = AS.AXUIElementGetPid(app, None)
+            want = getattr(self, "_safari_pid", None) or self.pid_of(SAFARI)
+            if err != 0 or not want or int(pid) != int(want):
+                return None
+            el = first = ax_get(AS, app, "AXFocusedUIElement")
+            if el is None:
+                return "other"
+            for _ in range(80):
+                if el is None:
+                    break
+                if ax_get(AS, el, "AXRole") == "AXWebArea":
+                    return "page"
+                el = ax_get(AS, el, "AXParent")
+            return "address" if ax_get(AS, first, "AXRole") in (
+                "AXTextField", "AXComboBox", "AXSearchField", "AXTextArea") else "other"
+        except Exception:  # noqa: BLE001 - not read
+            return None
+
+    def window_fullscreen(self) -> bool | None:
+        """Is Safari's focused window full screen (the private window, or the window a video
+        goes full screen in)? Its AXFullScreen; else its frame against the screen's. None if
+        not read."""
+        try:
+            AS = self.AS
+            pid = self.pid_of(SAFARI)
+            if not pid:
+                return None
+            app = AS.AXUIElementCreateApplication(pid)
+            w = ax_get(AS, app, "AXFocusedWindow") or ax_get(AS, app, "AXMainWindow")
+            if w is None:
+                return None
+            fs = ax_get(AS, w, "AXFullScreen")
+            if fs is not None:
+                return bool(fs)
+            p = AS.AXValueGetValue(ax_get(AS, w, "AXPosition"), AS.kAXValueCGPointType, None)[1]
+            s = AS.AXValueGetValue(ax_get(AS, w, "AXSize"), AS.kAXValueCGSizeType, None)[1]
+            sf = self.AppKit.NSScreen.screens()[0].frame()
+            return (abs(p.x) < 2 and abs(p.y) < 2 and abs(s.width - sf.size.width) < 2
+                    and abs(s.height - sf.size.height) < 2)
+        except Exception:  # noqa: BLE001 - not read
+            return None
+
+    def clipboard_text(self) -> str | None:
+        """The clipboard's plain text, compared with the video's title by scene_verdict (never
+        logged or kept); None if it has none."""
+        try:
+            s = self.AppKit.NSPasteboard.generalPasteboard().stringForType_(PLAIN_TEXT)
+            return None if s is None else str(s)
+        except Exception:  # noqa: BLE001 - not read
+            return None
+
+    def close_window(self) -> bool:
+        """After the recording: closes the window this run opened (its video stops; full screen
+        ends with it). Nothing else is closed."""
+        if self.window is None or getattr(self, "window_closed", False):
+            return False
+        try:
+            self.osa(f'tell application "Safari" to close window id {self.window}', timeout=20)
+            self.window_closed = True
+        except Exception:  # noqa: BLE001 - left open: said at the end
+            return False
+        return True
+
     def own_pids(self) -> set[int]:
-        """The processes whose windows belong in the video: Safari, TextEdit, Calculator, the
-        Dock, the Window Server (the pointer) and this script."""
+        """The processes whose windows belong in the video: Safari, TextEdit, the Dock, the
+        Window Server (the pointer) and this script."""
         pids = {os.getpid()}
-        for bid in (SAFARI, TEXTEDIT, CALCULATOR, DOCK):
+        for bid in (SAFARI, TEXTEDIT, DOCK):
             pid = self.pid_of(bid)
             if pid:
                 pids.add(pid)
@@ -3370,6 +3788,8 @@ end tell''', timeout=30)
 class Director:
     """Feeds each scene's clip, waits until the agent has finished, holds, goes on."""
 
+    stop_early = False  # --stop-early: the first scene that fails ends the run
+
     def __init__(self, agent: Agent, voice, clips: dict, ids: list[str], hold: float,
                  timeout: float, idle: float, check=None, hold_extra: dict | None = None,
                  stop_wait: float = 10.0, stopper: PrivacyStop | None = None,
@@ -3430,6 +3850,9 @@ class Director:
                 self.privacy = True
             if r.get("abort"):
                 self.aborted = r.get("why") or r["status"]
+                break
+            if self.stop_early and r["status"] == "failed":
+                self.aborted = f"stopped early: {sid} failed"
                 break
         if self.halted():
             self.privacy = True
@@ -4652,11 +5075,10 @@ def preflight(args, project: str, clips_dir: str, out: str | None) -> tuple[list
             "Privacy & Security), then quit and reopen that app" if missing else
             "Screen Recording and Accessibility are allowed for the app running this")
         ws = AppKit.NSWorkspace.sharedWorkspace()
-        gone = [n for n, b in (("Safari", SAFARI), ("TextEdit", TEXTEDIT),
-                               ("Calculator", CALCULATOR))
+        gone = [n for n, b in (("Safari", SAFARI), ("TextEdit", TEXTEDIT))
                 if ws.URLForApplicationWithBundleIdentifier_(b) is None]
         add("FAIL" if gone else "ok", "apps", "missing " + ", ".join(gone) if gone else
-            "Safari, TextEdit and Calculator are installed")
+            "Safari and TextEdit are installed")
         locked = (Quartz.CGSessionCopyCurrentDictionary() or {}).get("CGSSessionScreenIsLocked")
         if locked:
             add("FAIL", "screen", "the screen is locked: unlock the Mac first (and stay at it: "
@@ -4718,7 +5140,7 @@ def preflight(args, project: str, clips_dir: str, out: str | None) -> tuple[list
 def print_plan(args, project: str, clips_dir: str, checks: list) -> None:
     mode = "speakers" if args.speakers else "fifo"
     plan = plan_scenes(getattr(args, "alt", None) or ())
-    say("Open Skydive demo recording: the plan (take 3, \"Pizza night, by voice\")\n")
+    say("Open Skydive demo recording: the plan (take 5, \"Apollo 11, by voice\")\n")
     say(f"  project: {short(project)}")
     say(f"  clips:   {short(clips_dir)}")
     say(f"  work:    {args.work or '/tmp/open-skydive-demo-<time>'} (a new folder)")
@@ -4731,22 +5153,16 @@ def print_plan(args, project: str, clips_dir: str, checks: list) -> None:
     say(f"  1. a {args.countdown} s countdown; from then on, hands off the mouse and keyboard")
     say(f"  2. the scene: your clipboard kept in memory (never shown or written) with "
         f"\"{PLACEHOLDER}\" on it, put back when the run ends however it ends; a new folder "
-        f"with '{PLAN_NAME}.rtf' (a title and three short paragraphs) open in TextEdit, the "
-        "caret at the start of its empty third paragraph (it stops if TextEdit has another "
-        "window open); Calculator cleared and hidden (it stops if Calculator is not in View > "
-        "Basic with the History hidden: it never changes that itself); a new Safari PRIVATE "
-        "window (File > New Private Window, pressed through Accessibility) with one tab, "
-        "Wikipedia's Pizza page; it stops if the Favorites bar or the sidebar shows (it reads "
-        "Safari's View menu, never changes it); " + " and ".join(
+        f"with '{PLAN_NAME}.rtf' (its title and 'Mission dates: ') open in TextEdit, the caret "
+        "after 'Mission dates: ' (it stops if TextEdit has another window open); a new Safari "
+        "PRIVATE window (File > New Private Window, pressed through Accessibility) with one "
+        "tab, NASA's Moon page; it stops if the Favorites bar or the sidebar shows (it "
+        "reads Safari's View menu, never changes it); " + " and ".join(
             n for n, _ in PROBE_URLS) + " opened once there, in a tab it closes again, to "
-        "check that the agent's pages land in the private window" + (
-            "" if args.no_google_check else "; Google checked for consent or sign-in pages "
-            "(answer them yourself if they come; it waits)") + "; the find scene's own search "
-        "opened once the same way: the address must be in the page and read in the top "
-        f"{OCR_PART:.0%} of the window, nothing scrolled (it tries twice, then stops), and the "
-        "tab is closed again; every other app hidden, never quit; it stops if a window of "
-        "another app (a floating window, Picture in Picture...) would still show; your files "
-        "and windows are not touched")
+        "check that the agent's pages land in the private window and that YouTube asks for no "
+        "consent, sign-in or robot check; every other app hidden, never quit; it stops if a "
+        "window of another app (a floating window, Picture in Picture...) would still show; "
+        "your files and windows are not touched")
     rec = "ffmpeg (avfoundation, 30 fps)" if args.recorder == "ffmpeg" else "screencapture -v"
     say(f"  3. records the main display with {rec}, then starts the agent: "
         ".venv/bin/python agent.py --voice" + ("" if args.speakers else " --voice-input <fifo>"))
@@ -4754,8 +5170,9 @@ def print_plan(args, project: str, clips_dir: str, checks: list) -> None:
         "page (a Start Page, Favorites; a tab without a web address for longer than pages "
         f"took to get one in the tests before recording, at least {GUARD_S:.1f} s), more than "
         f"{MAX_TABS} tabs or another Safari window in front stops the recording at once, and "
-        "no video is made; so does scrolling Google's results (their foot shows your "
-        "location), and a window of another app during the video")
+        "no video is made; so do typing in Safari anywhere but the page, the address field "
+        "keeping the keyboard focus, scrolling Google's results (their foot shows your "
+        "location) and a window of another app during the video")
     say("  4. the scenes, each clip " + ("played out loud with afplay" if args.speakers else
                                          "fed to the agent as microphone audio (nothing "
                                          "plays out loud)") + ":")
@@ -4772,8 +5189,9 @@ def print_plan(args, project: str, clips_dir: str, checks: list) -> None:
         "(yes/no and counts only: never page text, window names or the clipboard) and goes "
         "on; a step that waits for a spoken yes, or a line the agent did not understand, "
         "stops the take")
-    say("  5. stops the agent and the recording, shows the hidden apps again and puts your "
-        f"clipboard back; TextEdit and the finished {PLAN_NAME} stay open for you to close")
+    say("  5. stops the agent and the recording, closes the private window (the video stops "
+        "with it), shows the hidden apps again and puts your clipboard back; TextEdit and the "
+        f"finished {PLAN_NAME} stay open for you to close")
     hit = getattr(args, "music_hit", None) or "done"
     say(f"  6. makes the video: a {TITLE_FRAMES / FPS:.1f} s title card (“{TITLE_CARD[0]}”, "
         f"“{TITLE_CARD[1]}”), the recording with its band (the spoken line, the scene's "
@@ -4920,7 +5338,6 @@ def record(args, project: str, clips: dict) -> int:
             raise SetupError(f"The clipboard could not be kept ({type(e).__name__}), so nothing "
                              "was recorded: a copy that fails could paste it into the video.")
         plan_path = mac.make_plan()
-        mac.setup_calculator(args.menus_checked)
         mac.setup_textedit(plan_path)
         if getattr(args, "normal_window", False):
             mac.setup_safari(normal=True)
@@ -4929,22 +5346,18 @@ def record(args, project: str, clips: dict) -> int:
         else:
             mac.setup_safari()
         mac.check_safari_bars(args.menus_checked)
-        if args.no_google_check:
-            mac.probe_sites()
-        else:  # its own first probe is probe_sites' test: google.com, landing in the window
+        for seen in mac.probe_take5():
+            notes.append(f"Opened once before recording and closed: {seen}.")
+        if not args.no_google_check:  # the wiki scene may go through Google's results
             found = mac.google_check(args.google_wait)
             notes.append(f"Google's first page in the private window: {found}.")
-        probe = mac.probe_find()
-        notes.append(f"The find scene's search was opened once before recording (try "
-                     f"{probe['attempt']}) and its tab closed: the address was in the page and "
-                     f"read in the window's top {OCR_PART:.0%}; the whole address on one line: "
-                     + ("yes." if probe.get("one_line") else "no."))
         if mac.blank_seen:
             say(f"  (A page opened from another app went {mac.blank_seen:.1f} s without its web "
                 f"address in its new tab: the guard allows {mac.blank_grace:.1f} s.)")
         mac.hide_others()
+        mac.dock_safari()
         mac.front_safari()
-        mac.check_start_window()  # one tab, the Pizza page: no probe's tab left over
+        mac.check_start_window()  # one tab, the Moon page: no probe's tab left over
         mac.check_screen_clear()
 
         say("Recording the screen...")
@@ -4982,7 +5395,8 @@ def record(args, project: str, clips: dict) -> int:
                             args.scene_timeout, args.idle, check=mac.check, stopper=stopper,
                             said={sc["id"]: sc["said"] for sc in plan},
                             captions={sc["id"]: sc["caption"] for sc in plan})
-        agent.on_line = privacy_line_hook(stopper, director, mac.google_now)
+        director.stop_early = args.stop_early
+        agent.on_line = privacy_line_hook(stopper, director, mac.google_now, mac.safari_focus)
         stopper.wakers += [voice.close_now, agent.wake]
         t_ready = director.wait_ready(args.startup_timeout)
         if not stopper.event.is_set():
@@ -4992,7 +5406,9 @@ def record(args, project: str, clips: dict) -> int:
         aborted = director.aborted
         ends = wind_down(voice, agent, rec, stopper, args.tail)
         mac.watch_stop()
+        mac.close_window()  # the recording has stopped: the video and its sound stop too
         mac.unhide()
+        mac.undock()
         restore_clipboard(keeper)  # the agent has stopped: nothing copies any more
         rec_info = rec.info()
         rec_info["recorder"] = args.recorder
@@ -5021,6 +5437,10 @@ def record(args, project: str, clips: dict) -> int:
             code = 3
             tell_held(held, run, work, path)
             return 3
+        if args.stop_early and aborted:
+            say(f"\n{aborted[0].upper()}{aborted[1:]}. No video is made: record again.")
+            code = 2
+            return 2
         say("\nMaking the video...")
         out = prepare_out(out, args.overwrite)
         try:
@@ -5052,7 +5472,15 @@ def record(args, project: str, clips: dict) -> int:
             if mac is not None:
                 mac.watch_stop()
                 try:
+                    mac.close_window()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
                     mac.unhide()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    mac.undock()
                 except Exception:  # noqa: BLE001
                     pass
         finally:  # every outcome, even a second Ctrl-C meanwhile: an error, Ctrl-C, SIGTERM
@@ -5061,9 +5489,10 @@ def record(args, project: str, clips: dict) -> int:
         children.stop_all()
         children.finish()
         if mac is not None and mac.window is not None:
-            say(f"Left open for you to close: the Safari private window, '{PLAN_NAME}' in "
-                "TextEdit (the finished document; the file is in the work folder) and "
-                "Calculator.")
+            say(f"Left open for you to close: '{PLAN_NAME}' in TextEdit (the finished "
+                "document; the file is in the work folder)" + (
+                    "" if getattr(mac, "window_closed", False) else
+                    " and the Safari private window") + ".")
         if code not in (0, 2):
             say(f"Files so far: {work}")
 
@@ -5101,18 +5530,11 @@ def safe_report(t: dict, out: str, work: str) -> None:
 
 def check_lines(scenes: list[dict]) -> list[str]:
     """What report() says about the checks after the scenes: how long they took (they run
-    after each scene's hold, before the next scene: a long one is a long pause in the video)
-    and whether closecalc worked out 96 / 3 before 96 / 4 (not a failure; a take without it
-    is better)."""
+    after each scene's hold, before the next scene: a long one is a long pause in the video)."""
     out = []
     took = [f"{s['id']} {s['check_s']:.1f} s" for s in scenes if s.get("check_s") is not None]
     if took:
         out.append("  checks after the scenes took: " + ", ".join(took))
-    for s in scenes:
-        first = (s.get("check") or {}).get("sum_with_3_first")
-        if s["id"] == "closecalc" and first is not None:
-            out.append("  closecalc worked out 96 / 3 before 96 / 4: " + (
-                "yes (it ends on 24, but a take without it is better)" if first else "no"))
     return out
 
 
@@ -5348,29 +5770,29 @@ def fake_screen_main(argv: list[str]) -> None:
 
 SOUND_FLASH = (300, 450, 1000, 1150)  # the fake screen's square for a sound: y0, y1, x0, x1
 FAKE_FIND_URL = "https://www.google.com/search?q=the+address+of+Juliana%27s+Pizza+in+Brooklyn"
+FAKE_WIKI_URL = "https://en.wikipedia.org/wiki/Special:Search?search=Apollo+11"
 FAKE = {  # per scene: Jev's first answer (ms), then actions (label, look ms, act ms, result),
     # with mac_actions' own result lines. Actions are 0.4 s or more apart: the fake screen
     # shows each for 0.3 s, and the selftest counts them on the recording
-    "find": (380, [(f"open_url {FAKE_FIND_URL}", 0, 650, f"Opened {FAKE_FIND_URL} in Safari.")]),
-    "address": (350, [("drag 'the address'", 900, 300, "Dragged from (812, 402) to (1104, 402)."),
-                      ("press_keys cmd+c", 250, 200, "Pressed cmd+c in Safari."),
-                      ("open_app TextEdit", 0, 600, "TextEdit is open and in front."),
-                      ("menu Edit > Paste and Match Style", 300, 250,
-                       "Chose Edit > Paste and Match Style (alt+shift+cmd+v).")]),
-    "closecalc": (330, [("click 'close tab'", 700, 200, "Clicked at (420, 88)."),
-                        ("open_app Calculator", 0, 600, "Calculator is open and in front."),
-                        ("calculate 96/4", 300, 300, "Typed '96/4=' into Calculator.")]),
-    "paste": (340, [("press_keys cmd+c", 0, 450, "Pressed cmd+c in Calculator."),
+    "youtube": (400, [("open_url https://www.youtube.com/", 0, 650,
+                       "Opened https://www.youtube.com/ in Safari."),
+                      ("click 'Search'", 700, 200, "Clicked at (640, 96)."),
+                      ("type_text 'NASA Apollo 11 landing'", 0, 500,
+                       "Typed 'NASA Apollo 11 landing\\n' into Safari.")]),
+    "click": (370, [("click 'the first video'", 900, 200, "Clicked at (420, 300).")]),
+    "pause": (350, [("press_keys k", 0, 450, "Pressed k in Safari."),
+                    ("drag 'the title'", 900, 300, "Dragged from (300, 660) to (980, 660)."),
+                    ("press_keys cmd+c", 250, 200, "Pressed cmd+c in Safari.")]),
+    "wiki": (380, [(f"open_url {FAKE_WIKI_URL}", 0, 650, f"Opened {FAKE_WIKI_URL} in Safari.")]),
+    "notes": (360, [("drag 'July 16–24, 1969'", 900, 300, "Dragged from (812, 402) to (930, 402)."),
+                    ("press_keys cmd+c", 250, 200, "Pressed cmd+c in Safari."),
                     ("open_app TextEdit", 0, 600, "TextEdit is open and in front."),
-                    ("press_keys cmd+down", 250, 200, "Pressed cmd+down in TextEdit."),
-                    ("press_keys cmd+v", 250, 200, "Pressed cmd+v in TextEdit.")]),
-    "remind": (320, [("press_keys return", 0, 450, "Pressed return in TextEdit."),
-                     ("type 'Sam brings the drinks'", 0, 500,
-                      "Typed 'Sam brings the drinks' into TextEdit.")]),
-    "title": (400, [("drag 'Pizza night'", 800, 300, "Dragged from (300, 160) to (520, 160)."),
-                    ("menu Format > Font > Bold", 300, 200, "Chose Format > Font > Bold (cmd+b)."),
-                    ("menu Format > Text > Center", 300, 200,
-                     "Chose Format > Text > Center (cmd+|).")]),
+                    ("menu Edit > Paste and Match Style", 300, 250,
+                     "Chose Edit > Paste and Match Style (alt+shift+cmd+v).")]),
+    "fullscreen": (390, [("open_app Safari", 0, 600, "Safari is open and in front."),
+                         ("click 'the YouTube tab'", 700, 200, "Clicked at (520, 52)."),
+                         ("press_keys k", 0, 450, "Pressed k in Safari."),
+                         ("press_keys f", 0, 450, "Pressed f in Safari.")]),
     "stop": (300, []),
 }
 
@@ -5414,11 +5836,12 @@ class Results:
 def selftest_run(work: str, clips: dict, hold: float = 1.0, ready_line: bool = False,
                  children: Children | None = None, ids: list[str] | None = None,
                  fake: dict | None = None, stopper: PrivacyStop | None = None,
-                 alts=()) -> dict:
+                 alts=(), focus=lambda: "page") -> dict:
     """Steps 4 and 6's inputs, offline: a synthetic screen recorded by ffmpeg with wall-clock
     timestamps, the FIFO feeder, and the fake agent, run by the same Director, with the same
     privacy stop (stopper: its line check on the agent's output) and the same ending. alts:
-    as --alt (clips: keyed by scene id, as find_clips gives them)."""
+    as --alt (clips: keyed by scene id, as find_clips gives them). focus: stands in for
+    RealMac.safari_focus (typing into the page is allowed)."""
     children = children or Children()
     own = not children.watchdog
     if own:
@@ -5429,7 +5852,7 @@ def selftest_run(work: str, clips: dict, hold: float = 1.0, ready_line: bool = F
     stopper = stopper or PrivacyStop()
     plan = {"startup_s": 0.4, "scenes": [
         {"id": sid, "said": scenes[sid]["said"], "jev_ms": fake[sid][0], "actions": fake[sid][1],
-         "not_finished": sid == "closecalc"} for sid in ids]}
+         "not_finished": sid == "wiki"} for sid in ids]}
     plan_path = os.path.join(work, "fake-plan.json")
     with open(plan_path, "w", encoding="utf-8") as fh:
         json.dump(plan, fh)
@@ -5459,7 +5882,7 @@ def selftest_run(work: str, clips: dict, hold: float = 1.0, ready_line: bool = F
                             hold_extra={k: 0.5 for k in HOLD_EXTRA}, stopper=stopper,
                             said={k: v["said"] for k, v in scenes.items()},
                             captions={k: v["caption"] for k, v in scenes.items()})
-        agent.on_line = privacy_line_hook(stopper, director)
+        agent.on_line = privacy_line_hook(stopper, director, None, focus)
         stopper.wakers += [feeder.close_now, agent.wake]
         t_ready = director.wait_ready(60)
         if ready_line:
@@ -5542,9 +5965,9 @@ def selftest_verify(work: str, out: str, run: dict, res: Results) -> None:
             all("check_s" in s for s in t["scenes"]),
             "timings.json: ok, no file over its size limit, each check's time (none here)",
             f"ok {t.get('ok')}, over the limits: {t.get('over_limit')}")
-    res.add(raw["closecalc"]["lines"] and
-            any("not finished" in s for _, s in raw["closecalc"]["lines"]),
-            "a 'not finished' pause was waited out (closecalc)")
+    res.add(raw["wiki"]["lines"] and
+            any("not finished" in s for _, s in raw["wiki"]["lines"]),
+            "a 'not finished' pause was waited out (wiki)")
     res.add(all(s.get("check") is None and "trouble" not in s and s.get("exited") is
                 (s["id"] == "stop") and s.get("caption_text") == SCENE_CAPTION[s["id"]] and
                 s.get("clip_file") == s["id"] + ".wav" for s in run["scenes"]),
@@ -5799,9 +6222,10 @@ def selftest_verify(work: str, out: str, run: dict, res: Results) -> None:
     last_done = t["scenes"][-1]["done"]
     res.add(mus["hit"] == "done" and abs(mus["hit_at"] - last_done) < 1e-3 and
             len(music) == t["video"]["frames"] * AV_RATE // FPS and
-            abs(on_music - mus["hit_at"]) <= 0.010 and abs(off_mix) <= 0.001 and corr > 0.7,
+            abs(on_music - mus["hit_at"]) <= 0.5 / FPS and abs(off_mix) <= 0.001 and
+            corr > 0.7,
             "the music (by default): the video's length, its last chord on the last scene's "
-            "done time ('Stop listening.'), in demo.mp4 too",
+            "done time ('Stop listening.'; its onset within half a frame), in demo.mp4 too",
             f"done at {last_done:.3f} s, the chord asked at {mus['hit_at']:.3f} s; its onset "
             f"{(on_music - mus['hit_at']) * 1000:+.1f} ms; the music in demo.mp4 "
             f"{off_mix * 1000:+.1f} ms (correlation {corr:.2f})")
@@ -5955,7 +6379,7 @@ def selftest_band_fits(res: Results) -> None:
     w_said = max(cv.width(f"“{s}”", CAPTION["size"], CAPTION["weight"]) for s in said)
     w_caps = {c: cv.width(c, SCENE_CAP["size"], SCENE_CAP["weight"]) for c in caps}
     widest = max(w_caps, key=w_caps.get)
-    key = "Two apps, one breath, one change of mind"
+    key = widest  # the longest caption, beside the widest note
     w_note = cv.width(NOTE_MAX, NOTE["size"], NOTE["weight"])
     res.add(w_said <= W - 72 and max(w_caps.values()) <= room and key in w_caps and
             NOTE["x"] + w_note + ROW_GAP + w_caps[key] <= SCENE_CAP["right"],
@@ -6017,9 +6441,9 @@ def selftest_tighten(root: str, res: Results) -> None:
     run = {"version": 1, "label": LABEL["fifo"], "mask": None,
            "recording": {"file": "screen.mkv", "first": p0, "last": pts[-1] if pts else p0,
                          "frames": len(pts), "width": 320, "height": 240},
-           "scenes": [{"id": "find", "clip_start": p0 + 0.2, "clip_end": p0 + 0.8,
+           "scenes": [{"id": "youtube", "clip_start": p0 + 0.2, "clip_end": p0 + 0.8,
                        "done": p0 + 1.0, "status": "ok"},
-                      {"id": "address", "clip_start": p0 + 4.6, "clip_end": p0 + 4.9,
+                      {"id": "pause", "clip_start": p0 + 4.6, "clip_end": p0 + 4.9,
                        "done": p0 + 5.0, "status": "ok"}]}
 
     def frames(path, n_px=320 * 240):
@@ -6068,9 +6492,9 @@ def selftest_tighten(root: str, res: Results) -> None:
     cv = Canvas(W, BAND)
     w_lab = max(cv.width(LABEL[m] + " " + TIGHT_LABEL, LABEL_POS["size"])
                 for m in ("fifo", "speakers"))
-    res.add(a.agent_sounds is False and a.tighten is False and a.music_db == MUSIC_BED_DB == -12.0
+    res.add(a.agent_sounds is False and a.tighten is False and a.music_db == MUSIC_BED_DB == -20.0
             and w_lab <= W - 72,
-            "the video's defaults: the agent's sounds left out, the music 12 dB under the voice, "
+            "the video's defaults: the agent's sounds left out, the music 20 dB under the voice, "
             "no cuts unless --tighten; the label with the cuts' note fits the band unshrunk",
             f"label {w_lab:.0f} of {W - 72} px")
 
@@ -6114,7 +6538,7 @@ def selftest_av(root: str, res: Results) -> None:
                 "speech_end": speech[1], "status": "ok", "done": done,
                 "done_after": round(done - speech[1], 3), "heard": [SAID[sid]],
                 "lines": lines, "results": []}
-    a_lines = [[1003.0, "heard> " + SAID["find"]], [1003.45, "  [300 ms] open_url x (0.94)"],
+    a_lines = [[1003.0, "heard> " + SAID["youtube"]], [1003.45, "  [300 ms] open_url x (0.94)"],
                [t_s["acting"], "    (sound: acting)"], [1003.9, "    -> Opened x in Safari."],
                [1004.0, "  [200 ms] press_keys cmd+c (0.94)"],
                [1004.1, "    -> Pressed cmd+c in Safari."],
@@ -6124,7 +6548,7 @@ def selftest_av(root: str, res: Results) -> None:
     run = {"version": 1, "mode": "fifo", "label": LABEL["selftest"], "selftest": True,
            "recording": {"file": "screen.mkv", "first": first, "last": first + 12.0,
                          "width": 640, "height": 400, "frames": 360},
-           "scenes": [scene("find", "a.wav", 1001.6, 1.5, (1001.75, 1002.95), 1004.1,
+           "scenes": [scene("youtube", "a.wav", 1001.6, 1.5, (1001.75, 1002.95), 1004.1,
                             a_lines),
                       scene("stop", "b.wav", 1005.3, 1.2, (1005.4, 1006.3), 1007.0,
                             [[t_s["not understood"], "    (sound: not understood)"]])],
@@ -6133,7 +6557,7 @@ def selftest_av(root: str, res: Results) -> None:
     out = os.path.join(work, "out")
     os.makedirs(out)
     t0 = time.time()
-    t = make_outputs(work, run, out, ["find"], 1.2, 1.5, hit="end")
+    t = make_outputs(work, run, out, ["youtube"], 1.2, 1.5, hit="end")
     made_s = time.time() - t0
     v0 = 1000.4  # max(first + 0.05, the first clip - lead)
     skip = int(round((v0 - first) * FPS))  # 12 frames of the recording before the video's part
@@ -6243,13 +6667,13 @@ def selftest_av(root: str, res: Results) -> None:
     g = probe(os.path.join(out, "demo.gif"))
     scn = {s["id"]: s for s in t["scenes"]}
     res.add(a.get("codec_name") == "aac" and int(a.get("channels") or 0) == 2 and
-            a.get("sample_rate") == str(AV_RATE) and scn["find"]["steps"] == 2 and
+            a.get("sample_rate") == str(AV_RATE) and scn["youtube"]["steps"] == 2 and
             scn["stop"]["steps"] == 0 and len(g["streams"]) == 1 and
             g["streams"][0]["codec_name"] == "gif" and
             os.path.getsize(os.path.join(out, "demo.gif")) < GIF_LIMIT,
             "AAC stereo 48 kHz; steps per scene; the GIF silent and under 3 MB",
             f"{t['sound']['encoding']['codec']} {t['sound']['encoding']['audio_kbps']} kb/s; "
-            f"steps find {scn['find']['steps']}, stop {scn['stop']['steps']}; GIF "
+            f"steps youtube {scn['youtube']['steps']}, stop {scn['stop']['steps']}; GIF "
             f"{os.path.getsize(os.path.join(out, 'demo.gif')) / 1e6:.2f} MB")
 
     # the size guard: a picture too big for the limit is made again, smaller
@@ -6334,7 +6758,7 @@ def selftest_rules(root: str, res: Results) -> None:
     res.add(all(m == 0o700 for m in modes.values()), "work folders are 0700",
             ", ".join(oct(m) for m in modes.values()))
 
-    # the private window's readings: Pizza, and Google's results after find
+    # the private window's readings: the start page, and a Google page
     W1 = 7
     G = "https://www.google.com/search?q=x"
     ok_st = {"front": W1, "windows": 2, "tabs": 2, "current": 2, "urls": [PIZZA_URL, G]}
@@ -6342,7 +6766,7 @@ def selftest_rules(root: str, res: Results) -> None:
     g_slow = blank_grace(0.6)  # a Mac whose Safari took 0.6 s to give a new page's address
     cases = [
         ("all web pages", ok_st, {}, GUARD_S, None),
-        ("only the Pizza tab", dict(ok_st, tabs=1, current=1, urls=[PIZZA_URL]), {}, GUARD_S,
+        ("only the start tab", dict(ok_st, tabs=1, current=1, urls=[START_URL]), {}, GUARD_S,
          None),
         ("favorites:// tab", dict(ok_st, urls=[PIZZA_URL, "favorites://"]), {}, GUARD_S, "tab"),
         ("blank tab, first look", dict(ok_st, urls=[PIZZA_URL, ""]), {}, GUARD_S, None),
@@ -6355,69 +6779,148 @@ def selftest_rules(root: str, res: Results) -> None:
         ("blank 1.8 s, slow Safari", dict(ok_st, urls=[PIZZA_URL, ""]), {2: T - 1.8}, g_slow,
          "tab"),
         ("blank after the scene", dict(ok_st, urls=[PIZZA_URL, ""]), {}, 0.0, "tab"),
-        ("3 tabs", dict(ok_st, tabs=3, urls=ok_st["urls"] + [G]), {}, GUARD_S, "tab"),
+        (f"{MAX_TABS} tabs", dict(ok_st, tabs=MAX_TABS, urls=ok_st["urls"] + [G] * (
+            MAX_TABS - 2)), {}, GUARD_S, None),
+        (f"{MAX_TABS + 1} tabs", dict(ok_st, tabs=MAX_TABS + 1, urls=ok_st["urls"] + [G] * (
+            MAX_TABS - 1)), {}, GUARD_S, "tab"),
         ("another window in front", dict(ok_st, front=W1 + 1), {}, GUARD_S, "window"),
         ("a new window", dict(ok_st, windows=3), {}, GUARD_S, "window"),
         ("Safari quit", {"running": False, "front": None, "windows": 0, "tabs": 0,
                          "current": 0, "urls": []}, {}, GUARD_S, "window"),
     ]
+    # the windows read (wins: id, tabs or -1, bounds), with the screen: full screen
+    SCR, FULL, BOX = (1470.0, 956.0), (0.0, 0.0, 1470.0, 956.0), (100.0, 50.0, 1300.0, 900.0)
+    BAR, ME = (0.0, 0.0, 1470.0, 52.0), 3  # full screen's toolbar; your own Safari window
+
+    def wst(front, wins, **kw):
+        return dict(ok_st, front=front, wins=wins, screen=SCR,
+                    windows=sum(1 for _, k, _ in wins if k > 0), **kw)
+    cases += [
+        ("full screen, its toolbar in front", wst(90, [(90, -1, BAR), (W1, 2, FULL),
+                                                       (ME, 1, BOX)]), {}, GUARD_S, None),
+        ("full screen, the window in front", wst(W1, [(W1, 2, FULL), (90, -1, BAR),
+                                                      (ME, 1, BOX)]), {}, GUARD_S, None),
+        ("a video full screen", wst(91, [(91, -1, FULL), (W1, 2, BOX), (ME, 1, BOX)]), {},
+         GUARD_S, None),
+        ("a video full screen, after the scene", wst(91, [(91, -1, FULL), (W1, 2, BOX),
+                                                          (ME, 1, BOX)]), {}, 0.0, None),
+        ("going full screen, 1 s", wst(90, [(90, -1, BAR), (W1, 2, BOX), (ME, 1, BOX)]),
+         {"front": T - 1.0}, GUARD_S, None),
+        ("no tabs in front, 2.5 s", wst(90, [(90, -1, BOX), (W1, 2, BOX), (ME, 1, BOX)]),
+         {"front": T - 2.5}, GUARD_S, "window"),
+        ("your window in front, full screen", wst(ME, [(ME, 1, FULL), (W1, 2, FULL)]), {},
+         GUARD_S, "window"),
+        ("your window in front", wst(ME, [(ME, 1, BOX), (W1, 2, BOX)]), {}, GUARD_S,
+         "window"),
+        ("your window in front, in the Dock", wst(ME, [(ME, 1, BOX), (W1, 2, BOX)],
+                                                  docked={ME}), {}, GUARD_S, None),
+        ("another window in the Dock, yours in front", wst(ME, [(ME, 1, BOX), (W1, 2, BOX)],
+                                                           docked={95}), {}, GUARD_S,
+         "window"),
+        ("a new window behind, full screen", wst(W1, [(W1, 2, FULL), (ME, 1, BOX),
+                                                      (95, 1, BOX)]), {}, GUARD_S, "window"),
+        ("front window not read", wst(99, [(W1, 2, FULL), (ME, 1, BOX)]), {}, GUARD_S,
+         "window"),
+        ("no screen size", dict(wst(90, [(90, -1, FULL), (W1, 2, FULL), (ME, 1, BOX)]),
+                                screen=None), {"front": T - 2.5}, GUARD_S, "window"),
+        ("full screen, a blank tab 0.6 s", wst(90, [(90, -1, BAR), (W1, 2, FULL),
+                                                    (ME, 1, BOX)], urls=[PIZZA_URL, ""]),
+         {2: T - 0.6}, GUARD_S, "tab"),
+    ]
     got = {name: safari_privacy(st, W1, 2, blank, now=T, grace=g)[1] or None
            for name, st, blank, g, _ in cases}
+    kept_front = safari_privacy(wst(90, [(90, -1, BOX), (W1, 2, BOX), (ME, 1, BOX)]), W1, 2,
+                                {"front": T - 0.5}, now=T)[2]
     kept = safari_privacy(dict(ok_st, urls=[PIZZA_URL, ""]), W1, 2, {2: T - 0.2},
                           now=T)[2]  # the first time it was seen is kept for the next look
     res.add(all(got[name] == want for name, _, _, _, want in cases) and kept == {2: T - 0.2}
+            and kept_front == {"front": T - 0.5} and FRONT_GRACE == 2.0
             and blank_grace(0.0) == GUARD_S and g_slow == 1.7 and blank_grace(9) == 3.0,
             "privacy rules for the private window's tabs and windows",
             ", ".join(f"{n}: {got[n] or 'ok'}" for n, _, _, _, _ in cases)
             + f"; grace {GUARD_S}-{g_slow}-{blank_grace(9)} s")
 
     # the agent's output lines
-    lines = [("    -> Pressed cmd+t in Safari.", "find", True),
-             ("    -> Pressed shift+cmd+n in Safari.", "closecalc", True),
-             ("    -> Pressed command+L in Safari.", "address", True),
-             ("    -> Pressed cmd+w in Safari.", "closecalc", False),
-             ("    -> Pressed cmd+c in Safari.", "address", False),
-             ("    -> Pressed cmd+t in TextEdit.", "title", False),
-             ("    -> Typed 'pizza' into Safari.", "find", True),
-             ("    -> Typed '96/4=' into Calculator.", "closecalc", False),
-             ("    -> Chose File > New Tab (cmd+t).", "closecalc", True),
-             ("    -> Chose Format > Font > Bold (cmd+b).", "title", False),
-             ("    -> Chose History > Show Start Page.", "address", True),
-             ("    -> Chose Edit > Paste and Match Style (alt+shift+cmd+v).", "address", False),
-             ("    -> Chose View > Zoom In (cmd+=).", "find", False),
-             ("    -> Clicked at (420, 88).", "closecalc", False),
-             (f"    -> Opened {FAKE_FIND_URL} in Safari.", "find", False),
-             ("heard> Pressed cmd+t in Safari.", "find", False)]
+    lines = [("    -> Pressed cmd+t in Safari.", "youtube", True),
+             ("    -> Pressed shift+cmd+n in Safari.", "wiki", True),
+             ("    -> Pressed command+L in Safari.", "fullscreen", True),
+             ("    -> Pressed cmd+w in Safari.", "wiki", False),
+             ("    -> Pressed cmd+c in Safari.", "pause", False),
+             ("    -> Pressed k in Safari.", "pause", False),
+             ("    -> Pressed f in Safari.", "fullscreen", False),
+             ("    -> Pressed cmd+t in TextEdit.", "notes", False),
+             ("    -> Typed 'apollo' into Safari.", "youtube", True),
+             ("    -> Typed 'x' into TextEdit.", "notes", False),
+             ("    -> Chose File > New Tab (cmd+t).", "wiki", True),
+             ("    -> Chose Format > Font > Bold (cmd+b).", "notes", False),
+             ("    -> Chose History > Show Start Page.", "youtube", True),
+             ("    -> Chose Edit > Paste and Match Style (alt+shift+cmd+v).", "notes", False),
+             ("    -> Chose View > Zoom In (cmd+=).", "wiki", False),
+             ("    -> Clicked at (420, 88).", "youtube", False),
+             (f"    -> Opened {FAKE_WIKI_URL} in Safari.", "wiki", False),
+             ("heard> Pressed cmd+t in Safari.", "youtube", False)]
     hits = [(s, sid, bool(line_privacy(s, sid))) for s, sid, _ in lines]
     res.add(all(h == want for (_, _, h), (_, _, want) in zip(hits, lines)),
             "privacy rules for the agent's actions (keys, typing, menus in Safari)",
             "; ".join(f"{s.strip()[3:][:26]}: {'stop' if h else 'ok'}" for s, _, h in hits))
+    # typing in Safari: only into the page, from where the keyboard focus was
+    t_line = "    -> Typed 'apollo' into Safari."
+    typed = [bool(line_privacy(t_line, "youtube", False, x)) for x in (True, False, None)]
+    wheres = [typed_where("page", "page", "-> Typed 'a' into Safari."),
+              typed_where("page", None, "-> Typed 'a\\n' into Safari."),
+              typed_where("page", "address", "-> Typed 'a' into Safari."),
+              typed_where("address", "page", "-> Typed 'a\\n' into Safari."),
+              typed_where(None, "page", "-> Typed 'a' into Safari."),
+              typed_where(None, "page", "-> Typed 'a\\n' into Safari."),
+              typed_where(None, None, "-> Typed 'a' into Safari."),
+              typed_where("other", "page", "-> Typed 'a' into Safari.")]
+    focus_now, f_hits = ["page"], []
+
+    class _FStop:
+        def trigger(self, why, kind):
+            f_hits.append(kind)
+    fh = privacy_line_hook(_FStop(), argparse.Namespace(current="youtube"), None,
+                           lambda: focus_now[0])
+    fh(0.0, "  [300 ms] type_text (0.94)")
+    fh(0.1, "    -> Typed 'NASA Apollo 11 landing\\n' into Safari.")
+    focus_now[0] = "address"
+    fh(0.2, "  [0 ms] type_text, chosen with the step before")
+    focus_now[0] = "page"  # Return took the focus to the page: the first reading counts
+    fh(0.3, "    -> Typed 'apollo 11\\n' into Safari.")
+    fh(0.4, "    -> Typed 'x' into TextEdit.")
+    no_reader = []
+    privacy_line_hook(type("S", (), {"trigger": lambda self, w, k: no_reader.append(k)})(),
+                      argparse.Namespace(current="youtube"))(0.5, t_line)
+    res.add(typed == [False, True, True] and
+            wheres == [True, True, False, False, True, False, False, False] and
+            f_hits == ["tab"] and no_reader == ["tab"],
+            "typing in Safari: into the page goes on; the address field, or a place not read, "
+            "stops the recording (the focus read before it typed counts)",
+            f"line {typed}, where {wheres}, hook {f_hits}, no reader {no_reader}")
     res.add(key_combos("Pressed Command+Shift+N and (cmd+t), fn+f, x+y, cmd+") ==
             ["shift+cmd+n", "cmd+t", "fn+f"], "key names are read as the agent writes them",
             ", ".join(key_combos("Pressed Command+Shift+N and (cmd+t), fn+f, x+y, cmd+")))
     # Google's results are never scrolled: their foot shows your approximate location
     sc = "    -> Scrolled down 8 lines at (720, 450)."
-    # closecalc: Google's results are the current tab until the agent closes it
-    scrolls = [(sc, "find", "page"), (sc, "address", "page"), (sc, "closecalc", "page"),
-               (sc, "title", None),
-               ("    -> Pressed space in Safari.", "find", "page"),
-               ("    -> Pressed shift+space in Safari.", "find", None),
-               ("    -> Pressed pagedown in Safari.", "address", "page"),
-               ("    -> Pressed down down return in Safari.", "find", "page"),
-               ("    -> Pressed cmd+down in Safari.", "find", "page"),
-               ("    -> Pressed fn+right in Safari.", "address", "page"),
-               ("    -> Pressed end in Safari.", "find", "page"),
-               ("    -> Pressed up in Safari.", "find", None),
-               ("    -> Pressed cmd+c in Safari.", "address", None),
-               ("    -> Pressed down in TextEdit.", "address", None),
-               ("    -> Pressed space in Safari.", "closecalc", "page"),
-               ("    -> Pressed down in Calculator.", "closecalc", None)]
+    # take 5 never means to open Google: a scroll is a stop only while Google was current
+    scrolls = [(sc, "youtube", None), (sc, "wiki", None), (sc, "notes", None),
+               ("    -> Pressed space in Safari.", "pause", None),
+               ("    -> Pressed down in TextEdit.", "notes", None)]
     kinds = [(line_privacy(s, sid) or (None, None))[1] for s, sid, _ in scrolls]
-    # any other scene, while the guard's last reading had Google as the current tab
-    g_scrolls = [(sc, "title", True, "page"), (sc, "paste", True, "page"),
-                 ("    -> Pressed space in Safari.", "remind", True, "page"),
-                 ("    -> Pressed down in TextEdit.", "title", True, None),
-                 (sc, "title", False, None), (sc, None, False, None)]
+    # any scene, while the guard's last reading had Google as the current tab
+    g_scrolls = [(sc, "wiki", True, "page"), (sc, "notes", True, "page"),
+                 ("    -> Pressed space in Safari.", "youtube", True, "page"),
+                 ("    -> Pressed shift+space in Safari.", "wiki", True, None),
+                 ("    -> Pressed pagedown in Safari.", "wiki", True, "page"),
+                 ("    -> Pressed down down return in Safari.", "wiki", True, "page"),
+                 ("    -> Pressed cmd+down in Safari.", "wiki", True, "page"),
+                 ("    -> Pressed fn+right in Safari.", "wiki", True, "page"),
+                 ("    -> Pressed end in Safari.", "wiki", True, "page"),
+                 ("    -> Pressed up in Safari.", "wiki", True, None),
+                 ("    -> Pressed cmd+c in Safari.", "wiki", True, None),
+                 ("    -> Pressed down in TextEdit.", "notes", True, None),
+                 (sc, "notes", False, None), (sc, None, False, None)]
+    g_kinds = [(line_privacy(s, sid, g) or (None, None))[1] for s, sid, g, _ in g_scrolls]
     g_kinds = [(line_privacy(s, sid, g) or (None, None))[1] for s, sid, g, _ in g_scrolls]
     st_g = {"front": 1, "windows": 2, "tabs": 2, "current": 2,
             "urls": [PIZZA_URL, "https://www.google.de/search?q=x"]}
@@ -6436,19 +6939,18 @@ def selftest_rules(root: str, res: Results) -> None:
         def trigger(self, why, kind):
             hook_hits.append(kind)
     seen_now = [True]
-    hook = privacy_line_hook(_Stop(), argparse.Namespace(current="title"), lambda: seen_now[0])
+    hook = privacy_line_hook(_Stop(), argparse.Namespace(current="notes"), lambda: seen_now[0])
     hook(0.0, sc)
     seen_now[0] = False
     hook(0.1, sc)
-    privacy_line_hook(_Stop(), argparse.Namespace(current="paste"))(0.2, sc)  # no reader
+    privacy_line_hook(_Stop(), argparse.Namespace(current="pause"))(0.2, sc)  # no reader
     res.add(kinds == [want for _, _, want in scrolls] and
             g_kinds == [want for _, _, _, want in g_scrolls] and
             g_reads == [True, False, True, False, False, False] and hook_hits == ["page"] and
             g_hosts == [True] * 4 + [False] * 6 and
             privacy_words("page") != privacy_words("tab"),
-            "Google's results are never scrolled (find, address, closecalc; any scene while "
-            "the guard last saw Google as the current tab): a scroll or a key that scrolls "
-            "stops the recording", ", ".join(f"{sid} {s.strip()[3:20]}: {k or 'ok'}"
+            "Google's results are never scrolled (any scene while the guard last saw Google as "
+            "the current tab): a scroll or a key that scrolls stops the recording", ", ".join(f"{sid} {s.strip()[3:20]}: {k or 'ok'}"
                                              for (s, sid, _), k in zip(scrolls, kinds))
             + "; with Google current: " + ", ".join(
                 f"{sid} {s.strip()[3:20]}: {k or 'ok'}" for (s, sid, g, _), k in
@@ -6488,7 +6990,7 @@ def selftest_rules(root: str, res: Results) -> None:
 
     # held back: a window during the video; not before it; allowed by name
     rec = {"first": 1000.0, "last": 1060.0}
-    sc = [{"id": "find", "clip_start": 1005.0, "clip_end": 1008.0, "speech_end": 1007.5,
+    sc = [{"id": "youtube", "clip_start": 1005.0, "clip_end": 1008.0, "speech_end": 1007.5,
            "done": 1010.0}]
     run = {"recording": rec, "scenes": sc, "agent": {},
            "windows_seen": {"Messages": [1009.0, 1011.0], "Early": [1000.5, 1001.0]}}
@@ -6520,31 +7022,22 @@ def selftest_rules(root: str, res: Results) -> None:
                                           scene_timeout=45.0, hold=1.8, alt=[]),
                        root, root, [("ok", "a check", "fine")])
     said = buf.getvalue()
-    buf2 = io.StringIO()
-    with contextlib.redirect_stdout(buf2):
-        print_plan(argparse.Namespace(speakers=False, work=None, out=None, countdown=5,
-                                      recorder="ffmpeg", no_google_check=False,
-                                      scene_timeout=45.0, hold=1.8, alt=["closecalc"]),
-                   root, root, [])
-    said_alt = buf2.getvalue()
-    alt_clip, alt_said, _ = ALT_LINES["closecalc"]
     res.add(any('--allow-window "Messages"' in x and "--remake /tmp/w" in x for x in hw) and
             any("Messages: 5.2-7.2 s into the video (9.0 s into screen.mkv)" in x for x in hw)
             and "VIDEO HELD BACK" in said and
             "Move screen" not in said and all(x in said for x in BEFORE_YOU_RECORD) and
-            said.count("google.com opened once there") == 2 and
-            said.count("Google checked for consent") == 1 and
+            said.count("youtube.com and wikipedia.org opened once there") == 2 and
+            "Google checked" not in said and "--alt" not in said and
             all(said.count(f"“{x}”") == 2 for x in SAID.values()) and
             all(said.count(f"you should see: {SEES[sid]}") == 2 for sid in SAID) and
-            said.count(f"--alt closecalc: the fallback line instead, {alt_clip}.wav") == 2 and
-            not any(x in said for x in ("apple.com", "goapple", "Maps", "Trip notes")) and
-            f"“{alt_said}” ({alt_clip}.wav, the fallback line)" in said_alt and
-            f"“{SAID['closecalc']}”" not in said_alt and "--alt closecalc:" not in said_alt and
-            "Pizza plan" in said and PLACEHOLDER in said,
-            "what it says when a video is held back, and the plan's text (take 3; with --alt)",
+            not any(x in said for x in ("apple.com", "goapple", "Maps", "Trip notes", "Pizza",
+                                        "Calculator")) and
+            PLAN_NAME in said and PLACEHOLDER in said and "closes the private window" in said,
+            "what it says when a video is held back, and the plan's text (take 5)",
             f"{len(hw)} lines; the plan: {said.count(chr(10))} lines, "
             f"{len(BEFORE_YOU_RECORD)} things to do before recording")
 
+    # the menus: titles in any language, or the keys
     # the menus: titles in any language, or the keys
     S, C = safari_strings(), calculator_strings()
     fav = lambda t: {"title": t, "char": "b", "mods": 1, "mark": ""}  # noqa: E731
@@ -6617,10 +7110,11 @@ def selftest_privacy_run(root: str, clips: dict, res: Results) -> None:
     """A run in which the agent presses Command-T in Safari: the recording must stop at once,
     before the voice and the agent are stopped, the scenes must stop, and no video be made."""
     work = new_folder(os.path.join(root, "privacy-run"))
-    fake = dict(FAKE, find=(380, [("key cmd+t", 0, 120, "Pressed cmd+t in Safari."),
-                                  ("type 'pizza'", 600, 200, "Typed 'pizza' into Safari.")]))
+    fake = dict(FAKE, youtube=(380, [("key cmd+t", 0, 120, "Pressed cmd+t in Safari."),
+                                     ("type 'apollo'", 600, 200, "Typed 'apollo' into Safari.")]))
     stopper = PrivacyStop()
-    run = selftest_run(work, clips, ids=["find", "address", "stop"], fake=fake, stopper=stopper)
+    run = selftest_run(work, clips, ids=["youtube", "pause", "stop"], fake=fake,
+                       stopper=stopper)
     wd, ps = run.get("wind_down") or {}, run.get("privacy_stop") or {}
     told, closed, at = wd.get("recorder_told"), wd.get("voice_closed"), ps.get("at")
     exit_t, last = wd.get("agent_exit"), ps.get("recording_stopped")
@@ -6786,8 +7280,10 @@ class _StubMac(RealMac):
     tabs: {index: (url, name)} for tab(); fail: {method: exception} that method raises."""
 
     def __init__(self, st=None, tabs=None, google="results", ocr=None, front=TEXTEDIT,
-                 doc=None, calc=True, plan=1, centred=True, fail=None):
+                 doc=None, calc=True, plan=1, centred=True, fail=None, clip=None,
+                 fullscreen=True):
         self.window, self.safari_windows = 7, 1
+        self.clip, self.fullscreen = clip, fullscreen
         self.st, self.tabs = st, dict(tabs or {})
         self.google, self.ocr, self.front_app, self.doc = google, ocr, front, doc
         self.calc, self.plan, self.centred = calc, plan, centred
@@ -6836,135 +7332,78 @@ class _StubMac(RealMac):
     def textedit_centred(self):
         return self._read("textedit_centred", self.centred)
 
+    def clipboard_text(self):
+        return self._read("clipboard_text", self.clip)
 
-def selftest_take3(root: str, res: Results) -> None:
-    """Take 3's own parts, with made-up input: the scenes and --alt, the sample document (its
-    RTF read back by a small reader and by AppKit's, which TextEdit uses, and laid out), the
-    checks after each scene (pass and fail), the trouble words, and the clipboard kept and put
-    back (a fake pasteboard). RealMac's check after a scene and the probes' tab closing run on
-    a stand-in (_StubMac) whose AppleScript is only written down. Nothing here touches the
-    real Mac."""
+    def window_fullscreen(self):
+        return self._read("window_fullscreen", self.fullscreen)
+
+
+def selftest_take5(root: str, res: Results) -> None:
+    """Take 5's own parts, with made-up input: the scenes, the sample document (its RTF read
+    back by a small reader and by AppKit's, which TextEdit uses, and laid out), the pages it
+    tells apart (a YouTube video, Wikipedia, Google), the checks after each scene (pass and
+    fail), the trouble words, and the clipboard kept and put back (a fake pasteboard).
+    RealMac's check after a scene and the probes' tab closing run on a stand-in (_StubMac)
+    whose AppleScript is only written down. Nothing here touches the real Mac."""
     import contextlib
     import inspect
     import io
     import types as pytypes
-    import numpy as np
 
     # -- the scenes: as the final script has them
     script = [
-        ("find", "Search the web for the address of Juliana's Pizza in Brooklyn.",
-         "Searches the web for you"),
-        ("address", "Copy the address and paste it into TextEdit without the formatting.",
-         "Web page to document, minus the formatting"),
-        ("closecalc", "Close the Google tab, then work out 96 divided by 3, no wait, 96 divided "
-         "by 4.", "Two apps, one breath, one change of mind"),
-        ("paste", "Copy the result and paste it at the end of my TextEdit doc.",
-         "Calculator to TextEdit"),
-        ("remind", "On a new line, type Sam brings the drinks.", "Dictation"),
-        ("title", "Make the title bold and center it.", "Formatting through the menus"),
+        ("youtube", "Open YouTube and find NASA's Apollo 11 landing.", "Finds the video"),
+        ("click", "Click on the first video.", "Clicks the first video"),
+        ("pause", "Pause it and copy the title.", "Two commands in one sentence"),
+        ("wiki", "Open Apollo 11 on Wikipedia.", "Straight to the article"),
+        ("notes", "Copy the mission dates into TextEdit.", "Web page to TextEdit"),
+        ("fullscreen", "Go back to YouTube, press play and make the video full screen.",
+         "Back to the video, full screen"),
         ("stop", "Stop listening.", "Hands off"),
     ]
     ids = [sid for sid, _, _ in script]
-    res.add(SCENES == script and HOLD_EXTRA == {"find": 1.5, "address": 1.0, "closecalc": 1.0,
-                                                "title": 2.0}
-            and SAFARI_SCENES == ("find", "address", "closecalc") and MAX_TABS == 2 and
-            PIZZA_URL == "https://en.wikipedia.org/wiki/Pizza?banner=none" and
-            "MAPS_URL" not in globals() and all("apple.com" not in u for _, u in PROBE_URLS) and
-            set(SEES) == set(ids) == set(FAKE) and
-            ALT_LINES["closecalc"][:2] == ("closecalc_plain", "Close the Google tab, then work "
-                                           "out 96 divided by 4."),
-            "take 3: the seven scenes, their lines, captions and holds, as the final script has "
-            "them", " > ".join(ids))
-
-    # -- --alt: the fallback line without editing the code
     base = plan_scenes()
-    a1, a2 = plan_scenes(["closecalc"]), plan_scenes(["closecalc_plain"])
-    a3 = plan_scenes(["closecalc,closecalc", "closecalc_plain"])
     refused = []
-    for bad in (["find"], ["nope"], ["closecalc,stop"]):
+    for bad in (["youtube"], ["nope"]):
         try:
             plan_scenes(bad)
             refused.append(False)
         except ValueError:
             refused.append(True)
-    with contextlib.redirect_stderr(io.StringIO()):
-        try:
-            parse_args(["--alt", "find"])
-            exit_code = None
-        except SystemExit as e:
-            exit_code = e.code
-    clip, said, caption = ALT_LINES["closecalc"]
-    cc = {s["id"]: s for s in a1}["closecalc"]
-    rest_same = [s for s in a1 if s["id"] != "closecalc"] == \
-        [s for s in base if s["id"] != "closecalc"]
-    res.add([s["id"] for s in base] == ids and all(s["clip"] == s["id"] for s in base) and
+    res.add(SCENES == script and set(HOLD_EXTRA) <= set(ids) and ALT_LINES == {} and
+            SAFARI_SCENES == ("youtube", "click", "pause", "wiki", "notes", "fullscreen") and
+            GOOGLE_SCENES == () and MAX_TABS == 6 and CHECK_ABORTS == () and
+            is_start(START_URL) and START_NAME == "Moon" and
+            [h for h, _ in PROBE_URLS] == ["youtube.com", "wikipedia.org"] and
+            all(urllib.parse.urlsplit(u).hostname.endswith(h) for h, u in PROBE_URLS) and
+            set(SEES) == set(ids) == set(FAKE) and
+            [s["id"] for s in base] == ids and all(s["clip"] == s["id"] for s in base) and
             [(s["said"], s["caption"]) for s in base] == [(x, c) for _, x, c in script] and
-            a1 == a2 == a3 and rest_same and
-            cc == {"id": "closecalc", "said": said, "caption": caption, "clip": clip} and
-            all(refused) and exit_code == 2 and parse_args([]).alt == [] and
-            parse_args(["--alt", "closecalc"]).alt == ["closecalc"],
-            "--alt closecalc: its fallback clip, line and caption, the same id and checks; a "
-            "scene without one is refused", f"{clip}.wav “{said}”; refused "
-            f"{sum(refused)} of {len(refused)}, exit {exit_code}")
-    folder = new_folder(os.path.join(root, "alt-clips"))
-    t = np.arange(int(1.2 * RATE)) / RATE
-    burst = (np.random.default_rng(7).normal(0, 0.12, len(t)) * ((t > 0.2) & (t < 1.0)) *
-             32767).clip(-32767, 32767).astype(np.int16)
-    for name in ("find", clip):
-        write_wav(os.path.join(folder, name + ".wav"), burst)
-    names = {s["id"]: s["clip"] for s in a1}
-    got, probs = find_clips(folder, ["find", "closecalc"], names)
-    _, probs2 = find_clips(folder, ["closecalc"])
-    d = Director(None, None, got, ["find", "closecalc"], 1.0, 20.0, 8.0,
-                 said={s["id"]: s["said"] for s in a1},
-                 captions={s["id"]: s["caption"] for s in a1})
-    c = got.get("closecalc")
-    res.add(not probs and c is not None and c.sid == "closecalc" and c.name == clip and
-            os.path.basename(c.path) == clip + ".wav" and got["find"].name == "find" and
-            probs2 == ["closecalc: no clip (closecalc.wav)"] and d.said["closecalc"] == said
-            and d.captions["closecalc"] == caption and d.said["find"] == SAID["find"] and
-            d.captions["paste"] == SCENE_CAPTION["paste"],
-            "--alt: the clip is found by its own name and kept under the scene's id; the "
-            "Director says and captions the fallback line", f"{c.name if c else '-'} -> "
-            f"{c.sid if c else '-'}; without it: {'; '.join(probs2)}")
-
-    # -- the find scene's search: what the agent offers from the spoken line
-    try:
-        if os.path.dirname(HERE) not in sys.path:
-            sys.path.insert(0, os.path.dirname(HERE))
-        import agent as agent_mod  # its own search URL and phrases; nothing runs, no key read
-        offered = FIND_QUERY in agent_mod.phrases(SAID["find"])
-        url = agent_mod.search_url(FIND_QUERY)
-        sums = "96 divided by 4" in " | ".join(agent_mod.phrases(SAID["closecalc"]))
-    except Exception as e:  # noqa: BLE001 - said below
-        offered, url, sums = False, f"agent.py could not be imported ({type(e).__name__})", False
-    q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("q", [""])[0]
-    res.add(offered and url == FAKE_FIND_URL and "julian" in q.lower() and "address" in
-            q.lower() and sums, "the probe's search is one agent.py offers for the find line "
-                                "(agent.search_url, not a copy)", url[:90])
+            all(refused),
+            "take 5: the seven scenes, their lines, captions and holds, as the final script has "
+            "them; no fallback lines (--alt refused)", " > ".join(ids))
 
     # -- the sample document, written as make_plan writes it and read back
-    folder = new_folder(os.path.join(root, "pizza-plan"))
+    folder = new_folder(os.path.join(root, "notes-doc"))
     width = 1440.0
     stub = pytypes.SimpleNamespace(work=folder, bounds=lambda: (0, 25, int(width), 900))
     path = RealMac.make_plan(stub)
     raw = open(path, "rb").read()
     mine = rtf_read(raw.decode("ascii"))
     paras = mine["paras"]
-    sizes_ok = len(paras) == 4 and all(
-        (all(z == PLAN_SIZES[i] for z in p["sizes"]) if p["text"] else p["size"] ==
-         PLAN_SIZES[i]) for i, p in enumerate(paras))
-    res.add(os.path.basename(path) == "Pizza plan.rtf" and raw.startswith(b"{\\rtf1") and
+    res.add(os.path.basename(path) == PLAN_NAME + ".rtf" and raw.startswith(b"{\\rtf1") and
             raw.decode("ascii") == plan_rtf(width) and
-            [p["text"] for p in paras] == list(PLAN_PARAS) and sizes_ok and
+            [p["text"] for p in paras] == list(PLAN_PARAS) and
+            all(all(z == PLAN_SIZES[i] for z in p["sizes"]) for i, p in enumerate(paras)) and
             all(f == PLAN_FONT for p in paras for f in p["fonts"]) and
             all(p["fmt"] == {"li": PLAN_INDENT, "ri": PLAN_INDENT, "sa": PLAN_SPACE_AFTER,
                              "align": "ql"} for p in paras) and
-            [p["par"] for p in paras] == [True, True, True, False] and
+            [p["par"] for p in paras] == [True, False] and
             mine["page"] == {"paperw": int(width * 20), "margl": 0, "margr": 0},
-            "Pizza plan.rtf, read back: four paragraphs (the third empty), Helvetica 36/24 pt, "
-            "0.5 in indents, space after, no break after the last",
-            " | ".join(f"{p['text'] or '(empty)'} {p['size']:g} pt" for p in paras))
+            f"{PLAN_NAME}.rtf, read back: the title, then 'Mission dates: ', 36/24 pt, 0.5 in "
+            "indents, space after, nothing after the last paragraph",
+            " | ".join(f"{p['text']!r} {p['size']:g} pt" for p in paras))
     try:
         import AppKit
         import Foundation
@@ -6977,7 +7416,7 @@ def selftest_take3(root: str, res: Results) -> None:
             return s.attribute_atIndex_effectiveRange_(name, i, None)[0]
 
         def lay(s, w):
-            """(line count, the first character's x) with s laid out in a w-wide container."""
+            """The line count with s laid out in a w-wide container."""
             ts = AppKit.NSTextStorage.alloc().initWithAttributedString_(s)
             lm = AppKit.NSLayoutManager.alloc().init()
             tc = AppKit.NSTextContainer.alloc().initWithContainerSize_((w, 1e7))
@@ -6989,19 +7428,7 @@ def selftest_take3(root: str, res: Results) -> None:
                 _, rng = lm.lineFragmentRectForGlyphAtIndex_effectiveRange_(i, None)
                 lines += 1
                 i = rng.location + rng.length
-            return lines, float(lm.boundingRectForGlyphRange_inTextContainer_((0, 1),
-                                                                              tc).origin.x)
-
-        def centred_title(s):
-            m = s.mutableCopy()
-            ps = attr(s, AppKit.NSParagraphStyleAttributeName, 0).mutableCopy()
-            ps.setAlignment_(AppKit.NSTextAlignmentCenter)
-            n0 = len(PLAN_PARAS[0]) + 1
-            m.addAttribute_value_range_(AppKit.NSParagraphStyleAttributeName, ps, (0, n0))
-            m.addAttribute_value_range_(AppKit.NSFontAttributeName,
-                                        AppKit.NSFont.fontWithName_size_("Helvetica-Bold", 36),
-                                        (0, n0))
-            return m
+            return lines
 
         s = appkit(raw)
         text = str(s.string())
@@ -7010,121 +7437,188 @@ def selftest_take3(root: str, res: Results) -> None:
             f = attr(s, AppKit.NSFontAttributeName, i)
             ps = attr(s, AppKit.NSParagraphStyleAttributeName, i)
             k = text[:i].count("\n")
-            if str(f.fontName()) != PLAN_FONT or float(f.pointSize()) != PLAN_SIZES[k] or \
+            want = PLAN_FONT + "-Bold" if k == 0 else PLAN_FONT
+            if str(f.fontName()) != want or float(f.pointSize()) != PLAN_SIZES[k] or \
                     int(ps.alignment()) != int(AppKit.NSTextAlignmentLeft) or \
                     float(ps.headIndent()) != 36 or float(ps.firstLineHeadIndent()) != 36 or \
                     abs(float(ps.tailIndent()) - (width - 36)) > 0.5 or \
                     float(ps.paragraphSpacing()) != 6:
                 bad.append(i)
-        lines, x_left = lay(s, width)
-        lines_c, x_c = lay(centred_title(s), width)
-        letter = appkit(plan_rtf().encode("ascii"))  # a Letter page: the right indent at 5.5 in
-        lines_l, x_l = lay(centred_title(letter), width)
-        ok = (text == "\n".join(PLAN_PARAS) and not bad and text[CARET_AT - 1] == "\n" ==
-              text[CARET_AT] and text[:CARET_AT].count("\n") == 2 and lines == 4 and
-              lines_c == 4 and is_centred(None, x_left, 0.0, width) is False and
-              is_centred(None, x_c, 0.0, width) is True and lines_l > 4 and
-              is_centred(None, x_l, 0.0, width) is False)
+        lines = lay(s, width)
+        ok = (text == "\n".join(PLAN_PARAS) and not bad and CARET_AT == len(text) and
+              text.endswith(PLAN_PARAS[1]) and lines == 2)
         detail = (f"{len(text)} characters, {len(bad)} unlike the script; {lines} lines in a "
-                  f"{width:.0f} pt window (Letter page: {lines_l}); title at x {x_left:.0f}, "
-                  f"centred {x_c:.0f} (Letter page {x_l:.0f}); caret at {CARET_AT}")
+                  f"{width:.0f} pt window; caret at {CARET_AT}, the end")
     except Exception as e:  # noqa: BLE001 - a FAIL with the reason
         ok, detail = False, f"AppKit could not read it ({type(e).__name__}: {e})"
-    res.add(ok, "Pizza plan.rtf as TextEdit reads it (AppKit): the text, Helvetica 36/24 pt, "
-            "left-aligned, the right indent 0.5 in from the window's edge, no line wraps, the "
-            "caret's place; a centred title passes the centring check", detail)
+    res.add(ok, f"{PLAN_NAME}.rtf as TextEdit reads it (AppKit): the text, a bold 36 pt "
+            "Helvetica title, 24 pt after it, left-aligned, the right indent 0.5 in from the "
+            "window's edge, no line wraps, the caret after 'Mission dates: '", detail)
+
+    # -- the pages told apart: a YouTube video, Wikipedia, Google; the video's title
+    W = "https://www.youtube.com/watch?v=abc123"
+    T = "NASA's Apollo 11 Moon Landing"
+    pages = [is_watch(u) for u in (
+        W, "https://m.youtube.com/watch?v=x&t=3", "https://www.youtube.com/watch",
+        YOUTUBE_SEARCH, "https://www.youtube.com/shorts/abc",
+        "https://youtube.com.example.com/watch?v=x", "", None)]
+    tubes = [is_youtube(u) for u in (
+        W, YOUTUBE_SEARCH, "https://consent.youtube.com/m", "https://notyoutube.com/",
+        "https://example.com/?u=youtube.com", None)]
+    wikis = [is_wiki(u) for u in (
+        WIKI_URL, "https://en.wikipedia.org/wiki/Moon?banner=none",
+        "https://de.wikipedia.org/wiki/Apollo_11",
+        "https://en.m.wikipedia.org/wiki/Apollo_11", "https://wikipedia.org.example.com/",
+        "https://www.google.com/search?q=wikipedia", None, START_URL)]
+    titles = [video_title(x) for x in (T + " - YouTube", "(3) " + T + " – YouTube", T,
+                                       None, "YouTube")]
+    sames = [same_title(c, T) for c in (T, "  nasa's apollo 11\n moon  landing ", T[1:],
+                                        "Apollo", "", T + " - YouTube")] + \
+        [same_title(T, "")]
+    googles = [opened_google(x) for x in (
+        ["    -> Opened https://www.google.com/search?q=apollo+11 in Safari."],
+        [(1.0, "    -> Opened https://www.google.de/ in Safari.")],
+        [f"    -> Opened {WIKI_URL} in Safari."], ["heard> Look it up on Google"],
+        ["  [300 ms] open_url https://www.google.com/ (0.94)"], [], None)]
+    res.add(pages == [True, True] + [False] * 6 and tubes == [True] * 3 + [False] * 3 and
+            wikis == [True] * 4 + [False] * 4 and
+            titles == [T, T, T, "", "YouTube"] and
+            sames == [True, True, True, False, False, False, False] and
+            googles == [True, True] + [False] * 5,
+            "the pages told apart (a video, YouTube, Wikipedia, Google opened by the agent) "
+            "and the copied title compared with the video's (case, spacing, a letter short)",
+            f"video {pages.count(True)}/{len(pages)}, YouTube {tubes.count(True)}/{len(tubes)}"
+            f", Wikipedia {wikis.count(True)}/{len(wikis)}, same title {sames}")
 
     # -- the checks after each scene, on made-up readings: pass and fail
     def para(text, font=PLAN_FONT, size=24.0):
         return {"text": text, "fonts": [font] * len(text), "sizes": [size] * len(text)}
 
-    title, p2 = para(PLAN_PARAS[0], size=36.0), para(PLAN_PARAS[1])
-    addr, pays_ = para(ADDRESS), para(PAYS)
-    empty_pays = para(PLAN_PARAS[3])
-    bold_title = para(PLAN_PARAS[0], PLAN_FONT + "-Bold", 36.0)
-    doc_a = [title, p2, addr, empty_pays]
-    doc_p = [title, p2, addr, pays_]
-    doc_r = doc_p + [para(REMIND)]
-    doc_t = [bold_title, p2, addr, pays_, para(REMIND)]
-    st1 = {"front": 7, "windows": 1, "tabs": 1, "current": 1, "urls": [PIZZA_URL]}
-    st2 = {"front": 7, "windows": 1, "tabs": 2, "current": 2, "urls": [PIZZA_URL, FAKE_FIND_URL]}
-    found = {"hits": 1, "one_line": True}
-    opened = [(1.0, f"    -> Opened {FAKE_FIND_URL} in Safari.")]
-    four = [(2.0, "    -> Typed '96/4=' into Calculator.")]
-    three_four = [(1.5, "    -> Typed '96/3=' into Calculator.")] + four
-    fd = {"safari": st2, "google": "results", "ocr": found, "lines": opened}
-    cd = {"safari": st1, "calc": True, "plan_window": True, "lines": four}
-    half = {"text": PLAN_PARAS[0], "fonts": [PLAN_FONT + "-Bold"] * 5 + [PLAN_FONT] * 6,
-            "sizes": [36.0] * 11}
-    cases = [  # name, scene, readings, ok, abort
-        ("find", "find", fd, True, False),
-        ("find, 3 tabs", "find", dict(fd, safari=dict(st2, tabs=3, urls=st2["urls"] + [
-            FAKE_FIND_URL])), False, False),
-        ("find, 1 tab", "find", dict(fd, safari=st1), False, False),
-        ("find, another search", "find", dict(fd, safari=dict(st2, urls=[
-            PIZZA_URL, "https://www.google.com/search?q=juliana%27s+pizza"])), False, False),
-        ("find, not in the top 60%", "find", dict(fd, ocr={"hits": 0, "one_line": False}),
-         False, False),
-        ("find, no reading", "find", dict(fd, ocr=None), False, False),
-        ("find, scrolled", "find", dict(fd, lines=opened + [
-            (2.0, "    -> Scrolled down 8 lines at (720, 450).")]), False, False),
-        ("find, consent page", "find", dict(fd, google="consent"), False, True),
-        ("address", "address", {"front": TEXTEDIT, "doc": doc_a}, True, False),
-        ("address, a stray 't '", "address", {"front": TEXTEDIT, "doc": [
-            title, p2, para("t " + ADDRESS), empty_pays]}, False, False),
-        ("address, a '('", "address", {"front": TEXTEDIT, "doc": [
-            title, p2, para("(" + ADDRESS), empty_pays]}, False, False),
-        ("address, its formatting", "address", {"front": TEXTEDIT, "doc": [
-            title, p2, para(ADDRESS, "Arial-BoldMT", 14.0), empty_pays]}, False, False),
-        ("address, Safari in front", "address", {"front": SAFARI, "doc": doc_a}, False, False),
-        ("address, pasted twice", "address", {"front": TEXTEDIT, "doc": [
-            title, p2, addr, addr, empty_pays]}, False, False),
-        ("address, no document", "address", {"front": TEXTEDIT, "doc": None}, False, False),
-        ("closecalc", "closecalc", cd, True, False),
-        ("closecalc, 96/3 first", "closecalc", dict(cd, lines=three_four), True, False),
-        ("closecalc, Google still open", "closecalc", dict(cd, safari=st2), False, False),
-        ("closecalc, another page", "closecalc", dict(cd, safari=dict(st1, urls=[
-            "https://en.wikipedia.org/wiki/Calzone"])), False, False),
-        ("closecalc, 32", "closecalc", dict(cd, calc=False), False, False),
-        ("closecalc, no Pizza plan", "closecalc", dict(cd, plan_window=False), False, True),
-        ("closecalc, plan unknown", "closecalc", dict(cd, plan_window=None), False, True),
-        ("paste", "paste", {"doc": doc_p}, True, False),
-        ("paste, 24 on a new line", "paste", {"doc": doc_a + [para("24")]}, False, False),
-        ("paste, the address changed", "paste", {"doc": [
-            title, p2, para(ADDRESS + "24"), empty_pays]}, False, False),
-        ("remind", "remind", {"doc": doc_r}, True, False),
-        ("remind, with a period", "remind", {"doc": doc_p + [para(REMIND + ".")]}, True, False),
-        ("remind, no 5th paragraph", "remind", {"doc": [
-            title, p2, addr, para(PAYS + REMIND)]}, False, False),
-        ("title", "title", {"doc": doc_t, "centred": True}, True, False),
-        ("title, not centred", "title", {"doc": doc_t, "centred": False}, False, False),
-        ("title, alignment unread", "title", {"doc": doc_t, "centred": None}, False, False),
-        ("title, half bold", "title", {"doc": [half] + doc_t[1:], "centred": True}, False,
+    st1 = {"front": 7, "windows": 1, "tabs": 1, "current": 1, "urls": [START_URL]}
+    st_w = {"front": 7, "windows": 1, "tabs": 2, "current": 2, "urls": [START_URL, W]}
+    st_s = dict(st_w, urls=[START_URL, YOUTUBE_SEARCH])
+    st_k = {"front": 7, "windows": 1, "tabs": 3, "current": 3,
+            "urls": [START_URL, W, WIKI_URL]}
+    st_b = dict(st_k, current=2)  # back on the video
+    title_p = para(PLAN_PARAS[0], PLAN_FONT + "-Bold", 36.0)
+    doc_n = [title_p, para(PLAN_PARAS[1] + "July 16–24, 1969")]
+    yd = {"safari": st_w, "name": T + " - YouTube"}
+    pd_ = dict(yd, clip=T)
+    kd = {"safari": st_k, "name": "Apollo 11 - Wikipedia",
+          "lines": [(1.0, f"    -> Opened {FAKE_WIKI_URL} in Safari.")]}
+    nd = {"front": TEXTEDIT, "doc": doc_n}
+    fd = {"safari": st_b, "name": T + " - YouTube", "front": SAFARI, "fullscreen": True}
+    g_line = (2.0, "    -> Opened https://www.google.com/search?q=Apollo+11+on+Wikipedia in Safari.")
+    other_font = {"text": PLAN_PARAS[1] + "July 16–24, 1969",
+                  "fonts": [PLAN_FONT] * 15 + ["Georgia"] * 16,
+                  "sizes": [24.0] * 15 + [16.0] * 16}
+    cases = [  # name, scene, readings, ok
+        ("youtube", "youtube", yd, True),
+        ("youtube, the search page", "youtube", dict(
+            yd, safari=st_s, name="NASA Apollo 11 landing - YouTube"), True),
+        ("youtube, another search", "youtube", dict(yd, safari=dict(st_w, urls=[
+            START_URL, "https://www.youtube.com/results?search_query=moon+hoax"]),
+            name="moon hoax - YouTube"), False),
+        ("youtube, its home page", "youtube", dict(yd, safari=dict(st_w, urls=[
+            START_URL, "https://www.youtube.com/"]), name="YouTube"), False),
+        ("youtube, another video", "youtube", dict(yd, name="Moon hoax? - YouTube"), False),
+        ("youtube, a Short", "youtube", dict(yd, safari=dict(st_w, urls=[
+            START_URL, "https://www.youtube.com/shorts/abc"])), False),
+        ("youtube, on Google's results", "youtube", dict(yd, safari=dict(st_w, urls=[
+            START_URL, "https://www.google.com/search?q=apollo+11"]),
+            name="NASA Apollo 11 landing - Google Search"), False),
+        ("youtube, Google on something else", "youtube", dict(yd, safari=dict(st_w, urls=[
+            START_URL, "https://www.google.com/search?q=x"]), name="x - Google Search"), False),
+        ("youtube, unread", "youtube", {"safari": {}}, False),
+        ("click", "click", yd, True),
+        ("click, the top result", "click", dict(yd, lines=["    -> Clicked at (907, 248)."]), True),
+        ("click, under an ad", "click", dict(yd, lines=["    -> Clicked at (907, 544)."]), False),
+        ("click, the search page", "click", dict(
+            yd, safari=st_s, name="NASA Apollo 11 landing - YouTube"), False),
+        ("click, another video", "click", dict(yd, name="Moon hoax? - YouTube"), False),
+        ("click, a Short", "click", dict(yd, safari=dict(st_w, urls=[
+            START_URL, "https://www.youtube.com/shorts/abc"])), False),
+        ("pause", "pause", pd_, True),
+        ("pause, by a key", "pause", dict(pd_, lines=["    -> Pressed play pause."]), False),
+        ("pause, by a click", "pause", dict(pd_, lines=["    -> Clicked at (48, 720)."]), True),
+        ("pause, a letter short", "pause", dict(pd_, clip=T[1:]), True),
+        ("pause, the placeholder", "pause", dict(pd_, clip=PLACEHOLDER), False),
+        ("pause, nothing copied", "pause", dict(pd_, clip=None), False),
+        ("pause, another text", "pause", dict(pd_, clip="1.2M views"), False),
+        ("pause, off the video", "pause", dict(pd_, safari=st_s), False),
+        ("wiki", "wiki", kd, True),
+        ("wiki, search results", "wiki", dict(kd, safari=dict(st_k, urls=[
+            START_URL, W, FAKE_WIKI_URL]), name="Search results for Apollo 11"), False),
+        ("wiki, googled without its name", "wiki", dict(kd, lines=kd["lines"] + [
+            (2.0, "    -> Opened https://www.google.com/search?q=Apollo+11 in Safari.")]), False),
+        ("wiki, Google opened", "wiki", dict(kd, lines=kd["lines"] + [g_line]), True),
+        ("wiki, a Google tab", "wiki", dict(kd, safari=dict(st_k, tabs=4, urls=st_k["urls"] + [
+            "https://www.google.com/search?q=x"])), True),
+        ("wiki, left on Google", "wiki", dict(kd, safari=dict(st_k, urls=[
+            START_URL, W, "https://www.google.com/search?q=apollo+11"]),
+            name="apollo 11 - Google Search", lines=kd["lines"] + [g_line]), False),
+        ("wiki, still on YouTube", "wiki", dict(kd, safari=st_w, name=T + " - YouTube"),
          False),
-        ("title, all bold", "title", {"doc": [bold_title, para(PLAN_PARAS[1], PLAN_FONT +
-                                                               "-Bold")] + doc_t[2:],
-                                      "centred": True}, False, False),
-        ("stop", "stop", {"exited": True}, True, False),
-        ("stop, still running", "stop", {"exited": False}, False, False),
+        ("wiki, another article", "wiki", dict(kd, safari=dict(st_k, urls=[
+            START_URL, W, "https://en.wikipedia.org/wiki/Moon_landing"]),
+            name="Moon landing - Wikipedia"), False),
+        ("notes", "notes", nd, True),
+        ("notes, the other date order", "notes", dict(nd, doc=[
+            title_p, para(PLAN_PARAS[1] + "16–24 July 1969")]), True),
+        ("notes, in brackets", "notes", dict(nd, doc=[
+            title_p, para(PLAN_PARAS[1] + "(July 16–24, 1969)")]), True),
+        ("notes, half a sentence", "notes", dict(nd, doc=[title_p, para(
+            PLAN_PARAS[1] + "(July 16–24, 1969) was the American spaceflight that")]), False),
+        ("notes, its formatting", "notes", dict(nd, doc=[title_p, other_font]), True),
+        ("notes, half a bracket", "notes", dict(nd, doc=[
+            title_p, para(PLAN_PARAS[1] + "July 16–24, 1969)")]), False),
+        ("notes, no date", "notes", dict(nd, doc=[title_p, para(PLAN_PARAS[1])]), False),
+        ("notes, on a line of its own", "notes", dict(nd, doc=[
+            title_p, para(PLAN_PARAS[1]), para("July 16–24, 1969")]), False),
+        ("notes, pasted twice", "notes", dict(nd, doc=doc_n + [para("July 16–24, 1969")]),
+         False),
+        ("notes, into the title", "notes", dict(nd, doc=[
+            para("July 16–24, 1969" + PLAN_PARAS[0], size=36.0), para(PLAN_PARAS[1])]), False),
+        ("notes, Safari in front", "notes", dict(nd, front=SAFARI), False),
+        ("notes, no document", "notes", dict(nd, doc=None), False),
+        ("fullscreen", "fullscreen", fd, True),
+        ("fullscreen, not full screen", "fullscreen", dict(fd, fullscreen=False), False),
+        ("fullscreen, the video's own window", "fullscreen", dict(fd, fullscreen=False, safari=dict(
+            st_b, front=90, screen=(1470.0, 956.0), wins=[
+                (90, -1, (0.0, 0.0, 1470.0, 956.0)), (7, 3, (0.0, 0.0, 1470.0, 900.0))])), True),
+        ("fullscreen, the browser window", "fullscreen", dict(fd, lines=[
+            "    -> Chose View > Enter Full Screen."]), False),
+        ("fullscreen, by a key", "fullscreen", dict(fd, lines=["    -> Pressed play pause."]), False),
+        ("fullscreen, unread", "fullscreen", dict(fd, fullscreen=None), False),
+        ("fullscreen, on Wikipedia", "fullscreen", dict(
+            fd, safari=st_k, name="Apollo 11 - Wikipedia"), False),
+        ("fullscreen, TextEdit in front", "fullscreen", dict(fd, front=TEXTEDIT), False),
+        ("stop", "stop", {"exited": True}, True),
+        ("stop, still running", "stop", {"exited": False}, False),
     ]
     wrong, leaks = [], []
     verdicts = {}
-    for name, sid, facts, want_ok, want_abort in cases:
+    for name, sid, facts, want_ok in cases:
         v = scene_verdict(sid, facts)
         verdicts[name] = v
-        if v.get("ok") is not want_ok or bool(v.get("abort")) is not want_abort or \
-                (not want_ok and not v.get("why")):
-            wrong.append(f"{name}: {v.get('ok')}/{bool(v.get('abort'))} ({v.get('why')})")
+        if v.get("ok") is not want_ok or v.get("abort") or (not want_ok and not v.get("why")):
+            wrong.append(f"{name}: {v.get('ok')} ({v.get('why')})")
         kept = {k: x for k, x in v.items() if k != "why"}
         if any(not isinstance(x, (bool, int, type(None))) for x in kept.values()) or \
-                any(w in json.dumps(v) for w in ("t 19", "(19", "Calzone", "Arial", "q=")):
+                any(w in json.dumps(v) for w in ("NASA", "1969", "views", "hoax", "q=",
+                                                 "Georgia", "Search results")):
             leaks.append(name)
-    res.add(not wrong and not leaks and
-            verdicts["closecalc, 96/3 first"]["sum_with_3_first"] is True and
-            verdicts["closecalc"]["sum_with_3_first"] is False and
-            verdicts["find"]["one_line"] is True and scene_verdict("nope", {})["ok"] is None,
-            "the checks after each scene, on made-up readings: they pass as planned and fail "
-            "on a stray 't ', a missing 5th paragraph and the rest; yes/no and counts only",
+    res.add(not wrong and not leaks and verdicts["wiki"]["article"] is True and
+            verdicts["wiki, search results"]["article"] is False and
+            verdicts["wiki, Google opened"]["google_opened"] is True and
+            verdicts["notes"]["style_matched"] is True and
+            verdicts["notes, its formatting"]["style_matched"] is False and
+            verdicts["pause"]["copied_chars"] == len(T) and
+            scene_verdict("nope", {})["ok"] is None,
+            "the checks after each scene, on made-up readings: they pass as planned (scene 1 on "
+            "the results too) and fail on another video, a Short, one under an ad, a key instead of "
+            "a click, nothing copied, Google's results left open, the date on a "
+            "line of its own, no full screen and the rest; yes/no and counts only",
             f"{len(cases) - len(wrong)} of {len(cases)} as expected"
             + (f"; WRONG {wrong}" if wrong else "") + (f"; TEXT IN {leaks}" if leaks else ""))
 
@@ -7136,19 +7630,18 @@ def selftest_take3(root: str, res: Results) -> None:
             n = len(txt) + len(b)
             parts.append(txt + b + DOC_US + "|".join([font] * n) + DOC_US + "|".join([size] * n))
         return DOC_RS.join(parts)
-    end_doc = [(PLAN_PARAS[0], PLAN_FONT + "-Bold", "36"), (PLAN_PARAS[1], PLAN_FONT, "24,0"),
-               (ADDRESS, PLAN_FONT, "24.0"), (PAYS, PLAN_FONT, "24"), (REMIND, PLAN_FONT, "24"),
-               ("", PLAN_FONT, "24")]
+    dated = PLAN_PARAS[1] + "July 16–24, 1969"
+    end_doc = [(PLAN_PARAS[0], PLAN_FONT + "-Bold", "36"), (dated, PLAN_FONT, "24,0"),
+               ("", PLAN_FONT, "24.0"), ("", PLAN_FONT, "24")]
     pd = parse_doc(answer(end_doc))
     pd_r = parse_doc(answer(end_doc, "\r"))
     pd_pipe = parse_doc(answer([("a|b", PLAN_FONT, "24")]))
     one = parse_doc("doc" + DOC_RS + "1" + DOC_RS + "x" + DOC_US + PLAN_FONT + DOC_US + "oops")
-    res.add(pd is not None and [p["text"] for p in pd] == [PLAN_PARAS[0], PLAN_PARAS[1],
-                                                         ADDRESS, PAYS, REMIND] and
-            pd == pd_r and pd[1]["sizes"] == [24.0] * len(PLAN_PARAS[1]) and
+    res.add(pd is not None and [p["text"] for p in pd] == [PLAN_PARAS[0], dated] and
+            pd == pd_r and pd[1]["sizes"] == [24.0] * len(dated) and
             len(pd[0]["fonts"]) == len(PLAN_PARAS[0]) and
-            scene_verdict("title", {"doc": pd, "centred": True})["ok"] is True and
-            scene_verdict("remind", {"doc": pd})["ok"] is True and
+            scene_verdict("notes", {"doc": pd, "front": TEXTEDIT})["ok"] is True and
+            scene_verdict("notes", {"doc": pd, "front": TEXTEDIT})["style_matched"] is True and
             pd_pipe == [{"text": "a|b", "fonts": [PLAN_FONT] * 3, "sizes": [24.0] * 3}] and
             one == [{"text": "x", "fonts": [PLAN_FONT], "sizes": [-1.0]}] and
             parse_doc("none") is None and parse_doc("") is None and
@@ -7185,24 +7678,8 @@ def selftest_take3(root: str, res: Results) -> None:
             "the title's centring: its alignment, or its x beyond a quarter of the text area",
             ", ".join(str(x) for x in cent))
 
-    # -- the sums typed, and the trouble words
-    sums = [typed_sums(["    -> Typed '96/3=' into Calculator.",
-                        "    -> Typed '96/4=' into Calculator."]),
-            typed_sums(["    -> Typed '96/3=96/4=' into Calculator."]),
-            typed_sums(['    -> Typed "96 ÷ 4 =" into Calculator.']),
-            typed_sums(["    -> Typed 'Sam brings the drinks' into TextEdit.",
-                        "heard> 96 divided by 3   [300 ms, finished 0.97]"])]
-    firsts = [sum_with_3_first(x) for x in (
-        ["    -> Typed '96/3=' into Calculator.", "    -> Typed '96/4=' into Calculator."],
-        ["    -> Typed '96/4=' into Calculator."],
-        ["    -> Typed '96/4=' into Calculator.", "    -> Typed '96/3=' into Calculator."],
-        ["heard> 96 divided by 3   [300 ms, finished 0.97]",
-         "    -> Typed '96/4=' into Calculator."], [])]
-    res.add(sums == [[[96.0, 3.0], [96.0, 4.0]], [[96.0, 3.0], [96.0, 4.0]], [[96.0, 4.0]], []]
-            and firsts == [True, False, False, False, False],
-            "closecalc: a sum with 3 before 96 / 4 is seen (logged yes/no, not a failure)",
-            ", ".join(str(x) for x in firsts))
-    heard = "heard> " + SAID["closecalc"] + "   [380 ms, finished 0.97]"
+    # -- the trouble words
+    heard = "heard> " + SAID["wiki"] + "   [380 ms, finished 0.97]"
     tcases = [  # lines, trouble lines, a hold
         ([heard, "  [380 ms] calculate 96/4 (0.94)", "    -> Typed '96/4=' into Calculator.",
           "    (sound: acting)", "  [250 ms] done (command_done 0.97)"], 0, False),
@@ -7240,12 +7717,12 @@ def selftest_take3(root: str, res: Results) -> None:
             return [(tt, x) for tt, x in self.lines if a <= tt <= b]
 
     def finish(lines, check=None):
-        r = {"id": "closecalc", "status": "listening", "clip_start": 0.5, "speech_end": 1.0}
+        r = {"id": "wiki", "status": "listening", "clip_start": 0.5, "speech_end": 1.0}
         Director(StubAgent(lines), None, {}, [], 1.0, 20.0, 8.0, check=check)._finish(
             r, 9.0, None)
         return r
-    good_lines = [(1.2, heard), (1.6, "  [380 ms] calculate 96/4 (0.94)"),
-                  (2.0, "    -> Typed '96/4=' into Calculator."),
+    good_lines = [(1.2, heard), (1.6, f"  [380 ms] open_url {WIKI_URL} (0.94)"),
+                  (2.0, f"    -> Opened {WIKI_URL} in Safari."),
                   (2.3, "  [250 ms] done (command_done 0.97)"), (2.4, "Listening...")]
     r_ok = finish(good_lines)
     r_hold = finish(good_lines[:3] + [
@@ -7254,17 +7731,21 @@ def selftest_take3(root: str, res: Results) -> None:
     r_nu = finish([(1.2, heard), (1.6, "    Not sure what to do; try saying it another way."),
                    (1.7, "    -> stopped: not sure what to do"),
                    (1.8, "    (sound: not understood)")])
+    st_g = dict(st_w, tabs=3, urls=[START_URL, W, "https://www.google.com/search?q=apollo+11"])
     r_chk = finish(good_lines, check=lambda sid, r: scene_verdict(
-        sid, {"safari": st1, "calc": True, "plan_window": False, "lines": r["lines"]}))
+        sid, {"safari": st_g, "lines": r["lines"]}))
+    r_priv = finish(good_lines, check=lambda sid, r: {
+        "ok": False, "abort": True, "privacy": True, "kind": "tab", "why": "a new tab"})
     res.add(not terr and all(k in TROUBLE_WORDS for k in need) and
             r_ok["status"] == "ok" and "trouble" not in r_ok and r_ok["done"] == 2.0 and
             r_hold["status"] == "failed" and r_hold.get("waiting_for_yes") is True and
             r_hold["trouble"] == 3 and r_nu["status"] == "failed" and "Not sure" in r_nu["why"]
             and not r_nu.get("waiting_for_yes") and r_chk["status"] == "failed" and
-            r_chk.get("abort") is True and r_chk["check"]["sum_with_3_first"] is False,
+            not r_chk.get("abort") and r_chk["check"]["google_opened"] is True and
+            r_priv["status"] == "failed" and r_priv.get("abort") is True,
             "trouble words: a hold ('waiting for yes', the waiting sound) stops the take; 'not "
-            "understood', 'stopped:', 'Cancelled', 'Not confirmed' fail the scene; what was said "
-            "is not looked at", f"{len(tcases) - len(terr)} of {len(tcases)} line sets as "
+            "understood', 'stopped:', 'Cancelled', 'Not confirmed' fail the scene, as a failed "
+            "check does; a privacy stop ends the run; what was said is not looked at", f"{len(tcases) - len(terr)} of {len(tcases)} line sets as "
             f"expected; held: {r_hold['status']}, not understood: {r_nu['status']}, the check: "
             f"{r_chk['status']}")
 
@@ -7273,34 +7754,44 @@ def selftest_take3(root: str, res: Results) -> None:
         m = _StubMac(**kw)
         return m.check(sid, scene or {}), m
     oops = {"fail": {"textedit_doc": TypeError("x")}}
+    tabs_w = {1: (START_URL, "The Moon"), 2: (W, T + " - YouTube")}
+    tabs_k = {**tabs_w, 3: (WIKI_URL, "Apollo 11 - Wikipedia")}
     stub_cases = [  # name, (check result, stand-in), what it must be
-        ("find", chk("find", {"lines": opened}, st=st2, google="results", ocr=found),
-         lambda v: v == scene_verdict("find", fd) and v["ok"] is True),
-        ("address", chk("address", st=st2, doc=doc_a),
-         lambda v: v == scene_verdict("address", {"safari": st2, "front": TEXTEDIT,
-                                                  "doc": doc_a}) and v["ok"] is True),
-        ("closecalc", chk("closecalc", {"lines": four}, st=st1),
-         lambda v: v["ok"] is True and v["sum_with_3_first"] is False),
-        ("stop", chk("stop", {"exited": True}, st=st1), lambda v: v["ok"] is True),
-        ("3 tabs", chk("find", st=dict(st2, tabs=3, urls=st2["urls"] + [FAKE_FIND_URL])),
+        ("youtube", chk("youtube", st=st_w, tabs=tabs_w),
+         lambda v: v == scene_verdict("youtube", yd) and v["ok"] is True),
+        ("click", chk("click", st=st_w, tabs=tabs_w),
+         lambda v: v == scene_verdict("click", yd) and v["ok"] is True),
+        ("pause", chk("pause", st=st_w, tabs=tabs_w, clip=T),
+         lambda v: v == scene_verdict("pause", pd_) and v["ok"] is True),
+        ("wiki", chk("wiki", {"lines": kd["lines"]}, st=st_k, tabs=tabs_k),
+         lambda v: v == scene_verdict("wiki", kd) and v["ok"] is True),
+        ("notes", chk("notes", st=st_k, front=TEXTEDIT, doc=doc_n),
+         lambda v: v == scene_verdict("notes", nd) and v["ok"] is True),
+        ("fullscreen", chk("fullscreen", st=st_b, tabs=tabs_k, front=SAFARI),
+         lambda v: v == scene_verdict("fullscreen", fd) and v["ok"] is True),
+        ("stop", chk("stop", {"exited": True}, st=st_w), lambda v: v["ok"] is True),
+        ("a tab too many", chk("wiki", st=dict(st_k, tabs=MAX_TABS + 1, urls=st_k["urls"] + [
+            WIKI_URL] * (MAX_TABS + 1 - len(st_k["urls"]))),
+                       tabs=tabs_k),
          lambda v: v.get("privacy") is True and v["abort"] is True and v["kind"] == "tab"),
-        ("a tab without an address", chk("closecalc", st=dict(st2, urls=[PIZZA_URL, ""])),
+        ("a tab without an address", chk("wiki", st=dict(st_k, urls=[START_URL, W, ""]),
+                                         tabs=tabs_k),
          lambda v: v.get("privacy") is True and v["kind"] == "tab"),
-        ("another window in front", chk("paste", st=dict(st1, front=8), doc=doc_p),
+        ("another window in front", chk("notes", st=dict(st_k, front=8), doc=doc_n),
          lambda v: v.get("privacy") is True and v["kind"] == "window"),
-        ("a read breaks (TypeError)", chk("paste", st=st1, doc=doc_p, **oops),
+        ("a read breaks (TypeError)", chk("notes", st=st_k, doc=doc_n, **oops),
          lambda v: v == {"ok": False, "abort": False, "why": "could not check (TypeError)"}),
-        ("closecalc, a read breaks", chk("closecalc", st=st1,
-                                         fail={"calculator_shows": KeyError("x")}),
-         lambda v: v == {"ok": False, "abort": True, "why": "could not check (KeyError)"}),
-        ("closecalc, plan window unread", chk("closecalc", {"lines": four}, st=st1,
-                                              fail={"plan_windows": SetupError("x")}),
-         lambda v: v["ok"] is False and v["abort"] is True and v["plan_window"] is None),
-        ("window unread", chk("find", {"lines": opened}, st=st2, ocr=found,
+        ("the clipboard unread", chk("pause", st=st_w, tabs=tabs_w,
+                                     fail={"clipboard_text": RuntimeError("x")}),
+         lambda v: v == {"ok": False, "abort": False, "why": "could not check (RuntimeError)"}),
+        ("full screen unread", chk("fullscreen", st=st_b, tabs=tabs_k, front=SAFARI,
+                                   fullscreen=None),
+         lambda v: v["ok"] is False and v["fullscreen"] is None),
+        ("window unread", chk("youtube", st=st_w, tabs=tabs_w,
                               fail={"safari_state": RuntimeError("x")}),
          lambda v: v["ok"] is False and "could not be read" in v["why"] and
          not v.get("privacy")),
-        ("the verdict breaks", chk("title", st=st1, doc=[{"oops": 1}]),
+        ("the verdict breaks", chk("notes", st=st_k, doc=[{"oops": 1}]),
          lambda v: v == {"ok": False, "abort": False, "why": "could not check (KeyError)"}),
     ]
     stub_wrong = [n for n, (v, _), want in stub_cases if not want(v)]
@@ -7314,23 +7805,24 @@ def selftest_take3(root: str, res: Results) -> None:
 
     def broken(sid, r):
         raise AttributeError("a fault in a check")
-    r_bc, r_bp = finish_as("closecalc", broken), finish_as("paste", broken)
-    fin_ok = (r_bc["status"] == "failed" and r_bc.get("abort") is True and
+    r_bc, r_bp = finish_as("wiki", broken), finish_as("notes", broken)
+    fin_ok = (r_bc["status"] == "failed" and not r_bc.get("abort") and
               r_bc["check"]["why"] == "could not check (AttributeError)" and
               r_bp["status"] == "failed" and not r_bp.get("abort") and
               isinstance(r_bp.get("check_s"), float) and r_ok.get("check_s") is None)
     res.add(not stub_wrong and stub_quiet and fin_ok,
             "RealMac.check on a stand-in: its readings go to the verdict; privacy first; an "
             "error of any kind while reading (or in the verdict, or in the check itself) fails "
-            "the scene, and stops the run after closecalc only; nothing run",
+            "the scene and the run goes on; nothing run",
             f"{len(stub_cases) - len(stub_wrong)} of {len(stub_cases)} as expected"
             + (f"; WRONG {stub_wrong}" if stub_wrong else "")
-            + f"; a check that breaks: closecalc {r_bc['status']}/abort "
-              f"{bool(r_bc.get('abort'))}, paste {r_bp['status']}/abort "
+            + f"; a check that breaks: wiki {r_bc['status']}/abort "
+              f"{bool(r_bc.get('abort'))}, notes {r_bp['status']}/abort "
               f"{bool(r_bp.get('abort'))}")
 
-    # -- the probes' tabs: closed if Google's (any domain) or without an address, never tab 1
-    pizza_tab = (PIZZA_URL, "Pizza - Wikipedia")
+    # -- the probes' tabs: closed if YouTube's, Wikipedia's, Google's or without an address,
+    # never tab 1
+    moon_tab = (START_URL, "The Moon")
 
     def closing(opened_ix, tabs, fail=None):
         m = _StubMac(tabs=tabs, fail=fail)
@@ -7338,34 +7830,36 @@ def selftest_take3(root: str, res: Results) -> None:
         shut = [int(x) for c in m.osa_calls
                 for x in re.findall(r"close tab (\d+) of window id 7", c)]
         return shut, bool(m.osa_calls) and "to tab 1 of window id 7" in m.osa_calls[-1]
-    google_de = ("https://www.google.de/search?q=pizza+dough", "pizza dough")
+    google_de = ("https://www.google.de/search?q=apollo", "apollo")
     close_cases = [  # name, opened, tabs, closed, then tab 1 current
-        ("www.google.de", [2], {1: pizza_tab, 2: google_de}, [2]),
-        ("consent.google.com", [2], {1: pizza_tab, 2: (
-            "https://consent.google.com/ml?continue=x", "Before you continue")}, [2]),
-        ("no address yet", [2], {1: pizza_tab, 2: ("", "")}, [2]),
-        ("another site", [2], {1: pizza_tab, 2: ("https://en.wikipedia.org/wiki/Bread",
-                                                "Bread")}, []),
-        ("never tab 1", [1], {1: ("https://www.google.com/search?q=x", "x")}, []),
-        ("nothing opened", [None], {1: pizza_tab}, []),
-        ("two, highest first", [2, 3], {1: pizza_tab, 2: google_de, 3: google_de}, [3, 2]),
-        ("gone already", [4], {1: pizza_tab}, []),
+        ("YouTube's results", [2], {1: moon_tab, 2: (YOUTUBE_SEARCH, "x - YouTube")}, [2]),
+        ("YouTube's consent page", [2], {1: moon_tab, 2: (
+            "https://consent.youtube.com/m?continue=x", "Before you continue")}, [2]),
+        ("Wikipedia's article", [2], {1: moon_tab, 2: (WIKI_URL, "Apollo 11")}, [2]),
+        ("www.google.de", [2], {1: moon_tab, 2: google_de}, [2]),
+        ("no address yet", [2], {1: moon_tab, 2: ("", "")}, [2]),
+        ("another site", [2], {1: moon_tab, 2: ("https://www.nasa.gov/", "NASA")}, []),
+        ("never tab 1", [1], {1: (YOUTUBE_SEARCH, "x")}, []),
+        ("nothing opened", [None], {1: moon_tab}, []),
+        ("two, highest first", [2, 3], {1: moon_tab, 2: google_de, 3: (WIKI_URL, "w")},
+         [3, 2]),
+        ("gone already", [4], {1: moon_tab}, []),
     ]
     close_got = {n: closing(ix, tabs) for n, ix, tabs, _ in close_cases}
     close_wrong = [n for n, _, _, want in close_cases if close_got[n] != (want, True)]
-    unread = closing([2], {1: pizza_tab, 2: google_de}, fail={"tab": RuntimeError("x")})
-    wired = all("finally:" in src and "self.close_probe_tabs(" in src for src in (
-        inspect.getsource(getattr(RealMac, n)) for n in ("probe_sites", "google_check",
-                                                         "probe_find")))
+    unread = closing([2], {1: moon_tab, 2: google_de}, fail={"tab": RuntimeError("x")})
+    src5 = inspect.getsource(RealMac.probe_take5)
+    wired = "finally:" in src5 and "self.close_probe_tabs(" in src5
     res.add(not close_wrong and unread == ([], True) and wired,
-            "the probes' tabs closed again: Google's on any of its domains, or without an "
+            "the probes' tabs closed again: YouTube's, Wikipedia's, Google's, or without an "
             "address; another site's tab and the window's own tab kept; then tab 1 current "
-            "(probe_sites, google_check and probe_find, in their finally)",
+            "(probe_take5, in its finally)",
             f"{len(close_cases) - len(close_wrong)} of {len(close_cases)} as expected"
             + (f"; WRONG {close_wrong}: {[close_got[n] for n in close_wrong]}"
                if close_wrong else ""))
 
-    # -- before recording: the private window with its one tab, the Pizza page, current
+    # -- before recording: the private window with its one tab, the Moon page, current
+    st2 = dict(st_w)
     seq = [dict(st2), dict(st1)]
     reads: list = []
 
@@ -7373,17 +7867,17 @@ def selftest_take3(root: str, res: Results) -> None:
         reads.append(1)
         return seq.pop(0) if seq else dict(st1)
     starts = [start_window_problem(x) for x in (
-        st1, dict(st1, urls=["https://en.wikipedia.org/wiki/Pizza"]), st2,
+        st1, dict(st1, urls=[START_URL + "?from=test"]), st2,
         dict(st1, current=0), dict(st1, urls=[""]), dict(st1, urls=[]),
-        dict(st1, urls=["https://en.wikipedia.org/wiki/Pizza_(disambiguation)"]),
-        dict(st1, urls=["https://en.m.wikipedia.org/wiki/Pizza"]),
+        dict(st1, urls=["https://nssdc.gsfc.nasa.gov/planetary/factsheet/moonfact.html"]),
+        dict(st1, urls=["https://en.wikipedia.org/wiki/Moon?banner=none"]),
         {"running": False, "front": None, "windows": 0, "tabs": 0, "current": 0, "urls": []})]
     waited = wait_start_window(read_next, 5.0, sleep=lambda s: None)
     stays = wait_start_window(lambda: dict(st2), 0.0, sleep=lambda s: None)
     res.add([x is None for x in starts] == [True, True] + [False] * 7 and
             "2 tabs" in starts[2] and "not running" in starts[-1] and waited is None and
             len(reads) == 2 and stays is not None and "2 tabs" in stays,
-            "before recording, the private window has one tab, Wikipedia's Pizza page, as its "
+            "before recording, the private window has one tab, NASA's Moon page, as its "
             "current tab (read again for a few seconds, then it stops)",
             "; ".join(str(x) for x in starts[2:5]))
 
@@ -7393,40 +7887,52 @@ def selftest_take3(root: str, res: Results) -> None:
         f"7\n1\n2\n2\n{PIZZA_URL}",                     # osa() strips the last tab's ""
         f"7\n1\n3\n3\n{PIZZA_URL}",
         f"7\n1\n3\n1\n{PIZZA_URL}\n\n{FAKE_FIND_URL}",
-        "not running")]
+        "not running",
+        f"7\n90 -1 0,0,1470,52;7 2 0,0,1470,956;3 1 100,50,1300,900;\n2\n2\n{PIZZA_URL}\n"
+        f"{FAKE_FIND_URL}",
+        "7\n7 1 0,0,1470,956;3 1 ;\n1\n1\n" + PIZZA_URL)]
     new_tab = safari_privacy(parsed[1], 7, 1, {}, grace=0.0)[1]
+    full = parse_safari_state(
+        f"90\n90 -1 0,0,1470,52;7 2 0,0,1470,956;3 1 100,50,1300,900;\n2\n2\n{PIZZA_URL}\n"
+        f"{FAKE_FIND_URL}")
+    full["screen"] = (1470.0, 956.0)
+    full_ok = safari_privacy(full, 7, 2, {}, grace=0.0)[0] is None
     res.add([p["urls"] for p in parsed[:4]] == [
         [PIZZA_URL, FAKE_FIND_URL], [PIZZA_URL, ""], [PIZZA_URL, "", ""],
         [PIZZA_URL, "", FAKE_FIND_URL]] and parsed[4]["running"] is False and
             parsed[1]["tabs"] == 2 and parsed[1]["current"] == 2 and new_tab == "tab" and
+            parsed[5]["windows"] == 2 and parsed[5]["wins"][0] == (90, -1, (0.0, 0.0, 1470.0,
+                                                                         52.0)) and
+            parsed[5]["urls"] == [PIZZA_URL, FAKE_FIND_URL] and parsed[1]["windows"] == 1 and
+            "wins" not in parsed[1] and parsed[6]["wins"] == [(7, 1, (0.0, 0.0, 1470.0, 956.0)),
+                                                             (3, 1, None)] and
+            parsed[6]["windows"] == 2 and full_ok and
             google_current(parsed[0]) and not google_current(parsed[1]),
             "the private window's reading keeps a last tab without a web address (a new tab's "
             "Start Page), which the strip of AppleScript's answer took off",
             ", ".join(str(len(p["urls"])) for p in parsed[:4]) + f" addresses; new tab: "
             f"{new_tab}")
 
-    # -- what the report says: checks' times, closecalc's 96 / 3, sizes, a failed make
-    cl = check_lines([{"id": "find", "check_s": 1.24, "check": {"ok": True}},
-                      {"id": "closecalc", "check_s": 0.5, "check": {"sum_with_3_first": True}},
+    # -- what the report says: checks' times, sizes, a failed make
+    cl = check_lines([{"id": "youtube", "check_s": 1.24, "check": {"ok": True}},
+                      {"id": "wiki", "check_s": 0.5, "check": {"ok": True}},
                       {"id": "stop", "check_s": None, "check": None}])
-    cl_no = check_lines([{"id": "closecalc", "check": {"sum_with_3_first": False}}])
+    cl_no = check_lines([{"id": "stop"}])
     sizes = [size_problems(7_999_999, 7_000_000, {"over_limit": False}),
              size_problems(8_000_000, None, {}),
              size_problems(100, 8_100_000, {"bytes": 3_200_000, "over_limit": True})]
     home = os.path.expanduser("~")
     errs = [outputs_error(RuntimeError("no scene was played")), outputs_error(KeyError("v_x")),
             outputs_error(ValueError()), outputs_error(OSError(f"{home}/x.mkv: gone"))]
-    res.add(cl == ["  checks after the scenes took: find 1.2 s, closecalc 0.5 s",
-                   "  closecalc worked out 96 / 3 before 96 / 4: yes (it ends on 24, but a "
-                   "take without it is better)"] and
-            cl_no == ["  closecalc worked out 96 / 3 before 96 / 4: no"] and
+    res.add(cl == ["  checks after the scenes took: youtube 1.2 s, wiki 0.5 s"] and
+            cl_no == [] and
             sizes[0] == [] and len(sizes[1]) == 1 and "demo.mp4 is 8.0 MB" in sizes[1][0] and
             len(sizes[2]) == 2 and "draft_nomusic.mp4" in sizes[2][0] and
             "demo.gif is 3.2 MB" in sizes[2][1] and
             errs[:3] == ["no scene was played", "KeyError: 'v_x'", "ValueError"] and
             "x.mkv: gone" in errs[3] and (home in ("", "/") or home not in errs[3]),
-            "the report: how long each check took, closecalc's 96 / 3 first, the files over "
-            "their size limits (a failure), a video that could not be made (in plain words)",
+            "the report: how long each check took, the files over their size limits (a "
+            "failure), a video that could not be made (in plain words)",
             f"{len(cl)} check lines; sizes over: {[len(x) for x in sizes]}; errors: {errs[:3]}")
 
     # -- the clipboard: kept in memory, put back however the run ends (a fake pasteboard)
@@ -7570,7 +8076,7 @@ def selftest(args) -> int:
     say("\nMaking the video...")
     out = prepare_out(os.path.join(work, "out"), False)
     t = time.time()
-    make_outputs(work, run, out, ["find", "address"], 1.2, 1.5)
+    make_outputs(work, run, out, ["youtube", "pause"], 1.2, 1.5)
     say(f"  made in {time.time() - t:.1f} s")
     say("\nChecks")
     selftest_verify(work, out, run, res)
@@ -7582,7 +8088,7 @@ def selftest(args) -> int:
     selftest_av(root, res)
     selftest_rules(root, res)
     say("\nTake 3: the scenes, the sample document, the checks, the clipboard (made-up input)")
-    selftest_take3(root, res)
+    selftest_take5(root, res)
     say("\nA run with a privacy stop (the fake agent presses Command-T in Safari)...")
     selftest_privacy_run(root, clips, res)
     selftest_recorder_lavfi(root, res)
@@ -7642,7 +8148,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lead", type=float, default=1.2, help="video seconds before the first line")
     p.add_argument("--tail", type=float, default=1.5, help="video seconds after the last")
     p.add_argument("--countdown", type=int, default=5)
-    p.add_argument("--gif-scenes", default="find,address")
+    p.add_argument("--gif-scenes", default="youtube,pause")
     p.add_argument("--music-hit", choices=list(MUSIC_HITS), default="done",
                    help="where the music's last chord lands: done, on the last scene's done "
                         "time (default, as the final script has it: the agent's exit after "
@@ -7653,6 +8159,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--agent-sounds", action="store_true",
                    help="put the agent's sounds (a swoosh when it acts...) in the video's sound; "
                         "left out by default")
+    p.add_argument("--stop-early", action="store_true",
+                   help="end the take at the first scene that fails, without making a video")
     p.add_argument("--tighten", action="store_true",
                    help="cut the still seconds between the scenes: after each scene, keep "
                         f"{TIGHT_KEEP:g} s from the screen's last change, then go on "

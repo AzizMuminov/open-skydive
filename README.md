@@ -87,15 +87,16 @@ Seconds after you stop talking.
 
 Show it a task once, by voice:
 
-> "Let me show you how to find cheap flights to Tokyo."<br>
-> "Open Google Flights." "Type Tokyo in the where to field." "Press search." "That's it."
+> "Let me show you how to take notes on Apollo 11."<br>
+> "Search the web for Apollo 11 on Wikipedia." "Click the Wikipedia result." "Copy the first
+> sentence." "Open TextEdit." "Paste it." "That's it."
 
-Then ask for it with other details:
+Then ask for it with other details, and it does all of that by itself:
 
-> "Find me cheap flights to Lisbon."
+> "Take notes on Voyager 1."
 
-It fills in the new details, asks for one you left out, and checks each step. What you teach stays
-in a folder on your Mac. [More examples](docs/commands.md#teach-it-something-new)
+It fills in the new details, asks for one you left out, and checks each step. What you teach is
+kept in a folder on your Mac. [More examples](docs/commands.md#teach-it-something-new)
 
 ## Comparison
 

@@ -287,15 +287,16 @@ Yours are files in `my_recipes/`, which you can read, change or delete:
 
 ```json
 {
-  "goal": "find cheap flights to {place}",
-  "taught": "find cheap flights to Tokyo",
-  "steps": ["open google flights", "type {place} in the where to field", "press search"],
-  "blanks": {"place": "place"}
+  "goal": "take notes on {thing}",
+  "taught": "take notes on Apollo 11",
+  "steps": ["Search the web for {thing} on Wikipedia", "Click the Wikipedia result",
+            "Copy the first sentence", "Open TextEdit", "Paste it"],
+  "blanks": {"thing": "thing"}
 }
 ```
 
 - **Learning.** The steps are what you said, one by one. A detail is a part of the goal that comes
-  back in a step ("Tokyo"): the model picks which words it is and what kind (a place, a person, a
+  back in a step ("Apollo 11"): the model picks which words it is and what kind (a place, a person, a
   date, words to type...), and it becomes a blank everywhere. A step that didn't work isn't kept.
 - **Finding it again.** With every command the model is asked which recipe it means, if any. When
   one is likely enough, a second short request asks whether you want exactly that, only one of its

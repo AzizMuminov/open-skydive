@@ -183,14 +183,14 @@ as you teach it.
 
 | You say | What happens |
 |---|---|
-| "Let me show you how to find cheap flights to Tokyo" | Starts learning: what you say next are the steps |
-| "open Google Flights", "type Tokyo in the where to field", "press search" | Does each one, and remembers it as a step |
+| "Let me show you how to take notes on Apollo 11" | Starts learning: what you say next are the steps |
+| "search the web for Apollo 11 on Wikipedia", "click the Wikipedia result", "copy the first sentence", "open TextEdit", "paste it" | Does each one, and remembers it as a step |
 | "no, not that one" | Leaves out the last step |
-| "that's it" | Saves it as "find cheap flights to (place)" |
-| "find me cheap flights to Lisbon" | Does the same steps, with Lisbon |
-| "I'm looking for cheap flights" | Asks "Which place?" on screen, and goes on with your answer |
+| "that's it" | Saves it as "take notes on (thing)" |
+| "take notes on Voyager 1" | Does the same steps, with Voyager 1 |
+| "I want to take notes" | Asks "What?" on screen, and goes on with your answer |
 | "remember that as my morning setup", after opening a few apps | Saves what you just did under that name |
-| "forget how to find cheap flights" | Forgets it |
+| "forget how to take notes" | Forgets it |
 
 When a step doesn't work, it stops and says where. Do that part by voice, then say "go on": it
 finishes the task, and does it your way from then on. Steps that can't be taken back still wait

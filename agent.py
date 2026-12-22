@@ -63,6 +63,7 @@ from decide import Image, Jev
 from steplog import StepLog
 
 MAX_STEPS = 6
+TYPE_TOO = 0.1       # typing this likely as the action: words may be typed right after an app switch
 PAGE_WAIT = 2.5  # s: at most this long for a page to come (after Return, a link, a site opened)
 PAGE_WALK = (0.3, 250)  # its reads of the page's elements: time budget (s) and most elements
 FINISHED = 0.6       # at a pause: act once Jev is this sure you have finished
@@ -3100,7 +3101,10 @@ class Brain:
                 way in ("select_text_then_key", "click_item_then_key") and name in MOVE_KEYS):
             options.append(("shortcut", raw.get("shortcut") or 0.0, sure, name))
         text, sure = top(a, "text")
-        if text and sure >= CHAIN_SURE and field and way == "switch_app_then_act":
+        # words only if typing had a chance as the action: 'quit notes' was once typed into the note
+        # it had switched to, by a model that gave typing none but still named words to type
+        if (text and sure >= CHAIN_SURE and field and way == "switch_app_then_act"
+                and (raw.get("type_text") or 0.0) >= TYPE_TOO):
             options.append(("type_text", raw.get("type_text") or 0.0, sure, text))
         if not options:
             return None

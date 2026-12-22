@@ -52,7 +52,7 @@ class Brain(agent.Brain):
     def __init__(self, mac: Mac, action: str = "click", risky: float = 0.0, fails: bool = False,
                  key: str = "copy"):
         self.mac, self.action, self.risky, self.fails, self.key = mac, action, risky, fails, key
-        self.checks, self.memory = 0, agent.Memory()
+        self.checks, self.memory, self.browsers = 0, agent.Memory(), []
         self.log = SimpleNamespace(save=lambda *a, **k: None)
         self.jev = SimpleNamespace(ask=self.check, last_ms=1.0)
         self._to_page = self._after = self._holds = self.pending = self._heard = None
@@ -105,9 +105,29 @@ CASES = [  # name, brain, (clicks, checks, finished, "not understood" sound)
 ]
 
 
+def second_step(typing: float) -> str | None:
+    """After switching to Notes for 'quit notes', what the agent does next without asking again,
+    when the model named 'quit notes' as words to type and typing itself was this likely."""
+    def screen(app: str, focus: str) -> Shot:
+        return Shot(None, "", 1470, 956, (0, 0, 1470, 956), [], [], app=app, focus=focus,
+                    context={"window_title": app})
+    a = {"action": {"type": "choice", "choice": "open_app", "confidence": 0.9,
+                    "probabilities": {"open_app": 0.9 - typing, "type_text": typing}},
+         "app": choice("Notes"), "text": choice("quit notes"), "risky": yes(0.0),
+         "steps_needed": {"type": "score", "probabilities": {"2": 1.0}}}
+    then = Brain(Mac(0)).then_step(a, "switch_app_then_act", screen("Safari", "not a text field"), None,
+                                   screen("Notes", "a text field (note)"), "quit notes", ["open Notes"])
+    return then and then[0]
+
+
 def main() -> int:
     agent.time = SimpleNamespace(time=time.time, sleep=lambda s: None)  # no waiting here
     bad = 0
+    for typing, want in ((0.0, None), (0.4, "type_text")):
+        got = second_step(typing)
+        bad += got != want
+        print(f"  {'ok  ' if got == want else 'BAD '} words to type after switching apps, typing "
+              f"{typing:.0%} likely: {got or 'asks again'}")
     for name, make, want in CASES:
         b, out = make(), io.StringIO()
         with contextlib.redirect_stdout(out):

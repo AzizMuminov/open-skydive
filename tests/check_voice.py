@@ -254,6 +254,8 @@ class StandIn(decide.Jev):
 
     def ask(self, state, questions, images=None) -> dict:
         t, said = time.time(), state["what_the_user_said"]
+        if "step_worked" in questions:  # the check after a command: it worked (not timed here)
+            return {k: noul(0.95) for k in questions}
         early = threading.current_thread().name == "early-request"
         time.sleep(self.early_s if early and self.early_s is not None
                    else self.slow.get(said, JEV_MS / 1000))
@@ -291,6 +293,9 @@ def local_post(standin: StandIn, server, body: bytes) -> tuple[int, bytes]:
     import local_dm
     data = json.loads(body)
     state, keys = data.get("state"), list(data.get("questions") or {})
+    if "step_worked" in keys:  # the check after a command: it worked (not timed here)
+        return 200, json.dumps({"model": "d1-2b", "answers": {k: noul(0.95) for k in keys},
+                                "usage": {"input_tokens": 1, "output_tokens": 0}}).encode()
     if isinstance(state, str):
         try:
             state = json.loads(state)
@@ -367,7 +372,7 @@ def check_rules(screens: dict) -> list[str]:
     r = listened(log)[0]
     check(acted and len(fake.actions) == 1 and len(jev.calls) == 1 and jev.calls[0]["early"]
           and r.get("early") == "used",
-          f"same request: the early answer is used, one request in all (hear() took {took * 1000:.0f} ms"
+          f"same request: the early answer is used, one request in all (it acted after {took * 1000:.0f} ms"
           f", waited {r.get('early_wait_ms')} ms)")
 
     b, fake, jev, log = brain()
@@ -394,12 +399,12 @@ def check_rules(screens: dict) -> list[str]:
     b.hear_early(said, shot)
     t = time.time()
     b.hear(said, shot)
-    took = time.time() - t
+    took = fake.times[0] - t if fake.times else 9.0  # until it acted: its check comes after
     r = listened(log)[0]
     check(str(r.get("early", "")).startswith("no answer") and len(fake.actions) == 1
           and took < agent.EARLY_MAX_S + JEV_MS / 1000 + 0.3,
           f"an early request that hangs holds up the pause {agent.EARLY_MAX_S:g} s, then it is "
-          f"asked again (hear() took {took * 1000:.0f} ms)")
+          f"asked again (it acted after {took * 1000:.0f} ms)")
 
     b, fake, jev, log = brain()
     jev.parallel = False  # a server that may answer one request at a time (llama-server here)
@@ -458,10 +463,10 @@ def check_rules(screens: dict) -> list[str]:
     b.hear_early(said, shot)
     t = time.time()
     b.hear(said, shot)
-    took = time.time() - t
+    took = fake.times[0] - t if fake.times else 9.0  # until it acted: its check comes after
     check(took < JEV_MS / 1000 + 0.3 and len(fake.actions) == 1,
-          f"a stale early request still out (3 s) doesn't hold up the pause (hear() took "
-          f"{took * 1000:.0f} ms)")
+          f"a stale early request still out (3 s) doesn't hold up the pause (it acted "
+          f"after {took * 1000:.0f} ms)")
 
     b, fake, jev, log = brain()
     shot = b.look()

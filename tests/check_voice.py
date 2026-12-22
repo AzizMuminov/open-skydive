@@ -62,6 +62,8 @@ sys.path[:0] = [ROOT, HERE]
 import numpy as np  # noqa: E402
 
 import run  # noqa: E402  (the stand-in Mac; it also keeps the agent's printing per thread)
+os.environ["SKYDIVE_RECIPES"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out",
+                                             "no-recipes")  # not the user's own
 import agent  # noqa: E402
 import decide  # noqa: E402
 import voice  # noqa: E402  (loads the speech model)

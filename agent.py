@@ -59,11 +59,14 @@ from dataclasses import dataclass, field, replace
 
 import decide
 import mac_actions
+import recipes
 from decide import Image, Jev
 from steplog import StepLog
 
 MAX_STEPS = 6
 TYPE_TOO = 0.1       # typing this likely as the action: words may be typed right after an app switch
+RECENT_S = 900.0     # commands this recent may be what 'remember that' means
+ANSWER_S = 45.0      # a recipe waits this long for a detail it asked for
 PAGE_WAIT = 2.5  # s: at most this long for a page to come (after Return, a link, a site opened)
 PAGE_WALK = (0.3, 250)  # its reads of the page's elements: time budget (s) and most elements
 FINISHED = 0.6       # at a pause: act once Jev is this sure you have finished
@@ -1752,6 +1755,11 @@ class Brain:
         self._to_page: tuple | None = None  # the last step went to a page: (the look before, opened)
         self._after: mac_actions.Shot | None = None  # the look of the last command's check
         self._retries = 0  # steps this command took because a check said no
+        self.book = recipes.Book()  # what the user taught it (recipes.py)
+        self.lesson: recipes.Lesson | None = None    # what the user is teaching it now
+        self.running: recipes.Running | None = None  # a recipe waiting: for a detail, for a yes,
+        #                                              or for help with a step that didn't work
+        self.recent: list[tuple[float, str]] = []    # commands carried out, for 'remember that'
         self.log = log
         installed = self.mac.installed_apps(250)
         apps = dict.fromkeys(["Finder", *self.mac.running_apps(), *installed])
@@ -2099,6 +2107,11 @@ class Brain:
                           "bar or where the words go, starting a new line for them, opening "
                           "Find or a search box) is not, while a key, menu command or words to "
                           "type are still to come."}
+        if listen:  # is the user teaching, or does a saved recipe do this?
+            q["teach"] = self.book.teach_question(self.lesson, bool(self.running and self.running.stuck))
+            recall = None if self.lesson else self.book.recall_question()
+            if recall:
+                q["recipe"] = recall
         if listen:
             q["finished"] = {"type": "noul", "instructions":
                              "The user has finished speaking: what was said is a complete "
@@ -2413,6 +2426,8 @@ class Brain:
         when nothing changed: whatever hear() asks first belongs here."""
         now = time.time()
         follow = self.last if self.last and now - self.last["end"] < FOLLOW_S else None
+        if self.lesson or (self.running and self.running.ask):
+            follow = None  # each thing said is a step of the lesson, or the answer to a question
         pending = self.pending if self.pending and now - self.pending.since < CONFIRM_S else None
         request = self.ask(said, shot, [], listen=True, follow=follow, pending=pending,
                            look=False, now=sent, send=False)
@@ -2598,6 +2613,8 @@ class Brain:
                     self.run(pending.command, continuing=pending.continuing, confirmed=True,
                              steps=pending.steps + [pending.desc], done={pending.key},
                              need=pending.need)
+                if self.running and not self.pending and not result.startswith("failed"):
+                    self.follow(self.running)  # the recipe that waited for this yes
                 return True
             if fin >= FINISHED or final:
                 # Only words that ask for something drop the step for a new command, and a "no"
@@ -2614,6 +2631,7 @@ class Brain:
                     self.log.save({**record, "decision": f"still waiting: {pending.desc}"}, shot)
                     return True
                 self.pending = self.last = None  # what comes next is not more of that command
+                self.running = None  # nor of the recipe that step was in
                 joins = 0.0  # the reply was about that step, not more of the command
                 self.memory.amend(pending.command, pending.steps + [
                     f"did not {pending.desc}: " + ("the user said no" if reply == "no" else
@@ -2633,6 +2651,8 @@ class Brain:
                     f"waited: {pending.desc}"))
                 dropped = pending
 
+        if self.recipe_words(a, said, shot, record, fin >= FINISHED or final, has, joins):
+            return True
         if joins < CONTINUES and has < HAS_COMMAND:
             print(f"  … [{ms:.0f} ms] {said!r}: not a command ({has:.2f})")
             self.log.save({**record, "decision": "not a command"}, shot)
@@ -2649,7 +2669,7 @@ class Brain:
             command = f"{follow['said']} {said}"
             self.log.save({**record, "decision": f"continues: {command}"}, shot)
             print(f"heard> {said}   [{ms:.0f} ms] continues: {command}")
-            self.run(command, shot, continuing=follow)
+            self.note_done(command, self.run(command, shot, continuing=follow), more=True)
             return True
         self.log.save({**record, "decision": "act"}, shot)
         print(f"heard> {said}   [{ms:.0f} ms, finished {fin:.2f}]")
@@ -2667,10 +2687,180 @@ class Brain:
                 print(f"  command {n}/{len(commands)}: {command}")
             if n > 1 and self._to_page:
                 self.await_opened(*self._to_page)  # 'open YouTube and find ...': its page first
-            if not self.run(command, shot if n == 1 else self._after, first=first):
+            run = self.recall(command) if len(commands) > 1 else None
+            ok = self.follow(run) if run else self.run(command, shot if n == 1 else self._after,
+                                                       first=first)
+            self.note_done(command, ok)
+            if not ok:
                 if n < len(commands):
                     print("  Stopped; the rest of what you said was not done.")
                 break
+
+    # ------------------------------------------------------------ recipes (recipes.py)
+
+    def tell(self, text: str) -> None:
+        """Say something on the screen, in a bubble by the gold pointer, and in the terminal."""
+        print(f"  {text}")
+        show = getattr(self.mac, "say", None)
+        if show:
+            show(text)
+
+    def note_done(self, command: str, ok: bool, more: bool = False) -> None:
+        """A command was carried out (`more`: said on top of the one before it): kept for
+        'remember that', for the lesson, and for a step of a recipe the user is showing."""
+        if not ok:
+            if self.lesson:
+                self.tell("That didn't work, so I left it out. Show me another way.")
+            return
+        if self.running and self.running.stuck:
+            self.running.shown = self.running.shown[:-1 if more else None] + [command]
+        if self.lesson:
+            self.lesson.steps = self.lesson.steps[:-1 if more else None] + [command]
+            print(f"  (step {len(self.lesson.steps)} of «{self.lesson.goal}»)")
+        self.recent = ([x for x in self.recent if time.time() - x[0] < RECENT_S][:-1 if more else None]
+                       + [(time.time(), command)])[-recipes.MOST_STEPS:]
+
+    def recipe_words(self, a: dict, said: str, shot: mac_actions.Shot, record: dict,
+                     finished: bool, has: float, joins: float) -> bool:
+        """What was said is about recipes: the answer to its question about a detail, teaching,
+        or a command that a saved recipe carries out. True when it is dealt with."""
+        run = self.running
+        if run and run.ask:
+            words = (recipes.answer(self.jev, run, said, phrases)
+                     if time.time() - run.since < ANSWER_S else None)
+            if words:
+                print(f"heard> {said}   ({run.ask}: {words})")
+                self._heard = None
+                run.values[run.ask], run.ask = words, ""
+                self.log.save({**record, "decision": f"a detail: {words}"}, shot)
+                self.follow(run)
+                return True
+            if finished and has >= HAS_COMMAND:
+                self.running = None  # another command instead
+        if not finished:
+            return False
+        what, sure = top(a, "teach")
+        if what not in (None, "none") and sure >= recipes.TEACH:
+            print(f"heard> {said}   [{record['ms']} ms, {what} {sure:.2f}]")
+            self._heard = None
+            self.log.save({**record, "decision": f"recipes: {what}"}, shot)
+            self.teaching(what, said)
+            return True
+        found, sure = None, 0.0
+        if self.book.recipes and not self.lesson and joins < CONTINUES:
+            found, sure = self.book.found(a.get("recipe"))
+        start = self.started(found, said) if found else None
+        if start:
+            print(f"heard> {said}   [{record['ms']} ms, recipe {sure:.2f}]")
+            self._heard = None
+            self.log.save({**record, "decision": f"recipe: {found.title}"}, shot)
+            self.note_done(said, self.follow(start, shot))
+            return True
+        return False
+
+    def started(self, r: recipes.Recipe, said: str) -> recipes.Running | None:
+        """A recipe with the details the user said; None when they want something else after all,
+        such as one of its steps, or more than it does."""
+        values = recipes.fill(self.jev, r, said, phrases)
+        return None if values is None else recipes.Running(r, values)
+
+    def recall(self, command: str) -> recipes.Running | None:
+        """One command of several in a sentence: the saved recipe it means, if any."""
+        q = None if self.lesson else self.book.recall_question()
+        if not q:
+            return None
+        found, _ = self.book.found(self.jev.ask({"what_the_user_said": command},
+                                                {"recipe": q}).get("recipe"))
+        return self.started(found, command) if found else None
+
+    def teaching(self, what: str, said: str) -> None:
+        """The user teaches: starts or ends a lesson, has the last commands remembered, takes
+        back a step, shows how a stuck recipe goes on, or has a recipe forgotten."""
+        lesson = self.lesson
+        if what == "show":
+            goal = recipes.goal_of(self.jev, said, phrases)
+            if not goal:
+                self.tell("What is it called? Say: let me show you how to ...")
+                return
+            self.lesson, self.running = recipes.Lesson(goal), None
+            self.tell(f"Learning: {goal}. Say the steps, then \u201cthat's it\u201d.")
+        elif what == "end" and lesson:
+            self.lesson = None
+            self.learned(lesson.goal, lesson.steps)
+        elif what == "undo" and lesson:
+            gone = lesson.steps.pop() if lesson.steps else None
+            self.tell(f"Left out: {gone}" if gone else "There is no step to leave out yet.")
+        elif what == "cancel" and lesson:
+            self.lesson = None
+            self.tell("Stopped learning. Nothing was saved.")
+        elif what == "remember":
+            goal = recipes.goal_of(self.jev, said, phrases)
+            now = time.time()
+            steps = [c for t, c in self.recent if now - t < RECENT_S]
+            if not goal:
+                self.tell("What should I call it? Say: remember that as ...")
+            else:
+                self.learned(goal, recipes.parts(self.jev, goal, steps))
+        elif what == "forget":
+            title, _ = top(self.jev.ask({"what_the_user_said": said}, {
+                "recipe": self.book.recall_question() or {"type": "choice", "criteria": {"none": None}}}),
+                "recipe")
+            found = self.book.offered().get(title or "")
+            if found:
+                self.book.forget(found)
+            self.tell(f"Forgotten: {found.title}" if found else "I don't know that one.")
+        elif what == "go on" and self.running and self.running.stuck:
+            run = self.running
+            if run.shown:  # that is how the step goes from now on
+                run.recipe.steps[run.step:run.step + 1] = [
+                    recipes.unfill(c, run.values) for c in run.shown]
+                self.book.save(run.recipe)
+                self.tell("Got it. I'll do it that way next time.")
+            run.step += max(1, len(run.shown))
+            run.stuck, run.shown = False, []
+            self.follow(run)
+
+    def learned(self, goal: str, steps: list[str]) -> None:
+        """Save what was taught, and show it."""
+        if not steps:
+            self.tell("I have no steps for that, so nothing was saved.")
+            return
+        r = recipes.learn(self.jev, goal, steps, phrases)
+        self.book.save(r)
+        self.tell(f"Learned: {r.title}")
+        for n, s in enumerate(r.steps, 1):
+            print(f"    {n}. {recipes.BLANK.sub(lambda m: f'({m[1]})', s)}")
+
+    def follow(self, run: recipes.Running, shot: mac_actions.Shot | None = None) -> bool:
+        """Carry out a recipe from its next step on: each step as if the user had said it, with
+        its check. It asks on screen for a detail nobody said, waits for a yes where a command
+        would, and stops at a step that doesn't work, for the user to show."""
+        r = run.recipe
+        missing = r.missing(run.values)
+        if missing:
+            run.ask, run.since, self.running = missing[0], time.time(), run
+            self.sound("waiting")
+            self.tell(recipes.ASK[r.blanks[run.ask]])
+            return False
+        steps, self.running = r.commands(run.values), None
+        print(f"  recipe: {r.title}")
+        while run.step < len(steps):
+            command = steps[run.step]
+            print(f"  step {run.step + 1}/{len(steps)}: {command}")
+            if self._to_page:
+                self.await_opened(*self._to_page)
+            if not self.run(command, shot or self._after):
+                if self.pending:  # a risky step: it goes on after the user's yes
+                    run.step, self.running = run.step + 1, run
+                    return False
+                self.book.count(r, False)
+                run.stuck, run.shown, run.since, self.running = True, [], time.time(), run
+                self.tell(f"I'm stuck at: {command}. Show me, then say \u201cgo on\u201d.")
+                return False
+            run.step, shot = run.step + 1, None
+        self.book.count(r, True)
+        print(f"  recipe done: {r.title}")
+        return True
 
     def _remember(self, said: str, did: list[str]) -> None:
         self.memory.end(said, did)

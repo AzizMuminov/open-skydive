@@ -44,7 +44,7 @@ HINT_EVERY_S = 10.0          # a hint that llama-server is down or loading: at m
 
 NEVER_SENT = frozenset({"scroll_part", "target_box", "target_visible"})  # read only with pictures
 GATE = ("finished", "has_command", "continues_last", "reply")
-ACT = ("action", "risky", "steps_needed", "get_to", "one_more", "last_step")
+ACT = ("teach", "recipe", "action", "risky", "steps_needed", "get_to", "one_more", "last_step")
 ACT_LATER = ("action", "risky", "last_step")  # what Brain asks of these after the first step
 PAIR = ("action", "risky")   # always in one pass: never an action without its risky gate
 MENUS = "menu_*"             # every asked menu_k

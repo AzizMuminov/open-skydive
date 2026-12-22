@@ -120,6 +120,8 @@ levels are described. `box` is a place in a picture. These are the main question
 | `corrects_0`, `corrects_1`, … | noul | The words after that break correct or take back the ones before ("open Notes, no, Mail" opens Mail only) |
 | `continues_last` | noul | What you said finishes or corrects the command just done |
 | `reply` | choice | To a step that waits for a yes: yes, no, a new command instead (the step is dropped), or unclear |
+| `teach` | choice | You are teaching it something: about to show it, wanting what was just done remembered, ending a lesson, taking a step back ([Recipes](#recipes)) |
+| `recipe` | choice | Which saved recipe does what you said, if any |
 | **For each action** | | |
 | `action` | choice | The next action, one of 19: open_app, open_folder, go_to_website, web_search, click, double_click, right_click, drag, move_mouse, nudge_mouse, type_text, calculate, shortcut, menu_command, system_key, scroll, select_text, done, unclear |
 | `steps_needed` | choice | How many actions the command takes: 1, 2, 3, or 4 or more (asked before the first action) |
@@ -168,9 +170,10 @@ each with a comment.
 | `local_dm.py` | With `--local` only: asks the model on this Mac in passes, only what each step needs ([more](#local-models-in-detail)) |
 | `voice.py` | Speech to text on your Mac (Whisper base, MLX) |
 | `mac_actions.py` | The actions (open an app, folder or website, click, drag, type, keys, menu commands, media keys, scroll), screenshots, on-screen text (Vision) and Accessibility. No AI. |
-| `overlay.py` | The gold pointer |
+| `recipes.py` | What you teach it ([Recipes](#recipes)), kept in `my_recipes/` |
+| `overlay.py` | The gold pointer, and the bubble of text by it |
 | `steplog.py` | Saves each command's screenshots and answers in `logs/` |
-| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_outcome.py`, which checks what happens when a step didn't work; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
+| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_outcome.py`, which checks what happens when a step didn't work; `check_recipes.py`, which checks teaching and recipes; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
 | `tools/record_demo.py` | Records the demo on a real Mac: feeds the spoken lines to the agent as microphone audio, records the screen, checks each scene, adds the captions and the music, and with `--tighten` shortens the still pauses between commands ([more](#the-demo-video)) |
 | `tools/make_music.py`, `tools/add_music.py` | The demo's music, written from scratch for it, and its mix under the voice |
 | `tools/make_sounds.py`, `sounds/swoosh.wav` | The soft swoosh a command makes when it starts acting, made from filtered noise (nothing recorded) |
@@ -275,6 +278,36 @@ messages), and an open dialog with its buttons and which ones Return and Escape 
 each step it tells the model what changed: a new window title or selection, and things that
 appeared on screen or went away. That's how "copy that", "make this bold" or "don't save" are
 decided without the screenshot, and how a step whose effect is hard to see isn't done twice.
+
+## Recipes
+
+A recipe is a goal and the commands that reach it, in your own words, with blanks for the details.
+Yours are files in `my_recipes/`, which you can read, change or delete:
+
+```json
+{
+  "goal": "find cheap flights to {place}",
+  "taught": "find cheap flights to Tokyo",
+  "steps": ["open google flights", "type {place} in the where to field", "press search"],
+  "blanks": {"place": "place"}
+}
+```
+
+- **Learning.** The steps are what you said, one by one. A detail is a part of the goal that comes
+  back in a step ("Tokyo"): the model picks which words it is and what kind (a place, a person, a
+  date, words to type...), and it becomes a blank everywhere. A step that didn't work isn't kept.
+- **Finding it again.** With every command the model is asked which recipe it means, if any. When
+  one is likely enough, a second short request asks whether you want exactly that, only one of its
+  steps, or more than it does, and which of your words fill each blank. "Type I'm running late"
+  stays a command even when you taught it to text people.
+- **Carrying it out.** Each step runs as if you had just said it, with the same check at the end.
+  So a recipe holds no positions or pictures, and still works when a page looks different.
+- **Repair.** At a step that doesn't work it stops and says so on screen. What you do by voice
+  before "go on" replaces that step. A recipe that failed 3 times, and more often than it worked,
+  isn't offered any more.
+
+The model never writes a recipe; it only picks among your words. Up to 200 recipes are offered; the
+question about them adds about 2,300 tokens to a command with 100 recipes (US$0.0001).
 
 ## Run
 
@@ -599,6 +632,7 @@ Looked at on 18 December 2026:
 | `DECISIONS_URL` (or `JEV_URL`) | `https://openrouter.ai/api/v1/decisions`; `http://127.0.0.1:8080/v1/systemone` with `--local` | Another server with the same API (with `--local`, one on this Mac). OpenRouter is always reached over HTTPS |
 | `DECISIONS_KEY` | not set | A key for a server other than OpenRouter, if it wants one |
 | `DECISIONS_PICTURES` | `1` on OpenRouter, `0` elsewhere | Whether the model gets screenshots; of the models on OpenRouter, only Jev also gets box questions |
+| `SKYDIVE_RECIPES` | `my_recipes` in the app's folder | The folder of the recipes you taught it |
 | `SKYDIVE_LOCAL_REQUESTS` | `staged` | How `--local` asks: `staged` in passes, as the agent reads the answers ([Local models in detail](#local-models-in-detail)); `packed` every question at once, in as few passes as fit; `one` each step in one request, as without `--local` |
 | `SKYDIVE_LOCAL_BUDGET` | `7400` | Tokens per pass, by the agent's own count: 90% of llama-server's `-ub 8192`. Use `15000` with `-ub 16384`, `3600` with `-ub 4096` (1000 to 60000) |
 | `SKYDIVE_LOCAL_TIMEOUT` | `30` | Seconds without a reply before a pass is skipped; it isn't sent again (5 to 600) |
@@ -643,6 +677,7 @@ Jev they need the API key but no permissions.
 .venv/bin/python tests/check_modifiers.py      # shortcuts let go of their modifiers; clicks carry none (nothing sent)
 .venv/bin/python tests/check_click.py          # links are clicked on their title, not in the space beside it
 .venv/bin/python tests/check_outcome.py        # what didn't work is tried again; risky steps never are
+.venv/bin/python tests/check_recipes.py        # teaching it, finding a recipe, filling in the details (--jev: with the model)
 .venv/bin/python -B tests/check_requests.py local .   # the main suite as --local asks (no model)
 .venv/bin/python tools/record_demo.py --selftest   # the demo recorder, on a stand-in screen
 ```
@@ -743,7 +778,9 @@ request without a screenshot. It holds:
   Chrome's Profiles menu, which lists your profile names, is left out only when Chrome runs
   in English;
 - the names of your apps, running and installed (up to 254), to pick one to open;
-- where the agent's pointer is and what is under it, and what changed after the last step.
+- where the agent's pointer is and what is under it, and what changed after the last step;
+- the recipes you taught it: their names, the sentence you taught each with, and their first 4
+  steps (with more than 40 recipes, without the steps).
 
 A second request sends a screenshot of the main display, 768 px wide (wider on an ultra-wide
 display, so its short side stays 288 px), with the names of up to 253

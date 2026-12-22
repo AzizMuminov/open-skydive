@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="#installation">Installation</a> · <a href="#local-decision-model">Local model</a> ·
-  <a href="#demo">Demo</a> · <a href="#comparison">Comparison</a> ·
+  <a href="#demo">Demo</a> · <a href="#teach-it">Teach it</a> · <a href="#comparison">Comparison</a> ·
   <a href="#how-it-works">How it works</a> · <a href="docs/commands.md">All commands</a>
 </p>
 
@@ -29,6 +29,7 @@
 - **Accurate:** passes 96 to 97% of its 345 tests, in Safari, Finder, Mail, TextEdit and more.
 - **Cheap:** about US$0.003 a command with Jev 1.14 on OpenRouter, or free with a local model.
   No subscription.
+- **Learns from you:** show it a task once, by voice, and it does it again with other details.
 - **Private speech:** local ASR (Whisper); your voice never leaves the Mac.
 - **Any decision model:** we recommend Jev 1.14; [others work too](#decision-models).
 
@@ -81,6 +82,20 @@ Then, in another terminal: `.venv/bin/python agent.py --local --voice`. llama.cp
 | "Stop listening." | Stopped | | 0.7 s |
 
 Seconds after you stop talking.
+
+## Teach it
+
+Show it a task once, by voice:
+
+> "Let me show you how to find cheap flights to Tokyo."<br>
+> "Open Google Flights." "Type Tokyo in the where to field." "Press search." "That's it."
+
+Then ask for it with other details:
+
+> "Find me cheap flights to Lisbon."
+
+It fills in the new details, asks for one you left out, and checks each step. What you teach stays
+in a folder on your Mac. [More examples](docs/commands.md#teach-it-something-new)
 
 ## Comparison
 
@@ -141,7 +156,7 @@ clicked.
 
 - Speech is transcribed on the Mac. With `--local`, nothing leaves it.
 - With a model on OpenRouter, each step sends what you said, your last few commands and the
-  names of what is on screen, plus a screenshot when a step needs one.
+  names of what is on screen and of what you taught it, plus a screenshot when a step needs one.
   [What is sent](docs/how-it-works.md#privacy)
 - Screenshots and decisions are logged in `logs/` on the Mac; `AGENT_LOG=0` turns this off.
 

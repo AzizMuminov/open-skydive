@@ -176,6 +176,26 @@ looking, without asking again.
 | "drag report.pdf onto the downloads tab" | Drags the file onto that Finder tab |
 | "open finder, go to downloads and switch to list view" | Opens Finder, opens Downloads, clicks the list view button |
 
+### Teach it something new
+
+Show it a task once, by voice, and ask for it again with other details. It carries out each step
+as you teach it.
+
+| You say | What happens |
+|---|---|
+| "Let me show you how to find cheap flights to Tokyo" | Starts learning: what you say next are the steps |
+| "open Google Flights", "type Tokyo in the where to field", "press search" | Does each one, and remembers it as a step |
+| "no, not that one" | Leaves out the last step |
+| "that's it" | Saves it as "find cheap flights to (place)" |
+| "find me cheap flights to Lisbon" | Does the same steps, with Lisbon |
+| "I'm looking for cheap flights" | Asks "Which place?" on screen, and goes on with your answer |
+| "remember that as my morning setup", after opening a few apps | Saves what you just did under that name |
+| "forget how to find cheap flights" | Forgets it |
+
+When a step doesn't work, it stops and says where. Do that part by voice, then say "go on": it
+finishes the task, and does it your way from then on. Steps that can't be taken back still wait
+for a yes. [How recipes work](how-it-works.md#recipes)
+
 ### Waits for a yes, or does nothing
 
 | You say | What happens |

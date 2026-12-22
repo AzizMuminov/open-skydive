@@ -614,6 +614,12 @@ def show_pointer() -> None:
     GOLD.send({"show": True})
 
 
+def say(text: str, secs: float = 6.0) -> None:
+    """Show a line of text in a bubble by the gold arrow: a question, or what was learned. Left
+    out of screenshots, like the arrow."""
+    GOLD.send({"say": text, "secs": secs})
+
+
 def pointer(shot: Shot) -> tuple[float, float] | None:
     """Where the agent's pointer is, as fractions of `shot`: the gold arrow's tip, or with the
     arrow off (SKYDIVE_POINTER=off) the real pointer, wherever the user last moved it. None

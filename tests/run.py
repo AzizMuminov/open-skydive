@@ -72,6 +72,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
+os.environ["SKYDIVE_RECIPES"] = os.path.join(HERE, "out", "no-recipes")  # not the user's own
 
 import CoreText  # noqa: E402
 import Foundation  # noqa: E402

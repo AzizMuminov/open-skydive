@@ -89,7 +89,8 @@ def between_commands() -> list[str]:
 
         class Stand(agent.Brain):
             def __init__(self):  # none of the real start-up
-                self._to_page = self._after = None
+                self._to_page = self._after = self.lesson = self.running = None
+                self.recent, self.book = [], SimpleNamespace(recall_question=lambda: None)
 
             def run(self, command, shot=None, first=None, **_):
                 ran.append((command, len(waits)))

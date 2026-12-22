@@ -7,13 +7,14 @@ per line on stdin, positions in screen points from the top-left of the main disp
     {"click": [x, y], "button": "right"}
     {"drag": [[x0, y0], [x1, y1]], "secs": 0.8}
                                        glide to the start, then slowly to the end (in secs)
+    {"say": "Which place?", "secs": 8} a bubble of text by the arrow
     {"hide": true} / {"show": true}
 It quits when stdin closes, so it never outlives the agent; the agent starts it in a session
 of its own, so Ctrl-C in the terminal reaches only the agent. Clicks pass straight through the
 window, and screenshots leave it out, so it never covers what the agent reads on screen (the
 decision model is told in words where the tip is).
 
-    python overlay.py --png out.png    # draw the arrow into a picture instead (to check it)
+    python overlay.py --png out.png    # draw the arrow and a bubble into a picture instead
 """
 
 from __future__ import annotations
@@ -98,6 +99,76 @@ class PointerView(AppKit.NSView):
         path.stroke()
 
 
+class BubbleView(AppKit.NSView):
+    """A rounded box around a line or two of text, as big as the text needs."""
+
+    def initWithText_(self, text):
+        style = AppKit.NSMutableParagraphStyle.alloc().init()
+        style.setLineBreakMode_(AppKit.NSLineBreakByWordWrapping)
+        words = AppKit.NSAttributedString.alloc().initWithString_attributes_(text[:200], {
+            AppKit.NSFontAttributeName:
+                AppKit.NSFont.systemFontOfSize_weight_(17, AppKit.NSFontWeightSemibold),
+            AppKit.NSForegroundColorAttributeName: _rgb("#fff3b0"),
+            AppKit.NSParagraphStyleAttributeName: style})
+        size = words.boundingRectWithSize_options_(
+            (420, 400), AppKit.NSStringDrawingUsesLineFragmentOrigin).size
+        self = objc.super(BubbleView, self).initWithFrame_(
+            ((0, 0), (math.ceil(size.width) + 34, math.ceil(size.height) + 24)))
+        if self is None:
+            return None
+        self.words = words
+        return self
+
+    def isFlipped(self):
+        return True
+
+    def drawRect_(self, rect):
+        w, h = self.bounds().size
+        box = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+            ((1, 1), (w - 2, h - 2)), 12, 12)
+        _rgb("#2a2110", 0.95).setFill()
+        box.fill()
+        box.setLineWidth_(1.6)
+        _rgb("#ffc21a", 0.95).setStroke()
+        box.stroke()
+        self.words.drawWithRect_options_(((17, 12), (w - 34, h - 24)),
+                                         AppKit.NSStringDrawingUsesLineFragmentOrigin)
+
+
+class Bubble:
+    """Text by the arrow, in a window of its own, for a few seconds."""
+
+    def __init__(self):
+        self.window, self.until = None, 0.0
+
+    def show(self, text: str, near: tuple, height: float, secs: float) -> None:
+        self.hide()
+        view = BubbleView.alloc().initWithText_(text)
+        w, h = view.bounds().size
+        screen = AppKit.NSScreen.screens()[0].frame().size
+        x = min(max(near[0] + 34, 12), screen.width - w - 12)
+        y = min(max(near[1] + 60, 40), screen.height - h - 12)  # from the top
+        win = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+            ((x, height - y - h), (w, h)), AppKit.NSWindowStyleMaskBorderless,
+            AppKit.NSBackingStoreBuffered, False)
+        win.setOpaque_(False)
+        win.setBackgroundColor_(AppKit.NSColor.clearColor())
+        win.setIgnoresMouseEvents_(True)
+        win.setReleasedWhenClosed_(False)
+        win.setSharingType_(AppKit.NSWindowSharingNone)  # left out of screenshots
+        win.setLevel_(AppKit.NSScreenSaverWindowLevel)
+        win.setCollectionBehavior_(AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
+                                   | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary)
+        win.setContentView_(view)
+        win.orderFrontRegardless()
+        self.window, self.until = win, time.time() + secs
+
+    def hide(self) -> None:
+        if self.window is not None:
+            self.window.orderOut_(None)
+            self.window = None
+
+
 class Pointer(Foundation.NSObject):
     """Moves the window along glides; one timer at 60 frames a second while anything moves."""
 
@@ -124,6 +195,7 @@ class Pointer(Foundation.NSObject):
         self.queue: list = []   # pending moves: (x, y, seconds, ripples, right button)
         self.move = None        # (from, to, start, seconds, ripples, right)
         self.timer = None
+        self.bubble = Bubble()
         self._place()
         w.orderFrontRegardless()
 
@@ -144,6 +216,10 @@ class Pointer(Foundation.NSObject):
         if msg.get("show"):
             self.window.orderFrontRegardless()
             return
+        if msg.get("say"):
+            self.bubble.show(str(msg["say"]), self.pos, self._height(), float(msg.get("secs") or 6))
+            AppHelper.callLater(float(msg.get("secs") or 6) + 0.05, self.fade)
+            return
         if "to" in msg:
             self.queue.append((*msg["to"], GLIDE_S, 0, False))
         elif "click" in msg:
@@ -157,6 +233,11 @@ class Pointer(Foundation.NSObject):
         if self.timer is None:
             self.timer = Foundation.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
                 1 / 60, self, "tick:", None, True)
+
+    @objc.python_method
+    def fade(self):
+        if time.time() >= self.bubble.until:  # else a newer text is showing
+            self.bubble.hide()
 
     def tick_(self, _timer):
         now = time.time()
@@ -190,17 +271,26 @@ def read_commands(pointer: Pointer) -> None:
 
 
 def picture(path: str) -> None:
-    """Draw the arrow with a ripple into a PNG on a dark and a light background."""
-    view = PointerView.alloc().initWithFrame_(((0, 0), (SIZE, SIZE)))
-    view.ripples = [(time.time() - RIPPLE_S * 0.35, False)]
-    rep = view.bitmapImageRepForCachingDisplayInRect_(view.bounds())
-    view.cacheDisplayInRect_toBitmapImageRep_(view.bounds(), rep)
-    img = AppKit.NSImage.alloc().initWithSize_((SIZE * 2, SIZE))
+    """Draw the arrow with a ripple, and a bubble of text, into a PNG on a dark and a light
+    background."""
+    arrow = PointerView.alloc().initWithFrame_(((0, 0), (SIZE, SIZE)))
+    arrow.ripples = [(time.time() - RIPPLE_S * 0.35, False)]
+    bubble = BubbleView.alloc().initWithText_(
+        "I'm stuck at: type Lisbon in the where to field. Show me, then say \u201cgo on\u201d.")
+    reps = []
+    for view in (arrow, bubble):
+        rep = view.bitmapImageRepForCachingDisplayInRect_(view.bounds())
+        view.cacheDisplayInRect_toBitmapImageRep_(view.bounds(), rep)
+        reps.append(rep)
+    bw, bh = bubble.bounds().size
+    width = SIZE + bw + 20
+    img = AppKit.NSImage.alloc().initWithSize_((width * 2, SIZE))
     img.lockFocus()
     for i, bg in enumerate(("#1f2430", "#f4f4f6")):
         _rgb(bg).setFill()
-        AppKit.NSBezierPath.fillRect_(((i * SIZE, 0), (SIZE, SIZE)))
-        rep.drawInRect_(((i * SIZE, 0), (SIZE, SIZE)))
+        AppKit.NSBezierPath.fillRect_(((i * width, 0), (width, SIZE)))
+        reps[0].drawInRect_(((i * width, 0), (SIZE, SIZE)))
+        reps[1].drawInRect_(((i * width + SIZE, (SIZE - bh) / 2), (bw, bh)))
     img.unlockFocus()
     data = AppKit.NSBitmapImageRep.imageRepWithData_(img.TIFFRepresentation()) \
         .representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, {})

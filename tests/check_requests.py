@@ -347,7 +347,8 @@ NEVER_SENT = ("scroll_part", "target_box", "target_visible")
 REWRITTEN = ("target", "drop_target", "text", "shortcut", "app", "folder", "select_start",
              "select_end")  # and every menu_k: their options start with their key
 # L1's Brain rule: what section 5.7 and section 6 say a pass sends of Brain's request
-SPEC_ACT = ("action", "risky", "steps_needed", "get_to", "one_more", "last_step")  # A and A'
+SPEC_ACT = ("teach", "recipe", "action", "risky", "steps_needed", "get_to", "one_more",
+            "last_step")  # A and A'
 SPEC_DROP = {"G": ("steps_already_done_for_this_command", "earlier_commands", "screen",
                    "seen_before", "changes_after_the_last_step", "your_mouse_pointer",
                    "things_on_screen"),
@@ -1783,8 +1784,8 @@ def at_level(p: float, level: float | None) -> float:
 def choice_answer(options: list, pick, level: float | None = None) -> dict:
     if not options:
         return {"type": "choice", "choice": None, "confidence": 0.0, "probabilities": {}}
-    if pick not in options:
-        pick = options[0]
+    if pick not in options:  # (`teach`: the stand-in's user isn't teaching it anything)
+        pick = "none" if {"show", "none"} <= set(options) else options[0]
     sure = SURE if level is None else level
     if len(options) == 1:
         p = 1.0 if level is None else level
@@ -1839,7 +1840,7 @@ def o3_choice(name: str, opts: list, pick) -> dict:
     sharing 0.4."""
     if len(opts) < 2:
         return choice_answer(opts, pick)
-    pick = pick if pick in opts else opts[0]
+    pick = pick if pick in opts else ("none" if name == "teach" else opts[0])
     if name == "action":
         runner = opts[0] if pick != opts[0] else opts[1]
         rest = [o for o in opts if o not in (pick, runner)]

@@ -181,8 +181,8 @@ each with a comment.
 | `overlay.py` | The gold pointer, and the bubble of text by it |
 | `steplog.py` | Saves each command's screenshots and answers in `logs/` |
 | `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_outcome.py`, which checks what happens when a step didn't work; `check_recipes.py`, which checks teaching and recipes; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
-| `tools/record_demo.py` | Records the demo on a real Mac: feeds the spoken lines to the agent as microphone audio, records the screen, checks each scene, adds the captions and the music, and with `--tighten` shortens the still pauses between commands ([more](#the-demo-video)) |
-| `tools/make_music.py`, `tools/add_music.py` | The demo's music, written from scratch for it, and its mix under the voice |
+| `tools/record_demo.py` | Records the demo on a real Mac: feeds the spoken lines to the agent as microphone audio, records the screen, checks each scene, adds the captions, can put music under it, and with `--tighten` shortens the still pauses between commands ([more](#the-demo-video)) |
+| `tools/make_music.py`, `tools/add_music.py` | Music for the demo, written from scratch, and its mix under the voice (the demo in `docs/` has none) |
 | `tools/make_sounds.py`, `sounds/swoosh.wav` | The soft swoosh a command makes when it starts acting, made from filtered noise (nothing recorded) |
 | `tools/make_demo.py` | Made the previous demo, and `docs/one-step.png`, from an offline test run on rendered screens |
 | `docs/demo/voice/` | The demo's spoken lines (text-to-speech clips), and recordings that `check_voice.py` plays |
@@ -747,12 +747,12 @@ agent and Jev's real decisions, in one take. The spoken lines are text-to-speech
 (`docs/demo/voice/<scene>.wav`) fed to the agent as microphone audio, so nothing plays out
 loud. The recorder sets the scene up (a sample document in TextEdit and a private Safari
 window), hides other apps without quitting them, checks each scene's result, and stops at once
-if a page could show something private. Afterwards it adds the captions and the music written
-for the video and, with `--tighten`, cuts the still seconds between commands (never while the
-agent works or its effects still move on screen). It writes `demo.mp4` and
-`demo.gif` to `out/` in its work folder (`/tmp/open-skydive-demo-<time>`, or the folder given
-with `--out`), never over files already there unless you add `--overwrite`; copy them to
-`docs/` yourself. It needs ffmpeg (`brew install ffmpeg`) and takes over the screen for a few
+if a page could show something private. Afterwards it adds the captions, puts music written for
+the video under it and, with `--tighten`, cuts the still seconds between commands (never while the
+agent works or its effects still move on screen). It writes `demo.mp4`, `draft_nomusic.mp4` (the
+same without the music: that is the demo in `docs/`) and `demo.gif` to `out/` in its work folder
+(`/tmp/open-skydive-demo-<time>`, or the folder given with `--out`), never over files already
+there unless you add `--overwrite`; copy them to `docs/` yourself. It needs ffmpeg (`brew install ffmpeg`) and takes over the screen for a few
 minutes, so run it only with nothing private open. With `--stop-early`, a take ends at the first
 scene that fails. Its checks read addresses, titles and the document, not the picture: watch the
 video before using it.

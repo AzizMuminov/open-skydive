@@ -145,10 +145,8 @@ W, BAND, FPS, GIF_W = 1280, 116, 30, 900   # the video: the screen, and a band u
 MP4_LIMIT, GIF_LIMIT = 8_000_000, 3_000_000
 INK, EDGE, TEXT, DIM, GOLD, RED = "#0e1116", "#262b33", "#f3f4f6", "#8b94a1", "#ffd23f", "#f87171"
 LABEL = {
-    "fifo": "Recorded on a real Mac. The spoken commands are text-to-speech clips fed to the "
-            "app as microphone audio.",
-    "speakers": "Recorded on a real Mac. The spoken commands are text-to-speech clips played "
-                "out loud.",
+    "fifo": "Recorded on a real Mac. The voice is text-to-speech.",
+    "speakers": "Recorded on a real Mac. The voice is text-to-speech, played out loud.",
     "selftest": "SELFTEST: a synthetic screen and a fake agent, not a recording. Do not publish.",
 }
 # Pages load, a document is read: a little longer before the next line (the final script)
@@ -162,6 +160,8 @@ TITLE_CARD = ("Open Skydive", "Your Mac, by voice")
 END_CARD = ("Open Skydive", "Open source · runs on a decision model",
             "github.com/AzizMuminov/open-skydive")
 SOFT = "#c9ced6"  # the end card's middle line
+# The agent's gold pointer (overlay.ARROW: its tip at 0,0, y down), clicking on both cards
+ARROW = [(0, 0), (0, 25.5), (6.2, 19.8), (10.6, 29.8), (15.2, 27.8), (10.9, 18.1), (19, 18.1)]
 
 # The video's sound, 48 kHz stereo: the voice as it was fed, the agent's own sounds where it
 # played them, and music made for the video by tools/make_music.py, mixed under them with
@@ -200,12 +200,10 @@ MUSIC_BED_DB = -20.0
 # before the next line (TIGHT_PIXELS or more pixels of the recording, at 1/4 size and grey,
 # moved more than TIGHT_LEVEL from the frame before; a blinking text cursor moves fewer), then
 # goes on TIGHT_PRE s before the next line's clip starts; stretches under TIGHT_MIN s stay. The
-# agent's own times are not touched (nothing is cut between a line and the agent's last action,
-# or while its effects still move on the screen), and the band says so (TIGHT_LABEL)
+# agent's own times are not touched: nothing is cut between a line and the agent's last action,
+# or while its effects still move on the screen
 TIGHT_KEEP, TIGHT_PRE, TIGHT_MIN = 1.1, 0.4, 0.3
 TIGHT_LEVEL, TIGHT_PIXELS = 24, 20
-# (it fits the band after LABEL["fifo"] unshrunk: the selftest checks)
-TIGHT_LABEL = "Pauses between commands are shortened; every action plays at real speed."
 OUT_FILES = ("demo.mp4", "draft_nomusic.mp4", "demo.gif", os.path.join("demo", "timings.json"))
 # A step: an action the agent did, from its own "    -> result" lines; these did nothing
 NOT_DONE = ("waiting", "cancelled", "canceled", "dropped", "stopped", "failed", "interrupted")
@@ -4043,6 +4041,22 @@ class Canvas:
         CoreText.CTLineDraw(line, self.ctx)
         return w
 
+    def pointer(self, x, y, scale) -> None:
+        """The gold pointer (ARROW) with its tip at (x, y), and the ring of its click."""
+        Q, ctx, r = self.Q, self.ctx, 8.5 * scale
+        Q.CGContextSetLineWidth(ctx, 1.1 * scale)
+        Q.CGContextSetStrokeColorWithColor(ctx, rgb(GOLD, 0.6))
+        Q.CGContextStrokeEllipseInRect(ctx, Q.CGRectMake(x - r, self.h - y - r, 2 * r, 2 * r))
+        points = [(x + a * scale, self.h - y - b * scale) for a, b in ARROW]
+        Q.CGContextMoveToPoint(ctx, *points[0])
+        for p in points[1:]:
+            Q.CGContextAddLineToPoint(ctx, *p)
+        Q.CGContextClosePath(ctx)
+        Q.CGContextSetLineJoin(ctx, Q.kCGLineJoinRound)
+        Q.CGContextSetFillColorWithColor(ctx, rgb(GOLD))
+        Q.CGContextSetStrokeColorWithColor(ctx, rgb("#4a3000"))
+        Q.CGContextDrawPath(ctx, Q.kCGPathFillStroke)
+
     def png(self, path: str) -> None:
         import Foundation
         Q = self.Q
@@ -4127,7 +4141,8 @@ def band_pngs(scenes: list[dict], label: str, folder: str, duration: float) -> l
 
 def card_pngs(folder: str, h: int) -> tuple[str, str]:
     """The title card and the end card, the size of the video's frames (W x h): the band's INK,
-    the name, a short GOLD rule and their lines (TITLE_CARD, END_CARD)."""
+    the name, a short GOLD rule and their lines (TITLE_CARD, END_CARD), and the gold pointer
+    clicking the name, then the address."""
     os.makedirs(folder, exist_ok=True)
     paths = []
     for name in ("title", "end"):
@@ -4135,18 +4150,20 @@ def card_pngs(folder: str, h: int) -> tuple[str, str]:
         cv.rect(0, 0, W, h, INK)
         if name == "title":
             y = h / 2 - 110
-            cv.text(TITLE_CARD[0], W / 2, y, 96, TEXT, "bold", max_w=W - 120, align="center")
+            w = cv.text(TITLE_CARD[0], W / 2, y, 96, TEXT, "bold", max_w=W - 120, align="center")
             cv.rect((W - 80) / 2, y + 132, 80, 5, GOLD)
             cv.text(TITLE_CARD[1], W / 2, y + 160, 44, GOLD, "medium", max_w=W - 120,
                     align="center")
+            cv.pointer(W / 2 + w / 2 + 4, y + 78, 2.7)
         else:
             y = h / 2 - 130
             cv.text(END_CARD[0], W / 2, y, 84, TEXT, "bold", max_w=W - 120, align="center")
             cv.rect((W - 80) / 2, y + 118, 80, 5, GOLD)
             cv.text(END_CARD[1], W / 2, y + 146, 34, SOFT, "medium", max_w=W - 120,
                     align="center")
-            cv.text(END_CARD[2], W / 2, y + 206, 34, GOLD, "semibold", max_w=W - 120,
-                    align="center")
+            w = cv.text(END_CARD[2], W / 2, y + 206, 34, GOLD, "semibold", max_w=W - 120,
+                        align="center")
+            cv.pointer(W / 2 + w / 2 + 2, y + 232, 1.9)
         path = os.path.join(folder, name + ".png")
         cv.png(path)
         paths.append(path)
@@ -4579,8 +4596,8 @@ def tighten_work(work: str, run: dict, keep: float = TIGHT_KEEP,
                  pre: float = TIGHT_PRE) -> tuple[str, dict]:
     """--tighten: a new work folder beside `work` (WORK-tight) with the screen recording less
     the still stretches between the scenes (idle_cuts; nothing moved in them, so the frames on
-    both sides of a cut are alike), its run.json on the new recording's clock (tightened_run),
-    the band's label saying so (TIGHT_LABEL), and the clips. Returns (folder, run)."""
+    both sides of a cut are alike), its run.json on the new recording's clock (tightened_run)
+    and the clips. Returns (folder, run)."""
     say("Finding the still seconds between the scenes...")
     changes = screen_changes(work, run)
     rec = run["recording"]
@@ -4614,7 +4631,6 @@ def tighten_work(work: str, run: dict, keep: float = TIGHT_KEEP,
         raise RuntimeError("the shortened screen recording has no frames")
     t["recording"].update(first=first, last=round(first + pts[-1] - pts[0], 3),
                           frames=len(pts))
-    t["label"] = run["label"].rstrip() + " " + TIGHT_LABEL
     t["tightened"] = {"from": os.path.basename(work.rstrip(os.sep)), "keep_s": keep,
                       "pre_s": pre, "least_s": TIGHT_MIN, "level": TIGHT_LEVEL,
                       "pixels": TIGHT_PIXELS, "removed_s": round(removed, 3),
@@ -5567,7 +5583,7 @@ def report(t: dict, out: str, work: str) -> None:
     tight = t.get("tightened")
     if tight:
         say(f"  {tight['removed_s']:.1f} s of still screen cut between the scenes "
-            f"({len(tight['cuts_in_recording_s'])} places; the band says so)")
+            f"({len(tight['cuts_in_recording_s'])} places)")
     for w in snd.get("warnings") or []:
         say(f"  sound: {w}")
     g = t["gif"]
@@ -6472,10 +6488,10 @@ def selftest_tighten(root: str, res: Results) -> None:
                 near(addr, 4.6 - removed, 0.01) and t["recording"]["frames"] == len(out_pts) and
                 near(t["recording"]["last"] - t["recording"]["first"],
                      out_pts[-1] - out_pts[0], 1e-3) and
-                t["label"].endswith(" " + TIGHT_LABEL) and t["tightened"]["from"] == "tighten",
+                t["label"] == run["label"] and t["tightened"]["from"] == "tighten",
                 "--tighten on a made-up recording: the still seconds between the scenes are gone, "
                 "the frames that move are all kept, no jump at the cut, the scenes on the new "
-                "clock, and the band says so",
+                "clock",
                 f"cut {rel} s (recording); {len(pts)} → {len(out_pts)} frames "
                 f"(expected {len(kept)}); white-square frames {box(f_in)} → {box(f_out)}; "
                 f"largest frame step {float(steps.max()) * 1000:.0f} ms; change at the cut "
@@ -6490,12 +6506,11 @@ def selftest_tighten(root: str, res: Results) -> None:
         res.add(False, "--tighten on a made-up recording", f"failed: {e}")
     a = build_parser().parse_args(["--remake", "x"])
     cv = Canvas(W, BAND)
-    w_lab = max(cv.width(LABEL[m] + " " + TIGHT_LABEL, LABEL_POS["size"])
-                for m in ("fifo", "speakers"))
+    w_lab = max(cv.width(LABEL[m], LABEL_POS["size"]) for m in ("fifo", "speakers"))
     res.add(a.agent_sounds is False and a.tighten is False and a.music_db == MUSIC_BED_DB == -20.0
             and w_lab <= W - 72,
             "the video's defaults: the agent's sounds left out, the music 20 dB under the voice, "
-            "no cuts unless --tighten; the label with the cuts' note fits the band unshrunk",
+            "no cuts unless --tighten; the label fits the band unshrunk",
             f"label {w_lab:.0f} of {W - 72} px")
 
 
@@ -8165,7 +8180,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="cut the still seconds between the scenes: after each scene, keep "
                         f"{TIGHT_KEEP:g} s from the screen's last change, then go on "
                         f"{TIGHT_PRE:g} s before the next line (into a new work folder beside "
-                        "the recording's, WORK-tight; the band says so). With --remake, or "
+                        "the recording's, WORK-tight). With --remake, or "
                         "after recording")
     p.add_argument("--alt", action="append", default=[], metavar="SCENE",
                    help="use the scene's fallback line instead of its main line, without "
@@ -8248,6 +8263,8 @@ def main() -> int:
             say(f"\nCutting the pauses failed: {outputs_error(e)}")
             return 2
         run["allowed_windows"] = list(args.allow_window)
+        if not run.get("selftest"):  # what the band says today, not when it was recorded
+            run["label"] = LABEL.get(run.get("mode"), run["label"])
         out = prepare_out(args.out or os.path.join(work, "out"), args.overwrite)
         try:
             t = make_outputs(work, run, out, args.gif_scenes.split(","), args.lead, args.tail,

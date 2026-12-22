@@ -743,7 +743,7 @@ loud. The recorder sets the scene up (a sample document in TextEdit and a privat
 window), hides other apps without quitting them, checks each scene's result, and stops at once
 if a page could show something private. Afterwards it adds the captions and the music written
 for the video and, with `--tighten`, cuts the still seconds between commands (never while the
-agent works or its effects still move on screen; the video says so). It writes `demo.mp4` and
+agent works or its effects still move on screen). It writes `demo.mp4` and
 `demo.gif` to `out/` in its work folder (`/tmp/open-skydive-demo-<time>`, or the folder given
 with `--out`), never over files already there unless you add `--overwrite`; copy them to
 `docs/` yourself. It needs ffmpeg (`brew install ffmpeg`) and takes over the screen for a few

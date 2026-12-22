@@ -8,6 +8,10 @@
 </p>
 
 <p align="center">
+  <sub>An independent project, not affiliated with OpenAI or its Skydive.</sub>
+</p>
+
+<p align="center">
   <img alt="macOS on Apple silicon" src="https://img.shields.io/badge/macOS-Apple_silicon-000000?logo=apple&logoColor=white">
   <img alt="Python 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white">
 </p>
@@ -21,8 +25,8 @@
 <p align="center">
   <a href="docs/demo.mp4"><img src="docs/demo.gif" alt="Open Skydive on a real Mac: asked by voice, it opens Apollo 11 on Wikipedia, then copies just the mission dates into TextEdit" width="640"></a>
   <br>
-  <sub>A real Mac, actions at real speed. Commands spoken by text-to-speech, pauses between them
-  shortened. <a href="docs/demo.mp4">Video with sound</a> (64 s).</sub>
+  <sub>Recorded on a real Mac. The voice is text-to-speech.
+  <a href="docs/demo.mp4">Video with sound</a> (64 s).</sub>
 </p>
 
 - **Fast:** it starts acting 0.5 to 1.1 s after you stop talking.

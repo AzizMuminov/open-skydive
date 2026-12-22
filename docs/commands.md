@@ -72,7 +72,7 @@ for each.
 | You say | What happens |
 |---|---|
 | "type hello world", "write call the dentist on monday" | Types the words where the cursor is |
-| "select the second paragraph" | Drags across the paragraph to select it |
+| "select the second paragraph" | Selects it: a triple-click in a browser, a drag in other apps |
 | "copy the second paragraph" | Selects it, then ⌘C |
 | "select everything and copy it" | ⌘A, then ⌘C |
 | "copy the address", on a page that says "Juliana's Pizza is located at 19 Old Fulton St, Brooklyn, NY 11201 (in DUMBO…)" | Drags across only "19 Old Fulton St, Brooklyn, NY 11201", then ⌘C |

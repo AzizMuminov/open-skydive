@@ -2235,6 +2235,8 @@ def plan_for(seq: list, n: int, body: dict) -> Plan:
             if name.startswith("menu_") and name not in ch and "none" in options(qs, name):
                 ch[name] = "none"
     ch.setdefault("scroll_direction", "none")
+    ch.setdefault("select_place", "none")  # what it selects is named by its line
+    ch.setdefault("select_sentence", "none")
     if p.box is not None:  # the thing it acts on is on this screen
         p.nouls.setdefault("target_visible", YES_P)
     return p
@@ -3079,7 +3081,8 @@ L4_READERS = {
     "last_step": "finishes", "command_done": "run",
     "target": "support plan locate scroll leans_to run", "drop_target": "drag_from support plan",
     "at_pointer": "plan", "select_from": "support plan picked_line", "select_to": "support plan picked_line",
-    "select_part": "support plan picked_line", "text": "support best_sum plan then_step",
+    "select_part": "support plan picked_line", "select_place": "by_place", "select_sentence": "plan",
+    "text": "support best_sum plan then_step",
     "browser": "support best_sum plan then_step",
     "menu_*": "support menu_choice action_probs then_step",
     "shortcut": "support action_probs gets_there then_step", "times": "times",
@@ -3421,8 +3424,8 @@ PLAN_READS = {
     "right_click": ("target", "target_box", "target_visible"),
     "move_mouse": ("target", "target_box", "target_visible"),
     "drag": ("target", "drop_target", "at_pointer", "target_box", "target_visible"),
-    "select_text": ("select_from", "select_to", "select_part", "target", "target_box",
-                    "target_visible"),
+    "select_text": ("select_from", "select_to", "select_part", "select_place",
+                    "select_sentence", "target", "target_box", "target_visible"),
     "scroll": ("scroll_direction", "scroll_amount", "times", "target", "at_pointer",
                "target_box", "target_visible"),
     "nudge_mouse": ("scroll_direction", "times", "target_box", "target_visible"),
@@ -3455,6 +3458,8 @@ def l3p_request(rng: random.Random, agent, mac, kind: str) -> tuple:
     names = {"target": [f"thing {i}" for i in range(rng.choice((3, 30)))] + [agent.HERE],
              "drop_target": [f"thing {i}" for i in range(10)], "select_from": ["a", "b", "c"],
              "select_to": ["x", "y", "z"], "select_part": ["word", "line", "all"],
+             "select_place": ["the first paragraph", "the last paragraph"],
+             "select_sentence": ["the first sentence", "the last sentence"],
              "text": ["hello", "2+2=", "100/4"], "browser": ["Safari", "Chrome"],
              "app": ["Notes", "Mail", "Safari"], "folder": ["Desktop", "Downloads"],
              "scroll_direction": ["up", "down", "left", "right"], "scroll_amount": ["1", "2", "3"],

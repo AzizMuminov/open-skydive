@@ -53,9 +53,13 @@ flowchart TD
    line (an address inside a sentence), one more short request, without the screenshot, asks
    where those words start and end in the text read on screen, over several lines if need be
    (a sentence). The drag then starts on the first letter's left edge, as a press beside a line
-   can land outside its paragraph, and ends just after the last letter, never on a button. A whole line
-   that stands alone in a browser, whose drag would start at the page's left edge (where
-   YouTube opens its side menu), is selected with a triple-click on it instead.
+   can land outside its paragraph, and ends just after the last letter, never on a button. In a
+   browser a whole paragraph is selected with a triple-click, which takes all of it, also what is
+   below the window's edge; so is a whole line that stands alone, when its drag would start at the
+   page's left edge (where YouTube opens its side menu). When you name a paragraph or a sentence
+   by its place ("the second paragraph", "the last sentence"), the model says which place your
+   words name, and where the lines are says which paragraph that is: they are counted in the main
+   text, the column with the most running text, without menus, lists and the note above an article.
 4. **Acting, mouse first.** Tabs, buttons (a video player's too), links, files and fields are
    clicked, a link on its title, with the gold
    pointer gliding there first. An app's own commands are picked from its menus: the gold
@@ -142,6 +146,8 @@ levels are described. `box` is a place in a picture. These are the main question
 | `target` | choice | Which thing on screen to click, drag, select or move to, by name (up to 253), or the spot under the pointer. Asked in every request: when the model is sure, no screenshot is needed |
 | `select_from`, `select_to` | choice | Where a text selection starts and ends, by the lines of text on screen |
 | `select_part` | noul | The selection is only some words of a line or paragraph (a name, a date, a place), not whole lines |
+| `select_place` | choice | Which paragraph you name by its place ("the second paragraph"), or that it is a sentence. Asked, like the next one, when there is running text on screen |
+| `select_sentence` | choice | Which whole sentence you name by its place ("the last sentence") |
 | `system_key` | choice | Which media key: volume up or down, mute, play or pause, next or previous track |
 | `times` | choice | How many times to press the key, scroll or nudge: 1 to 10 |
 | `scroll_direction` | choice | Which way to scroll, or to nudge the pointer |

@@ -24,6 +24,12 @@ opens there) is a triple-click on a word near its middle, off links and the edge
 app, away from the edge, for some words, in a block of lines, or with no word to click, the
 drag (triples).
 
+And paragraphs and sentences named by their place, on a made-up article with a note above it, a
+list and a table, its lines read as high as they really are (15 to 37 points in one paragraph):
+which lines are one paragraph, which of them are the main text, which one "the second
+paragraph" is, and where the text that words are picked from has a new line; a whole paragraph is a triple-click in a browser and a drag elsewhere, and "the
+second sentence" is looked for from the main text's first line on (places).
+
     .venv/bin/python tests/check_select.py             # the counts, the failures
     .venv/bin/python tests/check_select.py --verbose   # and each miss
 """
@@ -293,6 +299,122 @@ def triples(count: collections.Counter, misses: list) -> None:
             misses.append(f"triple: {name}: wants a {want}, {why}")
 
 
+def article() -> dict[str, list]:
+    """A made-up article as text recognition reads one: its parts, each a list of lines. A line
+    with raised [5]s reads up to twice as high as its neighbours, a short one without tall
+    letters lower; the steps between the lines are even."""
+    def part(left: float, y: float, step: float, *rows: tuple) -> list:
+        return [tline(text, left / TW, (y + i * step - high / 2) / TH, (left + 7.2 * len(text)) / TW,
+                      (y + i * step + high / 2) / TH) for i, (text, high) in enumerate(rows)]
+    return {
+        "title": part(262.7, 227, 0, ("Point Lighthouse", 32.6)),
+        "tabs": part(264.9, 260, 0, ("Article Talk", 12.8)),
+        "from": part(264.9, 298, 0, ("From the open encyclopedia of lighthouses", 15.2)),
+        "note": part(290.6, 340, 25.6, ("This article is about the lighthouse on the cape. For the village", 19.2),
+                     ("near it, see Point (village).", 19.2)),
+        "first": part(262.8, 400, 25.6,
+                      ("Point Lighthouse stands on the northern cape of the island and has", 15.0),
+                      ("guided ships since 1874.[1] It was built of grey granite in two years", 21.5),
+                      ("by a crew of forty.[2][3] Its lamp is seen from thirty kilometres away", 36.8),
+                      ("on clear nights.[4]", 19.2)),
+        "second": part(262.8, 518, 25.6,
+                       ("The keepers lived in the tower until 1962, when the lamp was made to", 23.7),
+                       ("run by itself. Their rooms are now a museum, with the old lens and the", 23.5),
+                       ("logs.", 15.3)),
+        "list": part(276.0, 610, 0, ("• The ferry leaves the harbour every hour in the summer and twice", 17.1))
+        + part(290.0, 635.6, 0, ("a day in the winter, unless the sea is too rough for it to land.", 17.1)),
+        "third": part(262.8, 676, 0, ("The museum is open from May to September.", 17.2)),
+        "table": part(1010.0, 400, 25.6, ("Height", 15.0), ("Built", 14.9), ("First lit", 15.1), ("Range", 14.8))}
+
+
+def places(count: collections.Counter, misses: list) -> None:
+    """Paragraphs and sentences the user names by their place in the text."""
+    def check(name: str, ok: bool, why="") -> None:
+        count["places: ok" if ok else "places: wrong"] += 1
+        if not ok:
+            misses.append(f"places: {name}: {why}")
+    parts = article()
+
+    def shot(app="Safari", elements=()):
+        return mac.Shot(None, "", TW, TH, (0, 0, TW, TH), [x for p in parts.values() for x in p],
+                        list(elements), app=app, window=(0.1, 0.03, 0.9, 1.0))
+
+    def starts(lines) -> list:
+        return [x.text[:20] for x in lines]
+    blocks = {b[0].text: b for b in agent.paragraphs(shot().lines)}
+    for name in ("first", "second", "note"):
+        got = blocks.get(parts[name][0].text, [])
+        check(f"the lines of the {name}", got == parts[name], starts(got))
+    check("the title alone", parts["title"][0].text not in blocks, blocks.keys())
+    main = [t.line for t in agent.main_text(shot())]
+    check("the main text", main == [parts[k][0] for k in ("first", "second", "third")], starts(main))
+    page = agent.running_text(shot().lines[:-4])  # all but the table: the text the words are picked from
+    check("a title on a line of its own", page.startswith("Point Lighthouse\nArticle Talk\nFrom the open"), page[:80])
+    check("the sentences run together", all(x in page for x in (
+        "granite in two years by a crew", "seen from thirty kilometres away on clear", "lens and the logs. ")), page)
+    plan = [tline(t, 40.6 / TW, (158 + 38 * i) / TH, (40.6 + 15 * len(t)) / TW, (186 + 38 * i) / TH) for i, t in enumerate(
+        ("Pizza night", "Saturday at 7, four of us, and Sam brings the drinks and the", "ice cream"))]
+    check("a title as big as its text", agent.running_text(plan) == f"{plan[0].text}\n{plan[1].text} {plan[2].text}",
+          agent.running_text(plan))
+    check("no main text in a list", agent.main_text(mac.Shot(
+        None, "", TW, TH, (0, 0, TW, TH), parts["title"] + parts["list"] + parts["table"])) == [], "some")
+
+    def ans(place: str, sure: float, part=0.0, sentence="none", own="note") -> dict:
+        """The model's answers: the place the user's words name, and its own pick of the line."""
+        name = max((bool(t.last), n) for n, t in agent.targets(shot()).items() if t.line is parts[own][0])[1]
+
+        def choice(x: str, p: float) -> dict:
+            return {"type": "choice", "choice": x, "confidence": p, "probabilities": {x: p}}
+        return {"select_from": choice(name, 0.8), "select_to": choice(name, 0.8),
+                "select_part": {"type": "noul", "noul": part}, "select_place": choice(place, sure),
+                "select_sentence": choice(sentence, 0.9)}
+    link = mac.Element("link", "", 262 / TW, 505 / TH, 560 / TW, 531 / TH)
+    for name, screen, a, want in (  # want: the part selected whole, or the lines the words are in
+            ("the second paragraph", shot(), ans("the second paragraph", 0.9), ("triple", "second")),
+            ("the second paragraph, its middle a link", shot(elements=[link]), ans("the second paragraph", 0.9),
+             ("triple", "second")),
+            ("the second paragraph, in TextEdit", shot(app="TextEdit"), ans("the second paragraph", 0.9),
+             ("drag", "second")),
+            ("the first paragraph", shot(), ans("the first paragraph", 0.9), ("triple", "first")),
+            ("the last paragraph, one line", shot(), ans("the last paragraph", 0.9), ("drag", "third")),
+            ("not sure of the place: the model's own pick", shot(), ans("the second paragraph", 0.5), ("triple", "note")),
+            ("a place that isn't there: its own pick", shot(), ans("the fifth paragraph", 0.9, own="first"),
+             ("triple", "first")),
+            ("no place named: its own pick", shot(), ans("none", 0.9, own="second"), ("triple", "second")),
+            ("the second sentence", shot(), ans(agent.A_SENTENCE, 0.9, 0.9, "the second sentence"),
+             ("words", ["first", "second"], "the second sentence")),
+            ("the second sentence, though not called some words", shot(),
+             ans(agent.A_SENTENCE, 0.9, 0.0, "the second sentence"), ("words", ["first", "second"], "the second sentence")),
+            ("the last sentence of the first paragraph", shot(), ans("the first paragraph", 0.9, 0.9, "the last sentence"),
+             ("words", ["first"], "the last sentence")),
+            ("a name in the second paragraph", shot(), ans("the second paragraph", 0.9, 0.9, "only some words of a sentence"),
+             ("words", ["second"], None))):
+        brain, asked = agent.Brain.__new__(agent.Brain), []
+        brain.mac = Recorder()
+        brain.pick_words = lambda command, steps, shot, rows, starts, ends, marks: asked.append(
+            (rows, marks.get("sentence")))
+        do, _, marks, desc = brain.plan("select_text", a, "Copy it", [], screen)
+        do()
+        did = brain.mac.did[0]
+        if want[0] == "words":
+            rows = [x for k in want[1] for x in parts[k]]
+            got = asked[0][0] if asked else []
+            ok = bool(asked) and got[:len(rows)] == rows[:len(got)] and asked[0][1] == want[2] \
+                and got[0] is rows[0] and (len(want[1]) > 1 or got == rows)
+            check(name, ok, (starts(got), asked and asked[0][1]))
+            continue
+        lines = parts[want[1]]
+        if want[0] == "triple":
+            x, y = did[2] if did[0] == "click" else (0, 0)
+            ok = did[:2] == ("click", 3) and lines[0].top <= y <= lines[0].bottom \
+                and any(wl < x < wr for _, wl, wr in lines[0].words) \
+                and not any(e.left <= x <= e.right and e.top <= y <= e.bottom for e in screen.elements)
+        else:
+            ok = did[0] == "drag" and abs(did[1][1] - lines[0].center[1]) < 0.01 \
+                and abs(did[2][1] - lines[-1].center[1]) < 0.01
+        check(name, ok and not asked, (did, desc))
+
+
 def brackets(count: collections.Counter, misses: list) -> None:
     """agent.no_half_brackets: a picked span never keeps one bracket of a pair without the other."""
     for lines, start, end, want in (
@@ -328,7 +450,7 @@ def snippets(count: collections.Counter, misses: list) -> None:
     """agent._pick_words with a stand-in for Jev: a start and an end that don't go together are
     settled by its choice among whole selections; when that request fails, the likeliest stays."""
     text = ["see Apollo 11 (disambiguation).", "Apollo 11 (July 16-24, 1969) was the American"]
-    rows = [SimpleNamespace(text=t, words=[(w, 0.0, 0.0) for w in t.split()]) for t in text]
+    rows = [tline(t, 0.1, 0.1 + 0.03 * i, 0.1 + 0.006 * len(t), 0.12 + 0.03 * i) for i, t in enumerate(text)]
     starts, ends = agent.word_marks(rows)
 
     def label(marks: dict, *mark) -> str:
@@ -452,6 +574,7 @@ def main() -> int:
                     misses.append(f"{kind}: {font} {size} {text!r} at {text[:got]!r}|")
         chips(font, size, aspect, count, misses)
     triples(count, misses)
+    places(count, misses)
     brackets(count, misses)
     snippets(count, misses)
     T = {"Apollo 11 - YouTube (tab)": agent.Target("t", "tab", (0.5, 0.08, 0.9, 0.12)),

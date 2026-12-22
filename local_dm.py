@@ -50,7 +50,8 @@ PAIR = ("action", "risky")   # always in one pass: never an action without its r
 MENUS = "menu_*"             # every asked menu_k
 DETAILS = {"click": ("target",), "double_click": ("target",), "right_click": ("target",),
            "move_mouse": ("target",), "drag": ("target", "drop_target", "at_pointer"),
-           "select_text": ("select_from", "select_to", "select_part", "target"),
+           "select_text": ("select_from", "select_to", "select_part", "select_place",
+                           "select_sentence", "target"),
            "type_text": ("text", "browser"), "go_to_website": ("text", "browser"),
            "web_search": ("text", "browser"), "calculate": ("text",),
            "menu_command": (MENUS,), "shortcut": ("shortcut", "times"),
@@ -878,12 +879,16 @@ class Plan:
         self.moving = sum(hi.values()) >= R.GO_FIRST  # away() may return ways
         receivers = {R.GET_THERE[w][0] for w in hi} if self.moving else set()
         moved = sum(r.get(x, 0.0) for x in R.ACTING) if self.moving else 0.0
+        # selecting words first gets its part of that share too, but for typing's (action_probs)
+        words = g.get("select_text_then_key", 0.0) if self.moving else 0.0
+        part = (moved - r.get("type_text", 0.0)) * words / (R.GO_FIRST + words)
         total = sum(r.values())
         alive = total - r.get("shortcut", 0.0) - r.get("system_key", 0.0)
         k = total / alive if alive > 1e-9 else math.inf  # the dead-key rescale, at most
         self.ub = {}
-        for x in set(r) | receivers:
-            share = r.get(x, 0.0) + (moved if x in receivers else 0.0)
+        for x in set(r) | receivers | ({"select_text"} if part > 0 else set()):
+            share = (r.get(x, 0.0) + (moved if x in receivers else 0.0)
+                     + (part if x == "select_text" else 0.0))
             self.ub[x] = share * k if share > 0 else 0.0
         floor = max(0.05, R.ALT_SHARE * max(self.ub.values(), default=0.0))
         acts = {x for x, u in self.ub.items() if u > 0 and u >= floor}

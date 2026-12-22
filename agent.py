@@ -50,6 +50,7 @@ import difflib
 import json
 import os
 import re
+import statistics
 import threading
 import time
 import urllib.parse
@@ -155,7 +156,8 @@ DIMMED = "dimmed now: it works once what it acts on is selected or open"
 # keys, listed for that answer; the first one listed takes over the steps that would act too
 # early (ACTING; typing only when it gets there by a click, as dictation is typed where the
 # cursor is). Selecting text first is left to the action question, which picks it by itself
-# (heading styles and Calculator's display need no selection).
+# (heading styles and Calculator's display need no selection), unless Jev is torn between that
+# and another first step: then each gets its part of the share (action_probs).
 GO_FIRST = 0.5       # Jev this sure that a first step has to get there
 GET_THERE = {"go_to_tab_then_key": ("click",),
              "switch_app_then_act": ("open_app",),
@@ -180,12 +182,15 @@ GET_TO = {
                           "while another tab is in front)",
     "switch_app_then_act": "first switch to the open app the user named, then quit, hide, "
                            "minimize or close it, or make or write something in it ('quit "
-                           "Music', 'minimize Mail' while another app is in front)",
+                           "Music', 'minimize Mail' while another app is in front). Not to put "
+                           "something from the app in front into another one ('copy the first "
+                           "line into Notes'): it is selected and copied before switching",
     "click_item_then_key": "first click a file, folder or item, then a menu command or key acts "
                            "on it ('rename the photo')",
     "select_text_then_key": "first select words or a paragraph, then a menu command or key acts "
-                            "on them ('bold the heading'); not for heading or list styles, or "
-                            "Calculator's display",
+                            "on them ('bold the heading', 'copy the first line into Notes': "
+                            "selected where it is, then copied); not for heading or list "
+                            "styles, or Calculator's display",
     "click_field_then_type": "first click a field, search box or the address bar, then type or "
                              "press keys in it ('search Amazon for socks')",
 }
@@ -197,7 +202,9 @@ ACTIONS = {
                 "user names an app that isn't in front to quit, hide, minimize or close it: "
                 "'quit Preview' while Safari is in front opens Preview, then quits it. Not for "
                 "hiding, quitting or closing the app in front. Not for a website named like "
-                "an app ('open YouTube', 'open Gmail'): that is go_to_website",
+                "an app ('open YouTube', 'open Gmail'): that is go_to_website. Not first when "
+                "something from the app in front goes into another app ('copy the title into "
+                "Notes'): select it and copy it, then open that app",
     "open_folder": "open a usual folder in Finder: Desktop, Documents, Downloads, Home, "
                    "Applications, Pictures, Music, Movies, iCloud Drive or Trash",
     "go_to_website": "open a website or web address in one step (it types the address "
@@ -269,7 +276,8 @@ ACTIONS = {
     "scroll": "scroll up, down, left or right: 'scroll down', 'scroll up a bit', 'show more of "
               "the page'",
     "select_text": "select (highlight) text on `screen` that the user names or describes: "
-                   "'select the fourth paragraph', 'copy the title' (select it first), also "
+                   "'select the fourth paragraph', 'copy the title' and 'copy the title into "
+                   "Notes' (select it first, where it is now), also "
                    "words that are a link, to copy them (clicking would open the link). "
                    "Headings, lists and other paragraph styles apply where the cursor is, "
                    "without selecting",
@@ -825,6 +833,20 @@ def span_rows(lines: list, l0, l1, before: int = 1, after: int = 4) -> list:
     return col[first:i1 + 1 + after]
 
 
+def running_text(rows: list) -> str:
+    """The text of these lines, run together, as a sentence goes on from line to line (as separate
+    lines, the first line was taken for the first sentence). A new line only after one that is
+    complete without a full stop, as a title is ('Pizza night'): it isn't in one block with the
+    next (paragraphs), or the next one's first word would still have fitted on it."""
+    text, blocks = rows[0].text, paragraphs(rows)
+    for t, n in zip(rows, rows[1:]):
+        block = next((b for b in blocks if any(x is t for x in b) and any(x is n for x in b)), None)
+        _, left, right = row_words(n)[0]
+        on = block and t.right + 1.2 * (right - left) > max(x.right for x in block)
+        text += (" " if on or SENTENCE_END.search(t.text) else "\n") + n.text
+    return text
+
+
 def word_marks(rows: list, context: int = 8) -> tuple[dict, dict]:
     """Where a selection of some words of these lines (in reading order) can start and end:
     before each word (and before its letters, when punctuation comes first), after each word
@@ -997,49 +1019,75 @@ def in_window(shot, p: tuple, left: float, right: float, y: float) -> tuple:
 
 
 def paragraphs(lines: list) -> list[list]:
-    """Lines of text that form one block: the same left edge, each just under the last."""
+    """Lines of text that form one block: the same left edge, each just under the last. How high
+    a line reads depends on what is written in it (15 to 37 points in one paragraph of a web
+    page, with its raised [5]s), so the step to the next line, from middle to middle, is measured
+    against the usual height of the lines of about that size at that left edge."""
     rows = sorted(lines, key=lambda t: (t.top, t.left))
+    high = [max(t.bottom - t.top, 1e-6) for t in rows]
+    usual = [statistics.median(k for u, k in zip(rows, high)
+                               if abs(u.left - t.left) < 0.006 and 0.7 < k / h < 1.4)
+             for t, h in zip(rows, high)]
+
+    def alike(i: int, j: int, h: float) -> bool:
+        """The same size of writing: as high as the line above or as the lines above usually are
+        (h), or, in long lines, letters as wide. A short last line under a long one ('Earth.')
+        is lower or, with a raised [5], higher."""
+        a, b, tall = rows[i], rows[j], (high[j] / high[i], high[j] / h)
+        if any(0.7 < x < 1.4 for x in tall):
+            return True
+        if min(len(a.text), len(b.text)) >= 25:
+            return 0.8 < (b.right - b.left) / len(b.text) * len(a.text) / (a.right - a.left) < 1.25
+        return len(a.text) >= 25 and 0.6 < tall[1] < 1.7
     blocks, used = [], set()
     for i, first in enumerate(rows):
         if i in used:
             continue
-        block, cur = [first], first
+        block, cur, at, highs = [first], first, i, [high[i]]
         for j in range(i + 1, len(rows)):
-            n, h = rows[j], cur.bottom - cur.top
-            if n.top - cur.bottom > 0.6 * h:
+            n = rows[j]
+            if n.top - cur.bottom > max(1.2 * usual[at], 0.6 * high[at]):
                 break  # rows are sorted by top: everything after is further down
-            if j not in used and abs(n.left - cur.left) < 0.006 and n.top > cur.top + 0.5 * h \
-                    and 0.7 < (n.bottom - n.top) / max(h, 1e-6) < 1.4:
+            near = (n.top - cur.bottom <= 0.6 * high[at]
+                    or n.center[1] - cur.center[1] <= 1.7 * min(usual[at], usual[j]))
+            if j not in used and near and abs(n.left - cur.left) < 0.006 \
+                    and n.top > cur.top + 0.5 * high[at] and alike(at, j, statistics.median(highs)):
                 block.append(n)
+                highs.append(high[j])
                 used.add(j)
-                cur = n
+                cur, at = n, j
         if len(block) > 1:
             blocks.append(block)
     return blocks
 
 
+SENTENCE_END = re.compile(r"[.!?][\W\d]*$")  # also before a quote mark or a [5]
 EDGE_PT = 40.0  # a web page's left-edge zone, in points from the window's left edge
 
 
-def triple_point(shot, lines: list, t, p: tuple) -> tuple | None:
+def triple_point(shot, lines: list, t, p: tuple, paragraph: bool = False) -> tuple | None:
     """Where a triple-click selects line t whole, instead of a drag pressed at p: in a browser,
     when p is within EDGE_PT of the window's left edge (a drag that starts at a page's left
     edge can open a swipe-in menu, as YouTube's does, instead of selecting) and t is a block of
-    its own (paragraphs: a triple-click selects the paragraph under the point). On a word near
-    the line's middle, inside the window, past that zone and off any link or button (a click
-    there would follow it). ((x, y), word), or None: the drag as before."""
+    its own (paragraphs: a triple-click selects the paragraph under the point). Or the whole
+    `paragraph` that begins with line t, wherever it is: the page knows best where it begins
+    and ends, also below the window's edge. On a word near the line's middle, inside the window,
+    past that zone and off any link or button (a click there would follow it), nor on blue
+    writing (a link that Accessibility left out). ((x, y), word), or None: the drag as before."""
     w, pts = getattr(shot, "window", None), (getattr(shot, "bounds", None) or (0, 0, 0, 0))[2]
     if shot.app not in mac_actions.BROWSERS or not w or not pts:
         return None
     edge = w[0] + EDGE_PT / pts
-    if not w[0] <= p[0] <= edge or any(x is t for b in paragraphs(lines) for x in b):
+    if not paragraph and (not w[0] <= p[0] <= edge
+                          or any(x is t for b in paragraphs(lines) for x in b)):
         return None
     y, mid = t.center[1], t.center[0]
     for word, wl, wr in sorted(row_words(t), key=lambda x: abs((x[1] + x[2]) / 2 - mid)):
         x = (wl + wr) / 2
         if edge < x < w[2] and w[1] <= y <= w[3] and not any(
                 getattr(e, "role", "") in CLICKABLE and e.left <= x <= e.right
-                and e.top <= y <= e.bottom for e in shot.elements):
+                and e.top <= y <= e.bottom for e in shot.elements) and not (
+                shot.full is not None and _blue(shot, (wl, t.top, wr, t.bottom))):
             return (x, y), word
     return None
 
@@ -1132,6 +1180,62 @@ def tab_places(T: dict) -> dict[str, str]:
     return {t.name: f"tab {i} of {len(row)} from the left"
             for row in rows if len(row) > 1
             for i, t in enumerate(sorted(row, key=lambda t: t.box[0]), 1)}
+
+
+def main_text(shot: mac_actions.Shot) -> list[Target]:
+    """The paragraphs of the main text on screen, from the top: the column (the same left edge)
+    with the most running text in the window in front. Running text: blocks with long lines, and
+    single lines that end like a sentence. So not a menu, a list, a table, 'From Wikipedia, the
+    free encyclopedia', nor the indented note above an article ('This article is about ...')."""
+    if getattr(shot, "_main_text", None) is not None:
+        return shot._main_text
+    T, window = targets(shot), shot.window
+    lines = [t.line for t in T.values() if t.kind == "text"]
+    inside = {id(x) for b in paragraphs(lines) for x in b}
+
+    def listed(x) -> bool:
+        """A list's item, or the rest of one, under its first line."""
+        up = max((u for u in lines if u.center[1] < x.center[1] and u.left < x.right
+                  and u.right > x.left), default=None, key=lambda u: u.center[1])
+        first = up if (up is not None and up.left < x.left - 0.003 and x.center[1] - up.center[1]
+                       <= 1.7 * max(x.bottom - x.top, up.bottom - up.top)) else x
+        return any(re.match(r"\W*[•◦▪‣*–-]|\d+[.)]\s", y.text) for y in (x, first))
+    running = [t for t in T.values() if t.line and (not window or _inside(window, *t.center))
+               and (len(t.line.text) >= 40 if t.last else t.kind == "text"
+                    and id(t.line) not in inside and len(t.line.text) >= 15
+                    and SENTENCE_END.search(t.line.text)) and not listed(t.line)]
+    columns: list[list[Target]] = []
+    for t in sorted(running, key=lambda t: t.box[0]):
+        if columns and t.box[0] - columns[-1][-1].box[0] < 0.006:
+            columns[-1].append(t)
+        else:
+            columns.append([t])
+    main = max(columns, default=[], key=lambda c: sum(_area(t.box) for t in c))
+    shot._main_text = sorted(main, key=lambda t: t.box[1])
+    return shot._main_text
+
+
+ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
+A_SENTENCE, LAST_SENTENCE = "a sentence by its place", "the last sentence"
+SOME_WORDS = "only some words of a sentence"
+
+
+def by_place(a: dict, shot: mac_actions.Shot) -> tuple[Target | None, float, bool]:
+    """The paragraph the user named by its place ('the second paragraph'), or the one to count
+    the sentences from ('the second sentence': the main text's first), how sure Jev is, and
+    whether it is a sentence they named. Jev only says which place their words name; which
+    paragraph that is comes from where the lines are: asked for the second paragraph of a page,
+    it took the note above an article for the first."""
+    place, c = top(a, "select_place")
+    main = main_text(shot) if place and c >= NAME_SURE else []
+    if not main:
+        return None, 0.0, False
+    if place in (A_SENTENCE, LAST_SENTENCE):
+        return main[0 if place == A_SENTENCE else -1], c, True
+    if place == "the last paragraph":
+        return main[-1], c, False
+    n = next((i for i, x in enumerate(ORDINALS) if place == f"the {x} paragraph"), len(main))
+    return (main[n], c, False) if n < len(main) else (None, 0.0, False)
 
 
 def sends_page(action: str, key, desc: str, shot: mac_actions.Shot, point=None) -> bool:
@@ -1297,12 +1401,18 @@ def action_probs(a: dict, ways: dict, shot: mac_actions.Shot | None = None) -> d
     would act on the wrong thing, so their share goes to the steps that get there."""
     raw = (a.get("action") or {}).get("probabilities") or {}
     probs = dict(raw)
+    # selecting words first is such a step too ('copy the first line into Notes' with Notes
+    # open behind)
+    words = ((a.get("get_to") or {}).get("probabilities") or {}).get("select_text_then_key")
+    ways = {**ways, "select_text_then_key": words} if ways and words else ways
     go = sum(ways.values())
     item = Brain.menu_choice(a, shot) if shot is not None and ways else None
     anywhere = {combo_key(SHORTCUTS[n][0]) for n in ANYWHERE}
     for w, p in ways.items():
-        first = GET_THERE[w][0]
+        first = THEN_STEP[w]
         for x in ACTING:
+            if x == "type_text" and w == "select_text_then_key":
+                continue
             if x == "shortcut" and (gets_there(a, x, ways)
                                     or top(a, x, CHAIN_SURE)[0] in ANYWHERE):
                 continue  # a key that itself gets there (cmd+A), or that acts wherever (undo)
@@ -1360,13 +1470,18 @@ def best_sum(a: dict) -> tuple[str | None, float]:
     return best, p
 
 
-def picked_line(a: dict, question: str, T: dict) -> tuple[str | None, float]:
+def picked_line(a: dict, question: str, shot: mac_actions.Shot) -> tuple[str | None, float]:
     """The line or paragraph Jev chose where a selection starts (`select_from`) or ends
-    (`select_to`), and how sure it is of that place. A line and a paragraph that starts (ends)
+    (`select_to`), and how sure it is of that place: the paragraph the user named by its place,
+    if they did (by_place). A line and a paragraph that starts (ends)
     with it are two options for one place, so the shares of the others there count for the one it
     chose: 0.43 for a line and 0.40 for its paragraph is 0.83 for where to start, not too unsure
     to act on. Only for some words of a line, which are found in its text: which paragraph is
     'the third one' shows in the picture, so there each option counts for itself."""
+    t, sure, _ = by_place(a, shot)
+    if t is not None:
+        return t.name, sure
+    T = targets(shot)
     name, sure = decide.choice(a, question)
     if name not in T or not T[name].line or decide.noul(a, "select_part") < PART_SURE:
         return name, sure
@@ -1387,7 +1502,7 @@ def support(a: dict, action: str, shot: mac_actions.Shot) -> float:
     if action == "drag":
         return min(max(top(a, "target")[1], seen), top(a, "drop_target")[1])
     if action == "select_text":
-        return max(picked_line(a, "select_from", targets(shot))[1], top(a, "target")[1], seen)
+        return max(picked_line(a, "select_from", shot)[1], top(a, "target")[1], seen)
     if action in ("type_text", "go_to_website", "web_search"):
         return top(a, "text")[1]
     if action == "calculate":
@@ -1450,7 +1565,7 @@ def by_name(a: dict, ways: dict, shot: mac_actions.Shot) -> bool:
         if act == "select_text":
             if (shot.context or {}).get("selected_text"):
                 return False  # whether what is selected is what was meant: Jev looks
-            f, cf = picked_line(a, "select_from", T)
+            f, cf = picked_line(a, "select_from", shot)
             if not ((f in T and T[f].line and cf >= NAME_SURE)
                     or (named and name in T and T[name].line)):
                 return False
@@ -2046,6 +2161,23 @@ class Brain:
                                 "of the line or paragraph it is in (a name, a date, a number, "
                                 "a place or a phrase inside a sentence, or one sentence of a "
                                 "paragraph), not whole lines or paragraphs?"}
+            n = len(main_text(shot))
+            if n:
+                q["select_place"] = {"type": "choice", "criteria": {
+                    **dict.fromkeys(f"the {x} paragraph" for x in ORDINALS[:max(3, n)]),
+                    "the last paragraph": None,
+                    A_SENTENCE: "'the first sentence', 'the second sentence', when no paragraph "
+                                "is named",
+                    LAST_SENTENCE: "when no paragraph is named",
+                    "none": "no paragraph is named by its place"}, "instructions":
+                    "Going only by the user's words: what do they name by its place in the text (a "
+                    "paragraph, even if only a part of it is meant)?"}
+                q["select_sentence"] = {"type": "choice", "criteria": {
+                    **dict.fromkeys(f"the {x} sentence" for x in ORDINALS), LAST_SENTENCE: None,
+                    SOME_WORDS: "a word, a name or a date in one",
+                    "none": "no sentence is named by its place"}, "instructions":
+                    "Going only by the user's words: is a whole sentence to be selected that they "
+                    "name by its place, and which one?"}
         sums = math_forms(said)
         typed = list(dict.fromkeys(sums + phrases(said)))[:250]
         before = [w for w in self.memory.typed() if w not in typed + ["none"]][:250 - len(typed)]
@@ -2382,7 +2514,7 @@ class Brain:
                    starts: dict, ends: dict, marks: dict) -> tuple | None:
         """Where a selection of some words of these lines starts and ends, as Jev reads their
         text (no picture): (line, word, character) twice, or None if it can't tell."""
-        text = "read from the screen, its lines run together"
+        text = "read from the screen"
         for attempt in (1, 2):  # a failed request is tried once more: else the whole lines
             try:
                 return self._pick_words(command, steps, shot, rows, starts, ends, marks, text)
@@ -2394,16 +2526,20 @@ class Brain:
                     starts: dict, ends: dict, marks: dict, text: str) -> tuple | None:
         """pick_words' one request: Jev's picks, or None for none (DecisionError if the
         request fails)."""
-        meant = (f"The next step selects the words of text_on_screen ({text}) that the user "
+        # a sentence named by its place, with the paragraph it is in already found: just that, as
+        # 'the first sentence of the second paragraph' was taken for the second sentence in it
+        which = marks.get("sentence")
+        meant = (f"The next step selects {which} of text_on_screen ({text}): all of it, up to its "
+                 "full stop, and nothing before or after it." if which else
+                 f"The next step selects the words of text_on_screen ({text}) that the user "
                  "means: just the thing they named or pointed to, nothing before or after it. "
                  "A sentence goes on to its full stop. The first sentence is the main text's, not a "
                  "note's above it ('This article is about ...').")
-        state = {"what_the_user_said": command,
+        state = {"what_the_user_said": f"Select {which}." if which else command,
                  "steps_already_done_for_this_command": steps or "none yet",
                  "earlier_commands": self.memory.summary(shot),
                  "app_in_front": shot.app, **(shot.context or {}),
-                 "text_on_screen": " ".join(t.text for t in rows)}  # (as separate lines, the
-        #                                      first line was taken for the first sentence)
+                 "text_on_screen": running_text(rows)}
         a = self.jev.ask(
             state,
             {"select_start": {"type": "choice", "criteria": {
@@ -3539,34 +3675,42 @@ class Brain:
             # the lines with a word's box cut short where a button begins in it (fit_words)
             tlines = fit_words(shot.lines, shot.elements, aspect, shot.full)
             fitted = {id(x): y for x, y in zip(shot.lines, tlines)}
-            f, cf = picked_line(a, "select_from", T)
-            t, ct = picked_line(a, "select_to", T)
+            f, cf = picked_line(a, "select_from", shot)
+            t, ct = picked_line(a, "select_to", shot)
             name, c = decide.choice(a, "target")
-            span = None
+            span, para = None, False  # the first and last line; one whole paragraph
             if f in T and T[f].line and cf >= TARGET_SURE:
                 # ends at what select_to ranks first, else where it starts
                 ends = [T[f]] + ([T[t]] if t in T and T[t].line and ct >= PICK_SURE else [])
                 pos = (lambda x: (x.top, x.left))
                 span = (min((e.line for e in ends), key=pos),
                         max((e.last or e.line for e in ends), key=pos))
+                para = span[0] is T[f].line and span[1] is T[f].last
             elif name in T and c >= TARGET_SURE and T[name].line:
                 span = (T[name].line, T[name].last or T[name].line)
+                para = T[name].last is not None
             if span is not None:
                 l0, l1 = (fitted.get(id(x), x) for x in span)
-                if decide.noul(a, "select_part") >= PART_SURE:  # some words of those lines
-                    rows = span_rows(tlines, l0, l1)
+                named, _, sentence = by_place(a, shot)
+                if decide.noul(a, "select_part") >= PART_SURE or sentence:  # some of the words
+                    # of a paragraph the user named: its own lines, and no others
+                    rows = span_rows(tlines, l0, l1, before=int(named is None),
+                                     after=4 if sentence or named is None else 0)
+                    which, cw = top(a, "select_sentence")
+                    if named is not None and cw >= NAME_SURE and which != SOME_WORDS:
+                        marks["sentence"] = which
                     if sum(len(row_words(r)) for r in rows) > 1:
                         return self.select_words(command, steps, shot, rows, l0, l1, marks, aspect,
                                                  tlines)
                 start = in_window(shot, (drag_x(tlines, l0, 0, False, aspect, shot.full), l0.center[1]),
                                   l0.left, l0.right, l0.center[1])
-                tp = triple_point(shot, tlines, l0, start) if l0 is l1 else None
+                tp = triple_point(shot, tlines, l0, start, para) if para or l0 is l1 else None
                 if tp is not None:
                     p = tp[0]
                     marks.update(point=p, text=l0, text_end=l1, atoms=atoms(
                         p, f"«{tp[1]}» in «{l0.text[:40]}»", "triple-click"))
                     return ((lambda: m.click(shot, *p, count=3)), at(p), marks,
-                            f"select «{l0.text[:40]}»")
+                            f"select {'the paragraph ' if para else ''}«{l0.text[:40]}»")
                 end = in_window(shot, (drag_x(tlines, l1, len(row_words(l1)) - 1, True, aspect),
                                        l1.center[1]), l1.left, l1.right, l1.center[1])
                 end = off_buttons(shot.elements, start, end, l1.left, l1.bottom - l1.top, aspect)

@@ -77,6 +77,10 @@ flowchart TD
    model said beforehand that this action finishes the command, or once it has taken as many
    actions as the model said the command needs, or when the first action only got somewhere
    and the model had already picked the action that follows.
+   Before it calls a command done, it checks: a fresh look and one short request, whether the
+   command is done and whether the last step worked. If not, it goes on from what is on the
+   screen, at most twice (the same step only once more), then stops with a low thud. Steps that leave nothing to see (copying,
+   volume keys) aren't checked, and risky ones, such as sending, are never tried again.
 
 ![One step from the offline tests, on a rendered test screen](one-step.png)
 
@@ -123,6 +127,7 @@ levels are described. `box` is a place in a picture. These are the main question
 | `one_more` | noul | After that first action, one more action (one menu command, key, or typing) does all the rest |
 | `last_step` | noul | One action does all that is left, so there is no look after it |
 | `command_done` | noul | The command is done (asked after an action) |
+| `step_worked` | noul | The last step did what it should have, going by what changed on the screen (asked with `command_done` before a command is called done: about 2,000 tokens, 0.1 s) |
 | `risky` | noul | The step can't be taken back, so it waits for a yes |
 | **Details of the action** | | |
 | `app` | choice | Which app to open, from your apps, running and installed (up to 254) |
@@ -165,7 +170,7 @@ each with a comment.
 | `mac_actions.py` | The actions (open an app, folder or website, click, drag, type, keys, menu commands, media keys, scroll), screenshots, on-screen text (Vision) and Accessibility. No AI. |
 | `overlay.py` | The gold pointer |
 | `steplog.py` | Saves each command's screenshots and answers in `logs/` |
-| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
+| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_outcome.py`, which checks what happens when a step didn't work; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
 | `tools/record_demo.py` | Records the demo on a real Mac: feeds the spoken lines to the agent as microphone audio, records the screen, checks each scene, adds the captions and the music, and with `--tighten` shortens the still pauses between commands ([more](#the-demo-video)) |
 | `tools/make_music.py`, `tools/add_music.py` | The demo's music, written from scratch for it, and its mix under the voice |
 | `tools/make_sounds.py`, `sounds/swoosh.wav` | The soft swoosh a command makes when it starts acting, made from filtered noise (nothing recorded) |
@@ -637,6 +642,7 @@ Jev they need the API key but no permissions.
 .venv/bin/python tests/check_page_wait.py      # the wait for a page after a site or a search (no model)
 .venv/bin/python tests/check_modifiers.py      # shortcuts let go of their modifiers; clicks carry none (nothing sent)
 .venv/bin/python tests/check_click.py          # links are clicked on their title, not in the space beside it
+.venv/bin/python tests/check_outcome.py        # what didn't work is tried again; risky steps never are
 .venv/bin/python -B tests/check_requests.py local .   # the main suite as --local asks (no model)
 .venv/bin/python tools/record_demo.py --selftest   # the demo recorder, on a stand-in screen
 ```

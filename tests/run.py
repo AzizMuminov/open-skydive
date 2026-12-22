@@ -513,6 +513,7 @@ class FakeMac:
         self.sounds: list[str] = []  # the agent's sounds, in order: apart from the actions
         self.lock = threading.Lock()
         self.exited = False        # the agent stopped listening (its exit words)
+        self._was: tuple = ()      # what was drawn before the last action (shows_result)
         # a case with `world` (group demo4) runs on the demo world instead of fixed screens
         self.world = World(self, case) if getattr(case, "world", None) is not None else None
 
@@ -557,7 +558,17 @@ class FakeMac:
         n, b = min(under, key=lambda x: (x[1][2] - x[1][0]) * (x[1][3] - x[1][1]))
         return n
 
+    def _drawn(self) -> tuple:
+        return self.screen, len(self.marks)  # typed words alone don't count: no page opens for them
+
+    def shows_result(self) -> bool:
+        """Whether the last action shows on this stand-in: most steps draw no new screen here, so
+        the agent's check of its last step (agent.Brain.missed) would call a right one wrong."""
+        return self.world is not None or (self._drawn() != self._was
+                                          and not self.screen.endswith("_blank"))  # no page drawn
+
     def _act(self, a: Action) -> None:
+        self._was = self._drawn()
         with self.lock:
             if a.point:
                 a.hit = self._hit(a.point)

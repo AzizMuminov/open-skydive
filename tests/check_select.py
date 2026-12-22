@@ -450,6 +450,13 @@ def main() -> int:
     triples(count, misses)
     brackets(count, misses)
     snippets(count, misses)
+    T = {"Apollo 11 - YouTube (tab)": agent.Target("t", "tab", (0.5, 0.08, 0.9, 0.12)),
+         "Apollo 11 - YouTube (text)": agent.Target("a", "text", (0.55, 0.09, 0.8, 0.11)),
+         "Apollo 11: Landing on the Moon (text)": agent.Target("b", "text", (0.01, 0.8, 0.2, 0.83))}
+    ok = agent.selectable(T) == ["Apollo 11: Landing on the Moon (text)"]
+    count["a tab's title left out" if ok else "a tab's title offered"] += 1
+    if not ok:
+        misses.append("a tab's title can be selected")
     print(", ".join(f"{k} {v}" for k, v in sorted(count.items())))
     bad = [x for x in misses if not x.startswith(("takes a mark", "button, takes a mark"))]
     for x in (misses if verbose else bad):

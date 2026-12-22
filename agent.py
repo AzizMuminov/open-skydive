@@ -81,6 +81,16 @@ STEPS_SURE = 0.6     # trust Jev's count of actions needed at or above this
 DONE = 0.6           # after an action: stop once Jev is this sure the command is done
 RISKY = 0.65         # at or above: wait for a spoken yes
 LAST = 0.7           # Jev this sure the next step finishes the command: no check after it
+# The check after a command's last step (Brain.missed), for steps that show something. On real
+# screens the weakest step that worked scored 0.65 in step_worked, the strongest that did nothing
+# while its page went on loading 0.40
+CHECKED = {"click", "double_click", "drag", "open_app", "open_folder", "go_to_website",
+           "web_search", "menu_command", "type_text"}
+NOT_DONE = 0.1       # command_done this low then: the command isn't done
+NO_EFFECT = 0.4      # step_worked this low: the step didn't do what it should have
+SURELY_DONE = 0.9    # command_done this high: done, whatever step_worked says (an app hidden)
+RETRIES = 2          # more steps a command may take because a check said no
+CAREFUL = 0.2        # a step this likely to be risky (sending, deleting) is never tried again
 TARGET_SURE = 0.45   # use the chosen thing's exact position at or above this
 PART_SURE = 0.4      # Jev this sure only some words of the lines are to be selected: it picks them
 PICK_SURE = 0.3      # app, folder, menu command, key... chosen with at least this confidence
@@ -562,6 +572,14 @@ class Target:
 
 def _words(s: str) -> set[str]:
     return set(re.findall(r"\w+", s.lower()))
+
+
+def selectable(T: dict) -> list[str]:
+    """The names of the text that can be selected: not a tab's title, as dragging across it pulls
+    the tab out into a window of its own."""
+    tabs = [t.box for t in T.values() if t.kind == "tab"]
+    return [n for n, t in T.items() if t.kind in ("text", "paragraph")
+            and not any(_inside(b, *t.center) for b in tabs)]
 
 
 def click_point(t: Target, lines: list) -> tuple[float, float]:
@@ -1178,6 +1196,52 @@ def shortcut_criteria(shot: mac_actions.Shot) -> dict[str, str]:
     return out
 
 
+COMMAND_DONE = {"type": "noul", "instructions":
+                "Judging by `screen` and the steps already done, what the user "
+                "said has now been fully carried out; nothing is left to do. "
+                "A page still loading after going to its address or searching "
+                "the web counts as done, and so does a step that leaves no mark "
+                "on screen once its key or menu command was used (saving a "
+                "document that has a name, copying). Also yes when what is left needs something only the user "
+                "can give, such as an email address, a password or the words to "
+                "type ('sign in' on an empty sign-in form is done once a field "
+                "is clicked). No when the steps so far only got to what the "
+                "command is about (switched to its app, clicked its tab or file, "
+                "selected its text, put the cursor in its field) and the key, "
+                "menu command or typing that acts on it is still to come: 'quit "
+                "Keynote' is not done once Keynote is in front. Quitting, hiding "
+                "or minimizing an app, or closing its window or tab, is done once "
+                "its key or menu command was used, though another app or tab "
+                "then shows in front."}
+STEP_WORKED = {"type": "noul", "instructions":
+               "`last_step` was just done for the user's command. Did it work, going by the "
+               "screen now and `changed`? No when nothing changed although such a step should "
+               "change something; no when the same page or window is still in front and only "
+               "more of it came in or moved (results, pictures, suggestions, an advert, a time) "
+               "while the step should have opened, played or changed something; and no when "
+               "what they asked for is still not there."}
+
+
+def took_effect(action: str, desc: str, marks: dict, before: mac_actions.Shot,
+                after: mac_actions.Shot) -> bool:
+    """The step's own effect is plain to see: the tab clicked is the one in front, the app opened
+    is in front, the words typed are on the screen. Then only whether the command is done is a
+    question ('go back to the tab I was on': a click on the right tab, but which was it?)."""
+    if action == "click" and marks.get("point"):
+        tab = next((e.label for e in before.elements if e.role == "tab"
+                    and _inside((e.left, e.top, e.right, e.bottom), *marks["point"])), None)
+        return bool(tab) and any(e.role == "tab" and e.state == "in front" and e.label == tab
+                                 for e in after.elements)
+    if action == "open_app":
+        return bool(after.app) and desc.lower() == f"open {after.app}".lower()
+    if action == "type_text" and marks.get("words"):
+        def bare(s: str) -> str:
+            return " ".join(re.findall(r"\w+", s.lower()))
+        seen = bare(" ".join([str(after.focus or ""), *(t.text for t in after.lines)]))
+        return bool(bare(marks["words"])) and bare(marks["words"]) in seen
+    return False
+
+
 def finishes(a: dict, action: str, ranked: list, ways: dict) -> bool:
     """Jev is sure the step it ranked first finishes the command (and that is the step taken),
     and it doesn't only get to what the command acts on."""
@@ -1685,6 +1749,8 @@ class Brain:
         self.mac = env or mac_actions  # tests pass a stand-in that records actions
         self.jev = jev
         self._to_page: tuple | None = None  # the last step went to a page: (the look before, opened)
+        self._after: mac_actions.Shot | None = None  # the look of the last command's check
+        self._retries = 0  # steps this command took because a check said no
         self.log = log
         installed = self.mac.installed_apps(250)
         apps = dict.fromkeys(["Finder", *self.mac.running_apps(), *installed])
@@ -1837,7 +1903,7 @@ class Brain:
                  HERE: f"the spot under your {_POINTER}: 'click here', 'click there', 'double-"
                        "click it' right after moving the mouse",
                  "none": None}
-        lines = {**{n: None for n, t in T.items() if t.kind in ("text", "paragraph")}, "none": None}
+        lines = {**dict.fromkeys(selectable(T)), "none": None}
         q: dict = {
             "action": {"type": "choice", "criteria": ACTIONS, "instructions":
                        f"What is the next action toward doing what the user said{first}, given "
@@ -1962,23 +2028,7 @@ class Brain:
                                               "the next step is choosing a menu command, which "
                                               "one? none if it isn't here."}
         if steps:
-            q["command_done"] = {"type": "noul", "instructions":
-                                 "Judging by `screen` and the steps already done, what the user "
-                                 "said has now been fully carried out; nothing is left to do. "
-                                 "A page still loading after going to its address or searching "
-                                 "the web counts as done, and so does a step that leaves no mark "
-                                 "on screen once its key or menu command was used (saving a "
-                                 "document that has a name, copying). Also yes when what is left needs something only the user "
-                                 "can give, such as an email address, a password or the words to "
-                                 "type ('sign in' on an empty sign-in form is done once a field "
-                                 "is clicked). No when the steps so far only got to what the "
-                                 "command is about (switched to its app, clicked its tab or file, "
-                                 "selected its text, put the cursor in its field) and the key, "
-                                 "menu command or typing that acts on it is still to come: 'quit "
-                                 "Keynote' is not done once Keynote is in front. Quitting, hiding "
-                                 "or minimizing an app, or closing its window or tab, is done once "
-                                 "its key or menu command was used, though another app or tab "
-                                 "then shows in front."}
+            q["command_done"] = COMMAND_DONE
         else:
             q["steps_needed"] = {"type": "choice", "criteria": STEP_COUNTS, "instructions":
                                  f"How many separate actions does it take to do what the user "
@@ -2616,7 +2666,7 @@ class Brain:
                 print(f"  command {n}/{len(commands)}: {command}")
             if n > 1 and self._to_page:
                 self.await_opened(*self._to_page)  # 'open YouTube and find ...': its page first
-            if not self.run(command, shot if n == 1 else None, first=first):
+            if not self.run(command, shot if n == 1 else self._after, first=first):
                 if n < len(commands):
                     print("  Stopped; the rest of what you said was not done.")
                 break
@@ -2673,7 +2723,18 @@ class Brain:
         start = time.time()
         steps = list(steps or [])
         shot = shot or self.look(fresh=True)
-        self._to_page = None
+        self._to_page = self._after = None
+        self._retries = 0
+        twice: set = set()  # steps already done a second time after a check said no
+        last: tuple = ("", {}, (), "", {})  # the last step: its action, the answers it came
+        #                                     from, its key, what it was, where
+        doubt = False  # a check said no, and no step was done since: "done" won't do
+
+        def once_more(key: tuple) -> None:  # the same step may be right, only not have landed
+            if key not in twice:
+                twice.add(key)
+                done.discard(key)
+        before = shot  # the look before the last step
         self.memory.begin(command, shot)
         ok, done = True, set(done or ())
         changed = None  # what looks different since the last step
@@ -2729,9 +2790,22 @@ class Brain:
                     self.log.save({**record, "did": desc, "result": result}, shot, marks)
                     failed = result.startswith(("failed", "stopped", "waiting"))
                     steps.append(f"{desc}: {result}" if failed else desc)
-                    if failed or steps_p(first_a, len(steps)) >= CHAIN_SURE:
-                        ok = not failed
-                        break  # Jev said these two steps do it all (one_more, steps_needed)
+                    if failed:
+                        ok = False
+                        break
+                    if steps_p(first_a, len(steps)) >= CHAIN_SURE:
+                        # Jev said these two steps do it all (one_more, steps_needed)
+                        again = self.missed(command, steps, (action, first_a, key, desc, marks),
+                                            shot, confirmed)
+                        if not again:
+                            break
+                        once_more(key)
+                        need = max(need, len(steps) + 2)
+                        before, (shot, changed) = shot, again
+                        if changed is None:
+                            ok = False
+                            break
+                        continue
                     time.sleep(0.15)
                     before, shot = shot, self.look(fresh=True)
                     self.memory.saw(shot)
@@ -2757,7 +2831,21 @@ class Brain:
                       "looked": looked,
                       "action": action, "confidence": conf, "state": state, "answers": a,
                       "ranked": [(x, round(p, 2), round(sc, 2)) for x, p, sc in ranked[:4]]}
-            if step and decide.noul(a, "command_done") >= DONE:
+            says_done = decide.noul(a, "command_done") if step else 0.0
+            if doubt and says_done < SURELY_DONE:
+                says_done, ranked = 0.0, [x for x in ranked if x[0] != "done"] or ranked
+                action, conf, _ = ranked[0]
+            if DONE <= says_done < SURELY_DONE and last[0]:
+                # done, but not surely: a paste into the wrong app was once called done
+                again = self.missed(command, steps, last, before, confirmed, shot)
+                if again and again[1] is None:
+                    ok = False
+                    break
+                if again:
+                    once_more(last[2])
+                    need, changed, doubt = MAX_STEPS, again[1], True
+                    continue
+            if says_done >= DONE:
                 print(f"  [{ms:.0f} ms] done (command_done {decide.noul(a, 'command_done'):.2f})")
                 self.log.save({**record, "result": "done"}, shot)
                 break
@@ -2784,7 +2872,17 @@ class Brain:
                     if do == "done":
                         self.log.save({**record, "result": "done"}, shot)
                         break
-                    if do == "repeat":
+                    if do == "repeat":  # it would do the same again: the first time may have failed
+                        again = None if self._retries else self.missed(
+                            command, steps, last, before, confirmed, shot)
+                        if again:
+                            once_more(key)
+                            need = max(need, len(steps) + 2)
+                            changed = again[1]
+                            continue
+                        if self._retries:  # a check said no, and it knows nothing else to try
+                            ok = self.gave_up()
+                            break
                         print(f"    Already did {desc}; finished.")
                         self.log.save({**record, "result": "repeat: treated as done"}, shot, marks)
                         break
@@ -2825,6 +2923,7 @@ class Brain:
             if failed:
                 ok = False
                 break
+            last, doubt = (action, a, key, desc, marks), False
             opened = action in ("go_to_website", "web_search")
             self._to_page = (shot, opened) if opened or (
                 shot.app in mac_actions.BROWSERS and sends_page(action, key, desc, shot,
@@ -2835,12 +2934,21 @@ class Brain:
             if sure_rest and THEN_STEP[way] == action and steps_p(a, 1, exact=True) < 0.5:
                 # Jev said one more action does the rest: no asking
                 chain = (a, way, shot, marks.get("point"))
-            elif (sure_rest and action in ACTING
-                  and not gets_there(a, action, {way: p_way}, ("select_text", "select_all"))):
-                break  # what it acts on was already there (Jev chose acting, not getting
-                #        there first): that one action did the rest
-            elif len(steps) >= need or finishes(a, action, ranked, ways):
-                break
+            elif (len(steps) >= need or finishes(a, action, ranked, ways)
+                  or (sure_rest and action in ACTING  # what it acts on was already there (Jev
+                      # chose acting, not getting there first): that one action did the rest
+                      and not gets_there(a, action, {way: p_way}, ("select_text", "select_all")))):
+                again = self.missed(command, steps, last, shot, confirmed)
+                if not again:
+                    break
+                once_more(key)
+                need = max(need, len(steps) + 2)
+                before, (shot, changed), doubt = shot, again, True
+                if changed is None:
+                    ok = False
+                    break
+                self.memory.saw(shot)
+                continue
             # let the screen update; a web page needs longer before it shows what it is
             if self._to_page:
                 self.await_opened(*self._to_page)
@@ -2855,6 +2963,75 @@ class Brain:
         self._remember(command, steps)
         print(f"  done in {time.time() - start:.1f}s")
         return ok
+
+    def missed(self, command: str, steps: list[str], last: tuple, before: mac_actions.Shot,
+               confirmed: bool, shot: mac_actions.Shot | None = None) -> tuple | None:
+        """After what should be the command's last step (`last`: its action, the answers it was
+        chosen in, its key, what it was, where; `before`: the look before it): a fresh look (or `shot`) and two short questions, whether
+        the command is done and whether the step worked. A click on a Google result once landed
+        beside its title six times, opened nothing, and was called done. None if it worked, or
+        if there is nothing to check: a step that leaves nothing to see, or a risky one, which is
+        never tried again. Else (the look, what changed, for the next step), or (the look, None)
+        after RETRIES more steps: the user hears that it didn't work."""
+        action, a, _, desc, marks = last
+        shows = getattr(self.mac, "shows_result", None)  # a test's stand-in may draw no result
+        shown = action in CHECKED or (action == "shortcut" and top(a, "shortcut")[0] == "paste")
+        if (not shown or confirmed or decide.noul(a, "risky") >= CAREFUL
+                or (shows and not shows())):
+            return None
+        if shot is None:
+            if self._to_page:
+                self.await_opened(*self._to_page)
+            else:
+                time.sleep(0.3)  # a window or a menu takes a moment to come or go
+            shot = self.look(fresh=True)
+        if action in ("go_to_website", "web_search") and any(
+                e.label.lower().startswith("stop loading") for e in shot.elements):
+            return None  # its page is on the way
+        changed = changes(before, shot)
+        was, tab = (next((e.label for e in s.elements if e.role == "tab" and e.state == "in front"),
+                         None) for s in (before, shot))
+        if tab and tab != was:
+            changed = {"tab_in_front": f"was «{was or 'none'}», now «{tab}»", **changed}
+        c = shot.context or {}
+        tabs = [e.label + (" (in front)" if e.state == "in front" else "")
+                for e in shot.elements if e.role == "tab"]
+        now = {"app_in_front": shot.app, "keyboard_focus": shot.focus,
+               **{k: c.get(k) for k in ("window_title", "selected_text", "dialog")},
+               "tabs_from_the_left": tabs[:20], "things_on_screen": list(targets(shot))[:140],
+               "text_on_screen": [t.text for t in shot.lines][:80]}
+        state = {"what_the_user_said": command, "steps_already_done_for_this_command": steps,
+                 "last_step": steps[-1], "changed": changed or "nothing",
+                 "screen_before_the_last_step": (before.context or {}).get("window_title")
+                 or before.app, **{k: v for k, v in now.items() if v}}
+        try:
+            b = self.jev.ask(state, {"command_done": COMMAND_DONE, "step_worked": STEP_WORKED})
+        except decide.DecisionError as e:
+            print(f"    (the check failed: {e})")
+            return None
+        finished, worked = decide.noul(b, "command_done"), decide.noul(b, "step_worked")
+        if action in ("go_to_website", "web_search") or took_effect(action, desc, marks, before, shot):
+            worked = max(worked, NO_EFFECT)  # it did something: what counts is if it's the right thing
+        good = finished >= SURELY_DONE or (finished >= NOT_DONE and worked >= NO_EFFECT)
+        self.log.save({"kind": "check", "said": command, "step": len(steps),
+                       "ms": round(self.jev.last_ms), "state": state, "answers": b,
+                       "result": "worked" if good else "did not work"}, shot)
+        if good:
+            self._after = shot  # the next command of the sentence starts from this look
+            return None
+        print(f"    (check: that didn't work, done {finished:.2f}, step {worked:.2f})")
+        self._retries += 1
+        if self._retries > RETRIES:
+            self.gave_up()
+            return shot, None
+        steps[-1] += " (it had no effect)" if worked < NO_EFFECT else ""
+        return shot, changed or {"nothing": "the last step changed nothing on the screen"}
+
+    def gave_up(self) -> bool:
+        """The command didn't work: says so, with the sound for it. Returns False, for `ok`."""
+        print("    It didn't work; stopped.")
+        self.sound("not understood")
+        return False
 
     def then_step(self, a: dict, way: str, before: mac_actions.Shot, point, after: mac_actions.Shot,
                   command: str, steps: list[str]):

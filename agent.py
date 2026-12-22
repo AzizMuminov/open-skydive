@@ -96,7 +96,9 @@ SURELY_DONE = 0.9    # command_done this high: done, whatever step_worked says (
 RETRIES = 2          # more steps a command may take because a check said no
 CAREFUL = 0.2        # a step this likely to be risky (sending, deleting) is never tried again
 TARGET_SURE = 0.45   # use the chosen thing's exact position at or above this
-PART_SURE = 0.4      # Jev this sure only some words of the lines are to be selected: it picks them
+PART_SURE = 0.28     # Jev this sure only some words of the lines are to be selected: it picks them
+#                      (whole paragraphs and titles scored 0.23 at most, a sentence, a name or a
+#                      date 0.32 at least)
 PICK_SURE = 0.3      # app, folder, menu command, key... chosen with at least this confidence
 SMALL = 0.06         # boxes narrower/shorter than this (fraction of screen) get a zoomed look
 BOX_SURE = 0.3       # a box Jev is less sure of is only used to pick a likely thing it touches
@@ -737,7 +739,8 @@ def drag_x(lines: list, t, k: int, end: bool, aspect: float = 1.6, img=None) -> 
     """Where a drag that selects text presses before word k of line t (end: releases after it).
     A press snaps to the nearest gap between two characters, so it goes into the gap next to
     the word, on the word's side of it: 0.3 of the space to the next word in the line; at the
-    line's start or end, half the line's height past it, short of any other text there.
+    line's end, half the line's height past it, short of any other text there; at its start, on
+    the first letter's left edge (_first_letter), else as far before it.
     Text recognition's word boxes can be a few points off, so with the screenshot (`img`) the
     space is where the writing of the two words really ends and begins (_space_after).
     `aspect`: the screen's width over its height (a line's height is a part of the height)."""
@@ -759,7 +762,26 @@ def drag_x(lines: list, t, k: int, end: bool, aspect: float = 1.6, img=None) -> 
         if g:
             return g[1] - 0.3 * (g[1] - g[0])
         return left - min(0.3 * max(0.0, left - pr), half)
-    return max(0.0, left - min(half, 0.3 * _beside(lines, t, False)))
+    on = _first_letter(lines, t, ws, aspect, img)
+    return on if on is not None else max(0.0, left - min(half, 0.3 * _beside(lines, t, False)))
+
+
+def _first_letter(lines: list, t, ws: list, aspect: float, img) -> float | None:
+    """The left edge of line t's first letter on the screenshot, and a little into it. A press
+    beside it, even one point left of it, is outside its paragraph on a web page, in whatever holds
+    the page: from there to the line's end, Safari selected the whole info box that stands beside
+    a Wikipedia article. None without a picture, or if the writing doesn't begin near there."""
+    if img is None:
+        return None
+    h = (t.bottom - t.top) / aspect  # the line's height, as a part of the width
+    wide = _char_w(ws[0]) * (NARROW_SHARE if ws[0][0][:1] in NARROW else 1.0)
+    before = min(0.4 * h, 0.5 * _beside(lines, t, False))  # its box may begin after the letter
+    try:
+        x = mac_actions.ink_start(img, (max(0.0, t.left - before), t.top,
+                                        min(1.0, ws[0][1] + max(0.4 * h, wide)), t.bottom))
+    except Exception:  # an unreadable picture
+        return None
+    return None if x is None else x + min(0.08 * h, 0.25 * wide)
 
 
 NARROW = set(".,;:!?'\"()[]{}|‘’“”`-")  # marks narrower than a letter or digit in most fonts
@@ -780,10 +802,12 @@ def _cut_x(word: str, left: float, right: float, i: int) -> float:
     return left + (right - left) * sum(w[:i]) / max(sum(w), 1e-9)
 
 
-def span_rows(lines: list, l0, l1, extra: int = 1) -> list:
+def span_rows(lines: list, l0, l1, before: int = 1, after: int = 4) -> list:
     """The lines of text from l0 to l1 in reading order (the ones between them in their
-    column), with `extra` more lines of that column before and after: a selection Jev placed in
-    a line may go on in the next one."""
+    column), with a few more lines of that column: a selection Jev placed in a line may go on in
+    the next ones, as a sentence does. The ones before only if they are in one block with l0
+    (the same left edge, close above): the note above a Wikipedia article ('This article is
+    about ...') was taken for its first sentence."""
     lo, hi = min(l0.left, l1.left), max(l0.right, l1.right)
     col = [t for t in lines if t.right > lo and t.left < hi and re.search(r"\w", t.text)]
     col += [x for x in (l0, l1) if not any(t is x for t in col)]
@@ -791,7 +815,14 @@ def span_rows(lines: list, l0, l1, extra: int = 1) -> list:
     i0 = next(i for i, t in enumerate(col) if t is l0)
     i1 = next(i for i, t in enumerate(col) if t is l1)
     i0, i1 = min(i0, i1), max(i0, i1)
-    return col[max(0, i0 - extra):i1 + 1 + extra]
+    first = i0
+    while first > max(0, i0 - before):
+        up, t = col[first - 1], col[first]
+        if (abs(up.left - t.left) > 0.006
+                or t.top - up.bottom > max(t.bottom - t.top, up.bottom - up.top)):
+            break
+        first -= 1
+    return col[first:i1 + 1 + after]
 
 
 def word_marks(rows: list, context: int = 8) -> tuple[dict, dict]:
@@ -1329,6 +1360,24 @@ def best_sum(a: dict) -> tuple[str | None, float]:
     return best, p
 
 
+def picked_line(a: dict, question: str, T: dict) -> tuple[str | None, float]:
+    """The line or paragraph Jev chose where a selection starts (`select_from`) or ends
+    (`select_to`), and how sure it is of that place. A line and a paragraph that starts (ends)
+    with it are two options for one place, so the shares of the others there count for the one it
+    chose: 0.43 for a line and 0.40 for its paragraph is 0.83 for where to start, not too unsure
+    to act on. Only for some words of a line, which are found in its text: which paragraph is
+    'the third one' shows in the picture, so there each option counts for itself."""
+    name, sure = decide.choice(a, question)
+    if name not in T or not T[name].line or decide.noul(a, "select_part") < PART_SURE:
+        return name, sure
+
+    def place(n: str) -> int:
+        return id(T[n].line if question == "select_from" else T[n].last or T[n].line)
+    probs = (a.get(question) or {}).get("probabilities") or {}
+    same = sum(p or 0.0 for n, p in probs.items() if n in T and T[n].line and place(n) == place(name))
+    return name, max(sure, same)
+
+
 def support(a: dict, action: str, shot: mac_actions.Shot) -> float:
     """How sure Jev is of the details an action needs: its answer to that action's own
     question (which app, which key, what to click...). Used to rank the actions."""
@@ -1338,7 +1387,7 @@ def support(a: dict, action: str, shot: mac_actions.Shot) -> float:
     if action == "drag":
         return min(max(top(a, "target")[1], seen), top(a, "drop_target")[1])
     if action == "select_text":
-        return max(top(a, "select_from")[1], top(a, "target")[1], seen)
+        return max(picked_line(a, "select_from", targets(shot))[1], top(a, "target")[1], seen)
     if action in ("type_text", "go_to_website", "web_search"):
         return top(a, "text")[1]
     if action == "calculate":
@@ -1401,7 +1450,7 @@ def by_name(a: dict, ways: dict, shot: mac_actions.Shot) -> bool:
         if act == "select_text":
             if (shot.context or {}).get("selected_text"):
                 return False  # whether what is selected is what was meant: Jev looks
-            f, cf = top(a, "select_from")
+            f, cf = picked_line(a, "select_from", T)
             if not ((f in T and T[f].line and cf >= NAME_SURE)
                     or (named and name in T and T[name].line)):
                 return False
@@ -1985,7 +2034,9 @@ class Brain:
             q["select_from"] = {"type": "choice", "criteria": lines, "instructions":
                                 "Lines and paragraphs of text read from `screen`. If the next "
                                 "step selects text: where the selection starts (a whole "
-                                "paragraph if it selects a paragraph)."}
+                                "paragraph if it selects a paragraph). The first sentence or "
+                                "paragraph of a page is the main text's, not that of a banner or "
+                                "of a note above it ('This article is about ...')."}
             q["select_to"] = {"type": "choice", "criteria": lines, "instructions":
                               "Lines and paragraphs of text read from `screen`. If the next "
                               "step selects text: where the selection ends (the same as where "
@@ -1993,8 +2044,8 @@ class Brain:
             q["select_part"] = {"type": "noul", "instructions":
                                 "If the next step selects text: is it only some of the words "
                                 "of the line or paragraph it is in (a name, a date, a number, "
-                                "a place or a phrase inside a sentence), not whole lines or "
-                                "paragraphs?"}
+                                "a place or a phrase inside a sentence, or one sentence of a "
+                                "paragraph), not whole lines or paragraphs?"}
         sums = math_forms(said)
         typed = list(dict.fromkeys(sums + phrases(said)))[:250]
         before = [w for w in self.memory.typed() if w not in typed + ["none"]][:250 - len(typed)]
@@ -2331,7 +2382,7 @@ class Brain:
                    starts: dict, ends: dict, marks: dict) -> tuple | None:
         """Where a selection of some words of these lines starts and ends, as Jev reads their
         text (no picture): (line, word, character) twice, or None if it can't tell."""
-        text = "the lines of text read from the screen, in reading order: one can go on in the next"
+        text = "read from the screen, its lines run together"
         for attempt in (1, 2):  # a failed request is tried once more: else the whole lines
             try:
                 return self._pick_words(command, steps, shot, rows, starts, ends, marks, text)
@@ -2344,12 +2395,15 @@ class Brain:
         """pick_words' one request: Jev's picks, or None for none (DecisionError if the
         request fails)."""
         meant = (f"The next step selects the words of text_on_screen ({text}) that the user "
-                 "means: just the thing they named or pointed to, nothing before or after it.")
+                 "means: just the thing they named or pointed to, nothing before or after it. "
+                 "A sentence goes on to its full stop. The first sentence is the main text's, not a "
+                 "note's above it ('This article is about ...').")
         state = {"what_the_user_said": command,
                  "steps_already_done_for_this_command": steps or "none yet",
                  "earlier_commands": self.memory.summary(shot),
                  "app_in_front": shot.app, **(shot.context or {}),
-                 "text_on_screen": [t.text for t in rows]}
+                 "text_on_screen": " ".join(t.text for t in rows)}  # (as separate lines, the
+        #                                      first line was taken for the first sentence)
         a = self.jev.ask(
             state,
             {"select_start": {"type": "choice", "criteria": {
@@ -3485,8 +3539,8 @@ class Brain:
             # the lines with a word's box cut short where a button begins in it (fit_words)
             tlines = fit_words(shot.lines, shot.elements, aspect, shot.full)
             fitted = {id(x): y for x, y in zip(shot.lines, tlines)}
-            f, cf = decide.choice(a, "select_from")
-            t, ct = decide.choice(a, "select_to")
+            f, cf = picked_line(a, "select_from", T)
+            t, ct = picked_line(a, "select_to", T)
             name, c = decide.choice(a, "target")
             span = None
             if f in T and T[f].line and cf >= TARGET_SURE:
@@ -3504,7 +3558,7 @@ class Brain:
                     if sum(len(row_words(r)) for r in rows) > 1:
                         return self.select_words(command, steps, shot, rows, l0, l1, marks, aspect,
                                                  tlines)
-                start = in_window(shot, (drag_x(tlines, l0, 0, False, aspect), l0.center[1]),
+                start = in_window(shot, (drag_x(tlines, l0, 0, False, aspect, shot.full), l0.center[1]),
                                   l0.left, l0.right, l0.center[1])
                 tp = triple_point(shot, tlines, l0, start) if l0 is l1 else None
                 if tp is not None:

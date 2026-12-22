@@ -51,8 +51,9 @@ flowchart TD
    middle of a window can be a map, which would zoom instead. In the tests, about one
    screenshot goes out for every 4 test commands. When a command selects only some words of a
    line (an address inside a sentence), one more short request, without the screenshot, asks
-   where those words start and end in the text read on screen. The drag then starts just
-   before the first letter and ends just after the last one, never on a button. A whole line
+   where those words start and end in the text read on screen, over several lines if need be
+   (a sentence). The drag then starts on the first letter's left edge, as a press beside a line
+   can land outside its paragraph, and ends just after the last letter, never on a button. A whole line
    that stands alone in a browser, whose drag would start at the page's left edge (where
    YouTube opens its side menu), is selected with a triple-click on it instead.
 4. **Acting, mouse first.** Tabs, buttons (a video player's too), links, files and fields are

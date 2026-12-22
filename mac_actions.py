@@ -1020,6 +1020,32 @@ def ink_gaps(img, box, contrast: int = 120) -> list[tuple[float, float]] | None:
     run of columns with no writing that has writing on both sides, as (left, right) fractions of
     the picture's width, left to right. Text recognition's word boxes can be a few points off;
     the gaps say where letters really end and begin. None if the part can't be read."""
+    got = _inked(img, box, contrast)
+    if got is None:
+        return None
+    x0, W, inked = got
+    gaps, start = [], None
+    for x, on in enumerate(inked):
+        if not on and start is None and x and inked[x - 1]:
+            start = x
+        elif on and start is not None:
+            gaps.append(((x0 + start) / W, (x0 + x) / W))
+            start = None
+    return gaps
+
+
+def ink_start(img, box, contrast: int = 120) -> float | None:
+    """Where the writing in part of a picture begins (box and answer as fractions of it). None if
+    there is none, if it begins before the part does, or if the part can't be read."""
+    got = _inked(img, box, contrast)
+    if got is None or not any(got[2]) or got[2][0]:
+        return None
+    return (got[0] + got[2].index(True)) / got[1]
+
+
+def _inked(img, box, contrast: int) -> tuple[int, int, list[bool]] | None:
+    """Which columns of part of a picture have writing: (its first column, the picture's width,
+    a yes or no for each)."""
     W, H = Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img)
     l, t, r, b = box
     x0, y0 = max(0, int(l * W)), max(0, int(t * H))
@@ -1041,14 +1067,7 @@ def ink_gaps(img, box, contrast: int = 120) -> list[tuple[float, float]] | None:
     bg = tuple(sorted(c[k] for c in edge)[len(edge) // 2] for k in range(3))
     inked = [any(abs(buf[i] - bg[0]) + abs(buf[i + 1] - bg[1]) + abs(buf[i + 2] - bg[2]) > contrast
                  for i in range(x * 4, w * h * 4, w * 4)) for x in range(w)]
-    gaps, start = [], None
-    for x, on in enumerate(inked):
-        if not on and start is None and x and inked[x - 1]:
-            start = x
-        elif on and start is not None:
-            gaps.append(((x0 + start) / W, (x0 + x) / W))
-            start = None
-    return gaps
+    return x0, W, inked
 
 
 def ui_elements(budget: float = 0.15, limit: int = 150) -> list[Element]:

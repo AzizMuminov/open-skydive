@@ -423,8 +423,12 @@ def main() -> int:
                             count[kind] += 1
                             if kind != "ok":
                                 misses.append(f"{kind}: {font} {size} {text[want0:want1]!r} -> {text[g0:g1]!r}")
-                    s = agent.drag_x(lines, t, 0, False, aspect)
-                    e = agent.drag_x(lines, t, len(ws) - 1, True, aspect)
+                    s = agent.drag_x(lines, t, 0, False, aspect, img)
+                    e = agent.drag_x(lines, t, len(ws) - 1, True, aspect, img)
+                    beside = s * PW < x0  # left of the first letter: outside its paragraph
+                    count["pressed beside a line" if beside else "pressed on its first letter"] += 1
+                    if beside:
+                        misses.append(f"pressed {x0 - s * PW:.1f} pt beside a line: {font} {size} {text[:40]!r}")
                     whole = (caret(ctline, x0, s), caret(ctline, x0, e)) == (0, len(text))
                     count["whole line" if whole else "whole line missed"] += 1
                     if not whole:

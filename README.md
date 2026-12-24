@@ -14,6 +14,7 @@
 <p align="center">
   <img alt="macOS on Apple silicon" src="https://img.shields.io/badge/macOS-Apple_silicon-000000?logo=apple&logoColor=white">
   <img alt="Python 3.13" src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-3DA639"></a>
 </p>
 
 <p align="center">
@@ -205,3 +206,7 @@ clicked.
 - [docs/commands.md](docs/commands.md): every supported command
 - [docs/how-it-works.md](docs/how-it-works.md): the questions, settings, local models and tests
 - [docs/comparison.md](docs/comparison.md): similar projects, with sources
+
+## License
+
+The code is under the [MIT license](LICENSE).

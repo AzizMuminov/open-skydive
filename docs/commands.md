@@ -64,6 +64,9 @@ for each.
 | "move it to the trash" | File > Move to Trash, for the selected file |
 | "show the files as a list", "sort the files by name", "show the path bar" | Clicks the view button, or picks the menu command |
 | "rename it to final report" | File > Rename, types "final report", presses Return |
+| "put all the screenshots into a folder called Screenshots" | Picks out the screenshots, clicks them with ⌘ held down and puts them into that folder; if there is none, it makes one |
+| "move the invoices into Documents" | Selects the invoices and drags them together onto Documents in the sidebar |
+| "select everything but the photos", "compress the songs" | Selects those files; for the songs, File > Compress |
 | "search for invoice" | Clicks the search field, types "invoice" |
 | "press command shift G" | Go > Go to Folder…: the menu command those keys stand for |
 
@@ -130,6 +133,7 @@ for each.
 | "turn the volume down three times" | The volume-down key, three times |
 | "mute", "pause the music", "next song", "play the previous song" | Mute, play/pause, next or previous track |
 | "scroll down", "scroll up a little" | Scrolls; how far is a level the model picks |
+| "scroll down until you see the comments" | Goes on, screen by screen, until they are in view |
 | "go to the top of the page", "go to the end of the document" | ⌘↑, ⌘↓ |
 | "press the down arrow three times" | ↓ three times |
 
@@ -195,6 +199,29 @@ as you teach it.
 When a step doesn't work, it stops and says where. Do that part by voice, then say "go on": it
 finishes the task, and does it your way from then on. Steps that can't be taken back still wait
 for a yes. [How recipes work](how-it-works.md#recipes)
+
+### Give it a goal
+
+Say what should come out of it. It works out the jobs, does them one after another in front of you
+and says on screen what it is doing.
+
+| You say | What happens |
+|---|---|
+| "my desktop is a mess, sort it out" | Opens the Desktop folder and puts the files into folders, one kind at a time |
+| "tidy up my desktop but leave the invoices where they are" | The same, and the invoices stay |
+| "make my downloads folder tidy" | The same in Downloads, using the folders that are there |
+| "delete all the screenshots on my desktop and sort the rest into folders" | Asks for a yes before the screenshots go to the Trash, then sorts the rest |
+| "archive everything old" | Asks on screen what counts as old, and goes on with your answer |
+| "make me a note with when Apollo 11 launched and who was on board" | Looks it up in the browser and writes the note in TextEdit |
+| "find the cheapest tickets to Miami on January 2nd" | Asks where you fly from, looks on several flight sites one after another, and brings the page with the cheapest one to the front |
+| "check hotel prices in Lisbon for next weekend on a few sites" | The same for hotels. You can name the sites, but don't have to |
+| "stop" | Stops. "Go on" continues, "never mind" drops the goal |
+| "leave the zip file alone", while it works | Minds that from the next job on |
+
+A goal it reached is kept like something you taught it: the next time it does the same jobs
+straight away, and "forget how to …" forgets it. A search for the best offer starts anew each time.
+Goals need a model on OpenRouter; with `--local` it does commands only.
+[How goals work](how-it-works.md#goals)
 
 ### Waits for a yes, or does nothing
 

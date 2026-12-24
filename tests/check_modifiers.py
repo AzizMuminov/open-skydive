@@ -10,7 +10,9 @@ front). So:
 - a key with no modifier (Return, typed letters) is posted as before, with nothing after it;
 - a click, a triple-click, a drag, a scroll and a mouse move carry no modifier key even while
   macOS thinks Command, Shift, Control and Option are down (made up here), and keep the other
-  flags (Caps Lock, for one).
+  flags (Caps Lock, for one);
+- a Command-click, which adds a file to the ones selected, has Command on its press and
+  release only, and lets go of it after.
 
 Events are made but never sent: the sending call is swapped for one that keeps them here, and
 the check stops before anything if that swap didn't take. No decision model, nothing on the
@@ -62,7 +64,8 @@ def swap() -> None:
         sys.exit("The swap of the sending call didn't take: stopped before sending anything.")
 
 
-SHOT = SimpleNamespace(to_screen=lambda fx, fy: (fx * 1470, fy * 956))
+SHOT = SimpleNamespace(to_screen=lambda fx, fy: (fx * 1470, fy * 956), bounds=(0, 0, 1470, 956))
+FILES = m.Files([m.File("a", False, (0.5, 1.4), False, False, "a")], (0.2, 0.2, 0.8, 0.8))
 FLAGS_CHANGED = Q.kCGEventFlagsChanged
 
 
@@ -104,6 +107,11 @@ CASES += [
     ("drag", lambda: m.drag(SHOT, (0.1, 0.8), (0.3, 0.8)), plain),
     ("scroll", lambda: m.scroll(SHOT, 0.5, 0.5, "down", 3), plain),
     ("mouse move", lambda: m.move_mouse(SHOT, 0.2, 0.2), plain),
+    ("Command-click", lambda: m.click(SHOT, 0.4, 0.1, command=True),
+     lambda ev: None if [(k, f & MODS) for k, _, f in ev]
+     == [(Q.kCGEventMouseMoved, 0), (Q.kCGEventLeftMouseDown, CMD), (Q.kCGEventLeftMouseUp, CMD),
+         (FLAGS_CHANGED, 0)] else "not Command on the press and the release alone"),
+    ("scroll to a file", lambda: m.scroll_files(SHOT, FILES, FILES.files[0]), plain),
 ]
 
 

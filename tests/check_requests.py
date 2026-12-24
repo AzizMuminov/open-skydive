@@ -1576,6 +1576,8 @@ def local_setup(run, agent, sees: bool) -> dict:
     (ask_memo); the closed reads, the waits for a yes, the chains and the step log's outcomes
     are kept for L3 and L4. Returns what it did, for the meta."""
     LOCAL["server"] = True
+    if hasattr(run, "NoPlanner"):
+        run.NoPlanner = lambda: None  # goals need OpenRouter: --local has no planner
     timed = LOCAL["timed"] = run.TimedJev
     ask0 = timed.ask
 
@@ -3081,13 +3083,15 @@ L4_READERS = {
     "last_step": "finishes", "command_done": "run",
     "target": "support plan locate scroll leans_to run", "drop_target": "drag_from support plan",
     "at_pointer": "plan", "select_from": "support plan picked_line", "select_to": "support plan picked_line",
-    "select_part": "support plan picked_line", "select_place": "by_place", "select_sentence": "plan",
+    "select_part": "support plan picked_line", "select_place": "by_place further_down",
+    "select_sentence": "plan",
     "text": "support best_sum plan then_step",
     "browser": "support best_sum plan then_step",
     "menu_*": "support menu_choice action_probs then_step",
     "shortcut": "support action_probs gets_there then_step", "times": "times",
     "system_key": "support action_probs", "app": "away support then_step",
     "folder": "support plan", "scroll_direction": "support plan", "scroll_amount": "support plan",
+    "scroll_to": "plan",
     "scroll_part": "leans_to_look", "target_box": "plan", "target_visible": "plan",
     "select_start": "pick_words _pick_words", "select_end": "pick_words _pick_words"}
 HELPERS = {"top", "<lambda>", "<genexpr>", "<listcomp>", "<dictcomp>", "<setcomp>"}
@@ -3426,7 +3430,7 @@ PLAN_READS = {
     "drag": ("target", "drop_target", "at_pointer", "target_box", "target_visible"),
     "select_text": ("select_from", "select_to", "select_part", "select_place",
                     "select_sentence", "target", "target_box", "target_visible"),
-    "scroll": ("scroll_direction", "scroll_amount", "times", "target", "at_pointer",
+    "scroll": ("scroll_direction", "scroll_amount", "scroll_to", "times", "target", "at_pointer",
                "target_box", "target_visible"),
     "nudge_mouse": ("scroll_direction", "times", "target_box", "target_visible"),
     "type_text": ("text", "browser"), "go_to_website": ("text", "browser"),

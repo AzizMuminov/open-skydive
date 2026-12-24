@@ -123,6 +123,12 @@ def main() -> int:
         bad += not ok
         print(f"  {'ok  ' if ok else 'BAD '} {name}: ended after {took:.2f} s"
               f" (between {lo:.1f} and {hi:.1f} s)")
+    t = time.time()  # after a button that seems to have done nothing it waits for less
+    agent.Brain.await_page(Reads([(0, MENU + YOUTUBE, True)]), SimpleNamespace(
+        elements=MENU + YOUTUBE, whole=False), most=0.5)
+    ok = 0.4 <= time.time() - t <= 0.9
+    bad += not ok
+    print(f"  {'ok  ' if ok else 'BAD '} a shorter wait for a page that doesn't come: {time.time() - t:.2f} s")
     if bad:
         print(f"{bad} wrong")
         return 1

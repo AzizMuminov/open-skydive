@@ -12,6 +12,7 @@ System Settings > Privacy & Security:
 from __future__ import annotations
 
 import base64
+import glob
 import json
 import math
 import os
@@ -23,7 +24,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import ApplicationServices as AX
 import Foundation
@@ -225,12 +226,13 @@ def app_context() -> dict:
             if sel and str(sel).strip():
                 out["selected_text"] = _clip(str(sel))
             else:
-                rows = _get(focus, "AXSelectedRows") or _get(focus, "AXSelectedChildren") or []
+                rows = list(_get(focus, "AXSelectedRows") or _get(focus, "AXSelectedChildren") or [])
                 # each cut like the names on screen: a row can hold a whole message preview
-                names = [n[:70] for n in (" ".join(_row_label(r).split())
-                                          for r in list(rows)[:12]) if n]
+                names = [n[:70] for n in (" ".join((_row_label(r) or str(_get(r, "AXTitle") or "")
+                                                    ).split()) for r in rows[:12]) if n]
                 if names:
-                    out["selected_items"] = names
+                    more = [f"and {len(rows) - 12} more"] if len(rows) > 12 else []
+                    out["selected_items"] = names + more
     except Exception:
         pass
     return out
@@ -256,6 +258,17 @@ def open_app(name: str, timeout: float = 8.0) -> str:
 BROWSERS = {"Safari", "Google Chrome", "Firefox", "Arc", "Microsoft Edge", "Brave Browser",
             "Opera", "Vivaldi", "Orion", "Zen", "Zen Browser", "DuckDuckGo", "Chromium",
             "Safari Technology Preview", "Firefox Developer Edition", "Comet", "Dia"}
+
+
+def region() -> str:
+    """The country and the currency this Mac is set to, "United States, USD": which shops and prices
+    are of use to the person at it."""
+    here = Foundation.NSLocale.currentLocale()
+    if not here.countryCode():
+        return ""
+    english = Foundation.NSLocale.alloc().initWithLocaleIdentifier_("en")
+    return ", ".join(x for x in (english.localizedStringForCountryCode_(here.countryCode()),
+                                 here.currencyCode()) if x)
 
 
 def open_url(url: str, browser: str | None = None) -> str:
@@ -310,6 +323,7 @@ class Shot:
     context: dict = field(default_factory=dict)  # what the app says of itself (app_context())
     window: tuple | None = None                # its front window (fractions), from app_context()
     whole: bool = False                        # the walk for `elements` ended by itself
+    main: tuple | None = None                  # a web page's main part (fractions), if it has one
 
     def to_screen(self, fx: float, fy: float) -> tuple[float, float]:
         x, y, w, h = self.bounds
@@ -469,10 +483,12 @@ def _plain(ev) -> None:
     Quartz.CGEventSetFlags(ev, Quartz.CGEventGetFlags(ev) & ~_HELD)
 
 
-def _mouse(kind: int, x: float, y: float, button: int, clicks: int = 1) -> None:
+def _mouse(kind: int, x: float, y: float, button: int, clicks: int = 1, held: int = 0) -> None:
     ev = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), button)
     Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, clicks)
     _plain(ev)
+    if held:
+        Quartz.CGEventSetFlags(ev, Quartz.CGEventGetFlags(ev) | held)
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
 
@@ -482,9 +498,12 @@ def _point(shot: Shot, fx: float, fy: float) -> tuple[float, float]:
     return shot.to_screen(fx, fy)
 
 
-def click(shot: Shot, fx: float, fy: float, button: str = "left", count: int = 1) -> str:
-    """Move the pointer there and click (count 2 = double-click, 3 = triple-click)."""
+def click(shot: Shot, fx: float, fy: float, button: str = "left", count: int = 1,
+          command: bool = False) -> str:
+    """Move the pointer there and click (count 2 = double-click, 3 = triple-click). command:
+    with the Command key, which adds a file to the ones selected, or takes it out."""
     _need_ax()
+    held = Quartz.kCGEventFlagMaskCommand if command else 0
     x, y = _point(shot, fx, fy)
     wait = _went(x, y, {"click": [x, y], "n": count, "button": button})
     if button == "right":
@@ -493,13 +512,16 @@ def click(shot: Shot, fx: float, fy: float, button: str = "left", count: int = 1
         down, up, btn = Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft
     _mouse(Quartz.kCGEventMouseMoved, x, y, btn)
     time.sleep(max(0.05, wait))  # pressed when the gold arrow gets there, not before
-    for n in range(1, count + 1):
-        _mouse(down, x, y, btn, n)
-        time.sleep(0.03)
-        _mouse(up, x, y, btn, n)
-        time.sleep(0.05)
-    what = "Right-clicked" if button == "right" else {1: "Clicked", 2: "Double-clicked",
-                                                      3: "Triple-clicked"}.get(count, "Clicked")
+    try:
+        for n in range(1, count + 1):
+            _mouse(down, x, y, btn, n, held)
+            time.sleep(0.03)
+            _mouse(up, x, y, btn, n, held)
+            time.sleep(0.05)
+    finally:
+        _let_go(held)
+    what = "Right-clicked" if button == "right" else "Command-clicked" if command else {
+        1: "Clicked", 2: "Double-clicked", 3: "Triple-clicked"}.get(count, "Clicked")
     return f"{what} at ({x:.0f}, {y:.0f})."
 
 
@@ -544,6 +566,25 @@ def scroll(shot: Shot, fx: float, fy: float, direction: str = "down", lines: int
     return f"Scrolled {direction} {lines} lines at ({x:.0f}, {y:.0f})."
 
 
+def scroll_by(shot: Shot, fx: float, fy: float, right: float, down: float) -> None:
+    """Scroll what is under that point by an exact way, given in fractions of the screen: what is
+    that much further to the right or down comes to where the point is."""
+    _need_ax()
+    x, y = _point(shot, fx, fy)
+    wait = _went(x, y)
+    _mouse(Quartz.kCGEventMouseMoved, x, y, Quartz.kCGMouseButtonLeft)
+    time.sleep(wait)
+    left = [round(right * shot.bounds[2]), round(down * shot.bounds[3])]
+    while any(left):
+        part = [max(-240, min(240, n)) for n in left]
+        ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitPixel, 2,
+                                                  -part[1], -part[0])
+        _plain(ev)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+        left = [n - p for n, p in zip(left, part)]
+        time.sleep(0.01)
+
+
 def move_mouse(shot: Shot, fx: float, fy: float) -> str:
     """Move the pointer there without clicking: what is under it shows its hover state or
     tooltip."""
@@ -569,10 +610,14 @@ class _Gold:
     def __init__(self) -> None:
         self.proc: subprocess.Popen | None = None
         self.at: tuple[float, float] | None = None  # its tip, screen points from the top-left
+        self.lock = threading.Lock()  # what is heard during a goal is answered on another thread
 
     def send(self, msg: dict) -> None:
-        if not gold_on():
-            return
+        if gold_on():
+            with self.lock:
+                self._send(msg)
+
+    def _send(self, msg: dict) -> None:
         try:
             if self.proc is None or self.proc.poll() is not None:
                 here = os.path.dirname(os.path.abspath(__file__))
@@ -868,6 +913,13 @@ def press_keys(keys: str) -> str:
     return f"Pressed {keys} in {frontmost_app()}."
 
 
+def copies() -> int:
+    """How often something was put on the clipboard since the Mac started: macOS counts them. What
+    is on it isn't read."""
+    import AppKit
+    return AppKit.NSPasteboard.generalPasteboard().changeCount()
+
+
 # ---------------------------------------------------------------- media keys
 
 NX_KEYS = {"volume_up": 0, "volume_down": 1, "mute": 7, "play_pause": 16,
@@ -1070,8 +1122,12 @@ def _inked(img, box, contrast: int) -> tuple[int, int, list[bool]] | None:
     return x0, W, inked
 
 
+MAIN_PART = "main part"  # the role of the element that says where a web page's own text is
+
+
 def ui_elements(budget: float = 0.15, limit: int = 150) -> list[Element]:
-    """Clickable things in the front app's window and its menu bar, with labels and frames."""
+    """Clickable things in the front app's window and its menu bar, with labels and frames. And a
+    web page's main part (HTML's <main>), which leaves out banners, menus and what is below it."""
     pid = front_pid()
     if pid is None:
         return []
@@ -1106,6 +1162,8 @@ def ui_elements(budget: float = 0.15, limit: int = 150) -> list[Element]:
         f = _frame(pos, size)
         if role != "AXWindow" and pos is not None and f is None:
             continue  # off screen: skip it and everything inside
+        if sub == "AXLandmarkMain" and f:
+            out.append(Element(MAIN_PART, "", *f))
         kind = ROLES.get(role)
         if kind == "option" and parent == "AXTabGroup":
             kind = "tab"
@@ -1135,6 +1193,248 @@ def ui_elements(budget: float = 0.15, limit: int = 150) -> list[Element]:
         if kids and depth < 40:
             stack.extend((k, role, depth + 1) for k in reversed(list(kids)))
     return out
+
+
+# ---------------------------------------------------------------- Finder's files
+# For a step that takes many files at once. ui_elements reads what is in view, and stops when its
+# time is up; this reads every file of the folder, also those further down than the window shows.
+
+
+@dataclass
+class File:
+    """A file or folder that Finder lists."""
+    name: str
+    folder: bool
+    spot: tuple[float, float]  # its icon, where to click it: fractions of the screen, outside
+    #                            the window (or the screen) when it is scrolled out of view
+    shown: bool                # it can be clicked there now
+    selected: bool
+    key: str                   # tells it from another one with the same name
+
+
+@dataclass
+class Files:
+    """What Finder's window in front lists, or the desktop."""
+    files: list[File]          # from the top
+    area: tuple[float, float, float, float]  # the part of the screen that shows them
+    picked: int = 0            # how many are selected, also of those not in `files`
+    whole: bool = False        # all that is there was read, and it is the only list
+    columns: bool = False      # the view as columns: this is the last one,
+    before: Files | None = None  # and this the one left of it, if it is in view
+    more: int | None = None    # as icons: how many others there are, which only a scroll brings
+
+    def moved(self, view: Files) -> Files:
+        """The whole list after a scroll, from a new look at the part of it now in view, with
+        the files in it that weren't known yet."""
+        now, known = {f.key: f for f in view.files}, {f.key for f in self.files}
+        both = next((f for f in self.files if f.key in now), None)
+        dx, dy = (b - a for a, b in zip(both.spot, now[both.key].spot)) if both else (0.0, 0.0)
+        files = [now.get(f.key) or replace(f, spot=(f.spot[0] + dx, f.spot[1] + dy), shown=False)
+                 for f in self.files]
+        new = [f for f in view.files if f.key not in known]
+        up = new and files and new[0].spot[::-1] < files[0].spot[::-1]
+        files = new + files if up else files + new
+        if view.more is None:
+            return replace(view, whole=self.whole, files=files)
+        return replace(view, whole=self.whole, files=files, picked=sum(f.selected for f in files),
+                       more=max(0, len(view.files) + view.more - len(files)))
+
+
+def finder_files(whole: bool = True, budget: float = 6.0) -> Files | None:
+    """The files and folders in Finder's window in front, or those on the desktop when it has
+    none: those in view first, and with `whole`, in a list, as many of the others as it can read in
+    `budget` s (about 4 ms each). As icons, those near the view, and how many `more` there are.
+    None if Finder isn't in front or lists no files."""
+    end = time.time() + budget
+    if frontmost_app() != "Finder":
+        return None
+    app = AX.AXUIElementCreateApplication(front_pid())
+    top = _get(app, "AXFocusedWindow") or _get(app, "AXMainWindow") or next(
+        (k for k in _get(app, "AXChildren") or [] if _get(k, "AXRole") == "AXScrollArea"), None)
+    if top is None:
+        return None
+    desktop = _get(top, "AXRole") == "AXScrollArea"
+    lists: dict[tuple, list[File]] = {}  # by the part of the window they are in: one for each
+    picked: dict[tuple, int] = {}        # column in the view as columns
+    more: dict[tuple, int] = {}
+    all_read, columns = True, False
+    x0, y0, w, h = _usable()
+    stack = [(top, (x0, y0, x0 + w, y0 + h), 0)]
+    while stack:
+        el, area, depth = stack.pop()
+        role, pos, size, name, url, chosen, kids = _attrs(el, [
+            "AXRole", "AXPosition", "AXSize", "AXFilename", "AXURL", "AXSelected", "AXChildren"])
+        box = _points(pos, size)
+        if role in ("AXToolbar", "AXMenuBar") or depth > 14:
+            continue
+        if role == "AXScrollArea" and box:
+            area = (max(area[0], box[0]), max(area[1], box[1]),
+                    min(area[2], box[2]), min(area[3], box[3]))
+            if area[0] >= area[2] or area[1] >= area[3]:
+                continue  # a column scrolled out of the window
+        columns |= role == "AXBrowser"
+        if role == "AXList":  # as icons, it has only those near the view. (It tells the others too
+            # when asked for them by their number, but then a click on them does nothing: macOS 26)
+            n = AX.AXUIElementGetAttributeValueCount(el, "AXChildren", None)[1] or 0
+            more[area] = more.get(area, 0) + max(0, n - len(kids or []))
+        if role in ("AXOutline", "AXTable"):
+            head = _get(el, "AXHeader")  # Name, Date Modified...: rows scroll away under it
+            parts = [] if head is None else [head, *(_get(head, "AXChildren") or [])]
+            ends = [_points(*_attrs(p, ["AXPosition", "AXSize"])) for p in parts]
+            under = (area[0], max([area[1], *(e[3] for e in ends if e)]), area[2], area[3])
+            files, done = _rows(el, end, whole)
+            lists.setdefault(under, []).extend(files)
+            picked[under] = len(_get(el, "AXSelectedRows") or [])
+            all_read &= done or not files
+        elif name and box:
+            if desktop and not url:  # a stack: it hides the files in it
+                all_read = False
+            else:
+                lists.setdefault(area, []).append(
+                    File(str(name), _is_folder(url), ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2),
+                         True, bool(chosen), str(url or name)))
+        else:
+            stack.extend((k, area, depth + 1) for k in reversed(list(kids or [])))
+    lists = {a: fs for a, fs in lists.items() if fs}
+    if not lists:
+        return None
+    over = _windows() if desktop else []  # they cover what is on the desktop
+    bx, by, bw, bh = _display()
+    out = None
+    for area in sorted(lists, key=lambda a: a[0])[-2 if columns else -1:]:
+        for f in lists[area]:
+            x, y = f.spot
+            f.shown = (area[0] <= x <= area[2] and area[1] + 4 <= y <= area[3] - 4
+                       and not any(l <= x <= r and t <= y <= b for l, t, r, b in over))
+            f.spot = ((x - bx) / bw, (y - by) / bh)
+        out = Files(lists[area], ((area[0] - bx) / bw, (area[1] - by) / bh,
+                                  (area[2] - bx) / bw, (area[3] - by) / bh),
+                    picked.get(area, sum(f.selected for f in lists[area])),
+                    whole and all_read and len(lists) == 1 and not columns and not more.get(area),
+                    columns, out, more.get(area))
+    return out
+
+
+def _rows(table, end: float, whole: bool) -> tuple[list[File], bool]:
+    """The files in the rows of a list (points), top to bottom, read until `end`, or only those in
+    view, and whether every row was read; none for the sidebar, whose rows have no file."""
+    rows = list(_get(table, "AXVisibleRows") or [])
+    if whole:
+        first = set(rows)
+        rows += [r for r in _get(table, "AXRows") or [] if r not in first]
+    out: list[File] = []
+    at = None  # in which cell of a row the name is, and where in it: the same in every row
+    done = whole
+    for n, row in enumerate(rows):
+        if (n == 12 and not out) or time.time() > end:
+            done = False
+            break
+        pos, size, picked, cells = _attrs(row, ["AXPosition", "AXSize", "AXSelected", "AXChildren"])
+        line, cells, parts = _points(pos, size), list(cells or []), {}
+        for c, p in [at] if at else [(c, p) for c in range(2) for p in range(4)]:
+            if c not in parts:
+                parts[c] = list(_get(cells[c], "AXChildren") or []) if c < len(cells) else []
+            if p >= len(parts[c]):
+                continue
+            name, url, pos, size = _attrs(parts[c][p], ["AXFilename", "AXURL", "AXPosition",
+                                                        "AXSize"])
+            box = _points(pos, size)
+            if name and line and box:
+                at = c, p  # (its icon is left of the name: a click there doesn't start renaming)
+                out.append(File(str(name), _is_folder(url), (box[0] - 12, (line[1] + line[3]) / 2),
+                                True, bool(picked), str(url or f"{name} {n}")))
+                break
+    return sorted(out, key=lambda f: f.spot[1]), done
+
+
+def own_folder(name: str) -> set[str]:
+    """What Finder calls one of the Mac's own folders in any language: "Pictures", "Bilder"...
+    (Its address there is only a number.)"""
+    out = {name}
+    for path in glob.glob("/System/Library/CoreServices/SystemFolderLocalizations/*.lproj/*.strings"):
+        try:
+            with open(path, "rb") as f:
+                out.add(plistlib.load(f).get(name) or name)
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def _is_folder(url) -> bool:
+    """A folder's address ends with a slash. So does that of an app, or of another file that is a
+    folder inside, which its ending tells."""
+    path = str(url or "")
+    if not path.endswith("/"):
+        return False
+    ext = os.path.splitext(path.rstrip("/"))[1][1:]
+    if not ext:
+        return True
+    global _types
+    if _types is None:
+        import objc
+        try:
+            objc.loadBundle("UniformTypeIdentifiers", {}, "/System/Library/Frameworks/"
+                            "UniformTypeIdentifiers.framework")
+            _types = objc.lookUpClass("UTType")
+        except (ImportError, objc.error):
+            _types = False
+    kind = _types.typeWithFilenameExtension_(ext) if _types else None
+    package = _types.typeWithIdentifier_("com.apple.package") if _types else None
+    return not (kind and package and kind.conformsToType_(package))
+
+
+_types = None
+
+
+def _points(pos, size) -> tuple[float, float, float, float] | None:
+    """Left, top, right, bottom in screen points, also of what is off the screen."""
+    if pos is None or size is None:
+        return None
+    ok1, p = AX.AXValueGetValue(pos, AX.kAXValueCGPointType, None)
+    ok2, z = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
+    return (p.x, p.y, p.x + z.width, p.y + z.height) if ok1 and ok2 else None
+
+
+def _display() -> tuple[float, float, float, float]:
+    b = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+    return b.origin.x, b.origin.y, b.size.width, b.size.height
+
+
+def _usable() -> tuple[float, float, float, float]:
+    """The main display without the menu bar and the Dock: x, y, width, height in points."""
+    import AppKit
+    x, y, w, h = _display()
+    try:
+        whole, free = (AppKit.NSScreen.screens()[0].frame(),  # (measured from the bottom left)
+                       AppKit.NSScreen.screens()[0].visibleFrame())
+        top = whole.size.height - free.origin.y - free.size.height
+        return x + free.origin.x, y + top, free.size.width, free.size.height
+    except (IndexError, AttributeError):
+        return x, y, w, h
+
+
+def _windows() -> list[tuple[float, float, float, float]]:
+    """Where the ordinary windows on the screen are, in points."""
+    out = []
+    for w in Quartz.CGWindowListCopyWindowInfo(
+            Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements,
+            Quartz.kCGNullWindowID) or []:
+        b = w.get("kCGWindowBounds") or {}
+        if int(w.get("kCGWindowLayer") or 0) == 0 and float(w.get("kCGWindowAlpha") or 0) > 0:
+            x, y = float(b.get("X", 0)), float(b.get("Y", 0))
+            out.append((x, y, x + float(b.get("Width", 0)), y + float(b.get("Height", 0))))
+    return out
+
+
+def scroll_files(shot: Shot, there: Files, f: File) -> str:
+    """Scroll Finder's list until a file further up or down is in the middle of it, or one further
+    along the strip of the view as a gallery."""
+    l, t, r, b = there.area
+    if l <= f.spot[0] <= r:
+        scroll_by(shot, (l + r) / 2, (t + b) / 2, 0.0, f.spot[1] - (t + b) / 2)
+    else:
+        scroll_by(shot, (l + r) / 2, f.spot[1], f.spot[0] - (l + r) / 2, 0.0)
+    return f"Scrolled to {f.name}."
 
 
 @dataclass

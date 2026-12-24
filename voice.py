@@ -221,8 +221,11 @@ class Mic:
         """The agent acted on what was said so far; start a new utterance."""
         self._cut = True
 
-    def events(self) -> Iterator[tuple[str, str | None]]:
-        print("Listening...")
+    def events(self, over: threading.Event | None = None) -> Iterator[tuple[str, str | None]]:
+        """What is said, as the module's description says. With `over`, only until that is set:
+        a second one on another thread, while the agent works on a goal and the first waits."""
+        if over is None:
+            print("Listening...")
         preroll: collections.deque = collections.deque(maxlen=6)  # 0.3 s before speech
         frames: list[np.ndarray] = []
         quiet = loud_s = 0.0
@@ -231,7 +234,7 @@ class Mic:
         text = ""
         self._cut = False
         ended = False
-        while not ended:
+        while not ended and not (over and over.is_set()):
             # Take everything recorded so far (the agent may have been busy acting).
             pending = [self._take()]
             while not self.blocks.empty():
@@ -239,6 +242,8 @@ class Mic:
             if pending[-1] is None:  # the audio ended (a file or FIFO): these are the last
                 ended = True
                 pending.pop()
+                if over:
+                    self.blocks.put(None)  # for the one that waits, which ends then too
             if self._cut:
                 self._cut, frames, text, early = False, [], "", False
                 preroll.clear()

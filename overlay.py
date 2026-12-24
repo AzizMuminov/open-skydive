@@ -100,18 +100,19 @@ class PointerView(AppKit.NSView):
 
 
 class BubbleView(AppKit.NSView):
-    """A rounded box around a line or two of text, as big as the text needs."""
+    """A rounded box around some text, as big as the text needs: a question before files are moved
+    to the Trash names some of them, and ends with what it asks."""
 
     def initWithText_(self, text):
         style = AppKit.NSMutableParagraphStyle.alloc().init()
         style.setLineBreakMode_(AppKit.NSLineBreakByWordWrapping)
-        words = AppKit.NSAttributedString.alloc().initWithString_attributes_(text[:200], {
+        words = AppKit.NSAttributedString.alloc().initWithString_attributes_(text[:600], {
             AppKit.NSFontAttributeName:
                 AppKit.NSFont.systemFontOfSize_weight_(17, AppKit.NSFontWeightSemibold),
             AppKit.NSForegroundColorAttributeName: _rgb("#fff3b0"),
             AppKit.NSParagraphStyleAttributeName: style})
         size = words.boundingRectWithSize_options_(
-            (420, 400), AppKit.NSStringDrawingUsesLineFragmentOrigin).size
+            (560 if len(text) > 200 else 420, 400), AppKit.NSStringDrawingUsesLineFragmentOrigin).size
         self = objc.super(BubbleView, self).initWithFrame_(
             ((0, 0), (math.ceil(size.width) + 34, math.ceil(size.height) + 24)))
         if self is None:

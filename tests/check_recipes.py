@@ -59,7 +59,8 @@ def brain(model, works=lambda command: True) -> agent.Brain:
     b.book, b.lesson, b.running, b.recent = recipes.Book(FOLDER), None, None, []
     b._heard = b._to_page = b._after = b.pending = b.last = None
     b.did, b.said_on_screen = [], []
-    b.mac.say, b.mac.sound = b.said_on_screen.append, lambda kind: True
+    b.mac.say = lambda text, secs=6.0: b.said_on_screen.append(text)
+    b.mac.sound = lambda kind: True
 
     def run(command, shot=None, first=None, **_):
         b.did.append(command)
@@ -203,7 +204,7 @@ def with_jev(repeat: int) -> list[str]:
             os.remove(os.path.join(FOLDER, f))
         b = agent.Brain(decide.Jev(decide.api_key()), tests.NoLog(), env=tests.FakeMac(screens, tests.CASES[0]))
         b.mac.go(screen)
-        b.mac.say = lambda text: None
+        b.mac.say = lambda text, secs=6.0: None
         did: list[str] = []
 
         def carry_out(command, shot=None, first=None, **_):

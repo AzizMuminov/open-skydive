@@ -72,6 +72,8 @@ class Recipe:
     worked: int = 0
     failed: int = 0
     path: str = ""            # its file
+    true_when: list[str] = field(default_factory=list)  # of a goal (goals.py): what the screen shows
+    #                                                     once it is reached, checked at the end
 
     @property
     def title(self) -> str:
@@ -80,7 +82,7 @@ class Recipe:
 
     def commands(self, values: dict[str, str | None]) -> list[str]:
         """The steps with the blanks filled in."""
-        return [BLANK.sub(lambda m: values.get(m[1]) or m[0], s) for s in self.steps]
+        return filled(self.steps, values)
 
     def missing(self, values: dict[str, str | None]) -> list[str]:
         """The blanks a step needs and nobody filled."""
@@ -106,6 +108,7 @@ class Running:
     stuck: bool = False            # the step at `step` didn't work: the user may show it
     shown: list[str] = field(default_factory=list)  # what they did for it since
     since: float = field(default_factory=time.time)
+    said: str = ""                 # what the user asked for, in their words
 
 
 class Book:
@@ -135,7 +138,8 @@ class Book:
                 return None
             return Recipe(goal, steps[:MOST_STEPS], blanks, str(item.get("taught") or ""),
                           int(item.get("worked") or 0),
-                          int(item.get("failed") or 0), path)
+                          int(item.get("failed") or 0), path,
+                          [str(s) for s in item.get("true_when") or []])
         except (KeyError, TypeError, ValueError):
             return None
 
@@ -154,7 +158,8 @@ class Book:
             old = next((x for x in self.recipes if x.path and _same(x.goal, r.goal)), None)
             r.path = old.path if old else self._new_path(r.goal)
         body = {"goal": r.goal, "taught": r.taught, "steps": r.steps, "blanks": r.blanks,
-                "worked": r.worked, "failed": r.failed}
+                "worked": r.worked, "failed": r.failed,
+                **({"true_when": r.true_when} if r.true_when else {})}
         part = r.path + ".part"  # never half a file
         with open(part, "w", encoding="utf-8") as fh:
             json.dump(body, fh, indent=2, ensure_ascii=False)
@@ -195,6 +200,8 @@ class Book:
         p = {k: v or 0.0 for k, v in ((answer or {}).get("probabilities") or {}).items()}
         offered = self.offered()
         best = max((t for t in offered if t in p), key=p.get, default=None)
+        if best and offered[best].true_when and p.get("none", 0.0) > 0.5:
+            best = None  # a goal's recipe does a lot at once: only when it is likelier than not
         return (offered[best], p[best]) if best and p[best] >= MAYBE else (None, 0.0)
 
     # ---------------------------------------------------------------- questions for the model
@@ -276,6 +283,11 @@ def mark(text: str, detail: str, blank: str) -> str:
     return "".join(out)
 
 
+def filled(texts: list[str], values: dict[str, str | None]) -> list[str]:
+    """Texts with their blanks filled in."""
+    return [BLANK.sub(lambda m: values.get(m[1]) or m[0], s) for s in texts]
+
+
 def unfill(text: str, values: dict[str, str | None]) -> str:
     """A command with the details said this time taken out again: "type Paris" as "type {place}"."""
     for blank, words in values.items():
@@ -297,32 +309,21 @@ def goal_of(jev, said: str, phrases: Callable[[str], list[str]]) -> str | None:
     return None if goal in (None, "none") else goal
 
 
-def learn(jev, goal: str, steps: list[str], phrases: Callable[[str], list[str]]) -> Recipe:
+def learn(jev, goal: str, steps: list[str], phrases: Callable[[str], list[str]],
+          true_when: list[str] | None = None, details: list[str] | None = None) -> Recipe:
     """A recipe from a goal and its steps as they were said: the details in the goal that come
-    back in a step become blanks, there and in the steps."""
+    back in a step become blanks, there and in the steps (and in `true_when`, what is so once the
+    goal is reached). `details`: the words that are details, when the language model picked them
+    (goals.py: its jobs share many words with the goal that are none)."""
     taught, blanks = goal, {}
-    steps = list(steps)
+    steps, true_when = list(steps), list(true_when or [])
     while len(blanks) < MOST_DETAILS:
-        rest = [p for part in BLANK.split(goal)[::2] for p in phrases(part)]
-        rest = [p for p in dict.fromkeys(rest) if set(re.findall(r"\w+", p.lower())) - SMALL
-                and any(mark(s, p, "x") != s for s in steps)]
-        if not rest:
-            break
-        a = jev.ask({"what_is_taught": BLANK.sub(r"(\1)", goal),
-                     "its_steps": [BLANK.sub(r"(\1)", s) for s in steps]},
-                    {"detail": {"type": "choice", "criteria": {
-                        **dict.fromkeys(rest), "none": "no detail left: the rest is what is always "
-                                                       "the same about it"}, "instructions":
-                        "The user taught this, and will ask for it again with other details. Which "
-                        "words of `what_is_taught` are a detail that will be different another "
-                        "time: which place, person, day, amount, thing or words? The whole detail "
-                        "and nothing else, without 'to', 'for', 'in' or 'the' before it. Not the "
-                        "words that say what kind of task it is. Brackets mark the details found "
-                        "already."},})
-        # with two details left, each is only half as likely: what counts is that there is one
-        p = {k: v or 0.0 for k, v in ((a.get("detail") or {}).get("probabilities") or {}).items()}
-        detail = max((k for k in p if k in rest), key=p.get, default=None)
-        if detail is None or 1 - p.get("none", 0.0) < DETAIL or p[detail] <= 0.0:
+        if details is None:
+            detail = _detail(jev, goal, steps, phrases)
+        else:
+            detail = next((d for d in details if mark(goal, d, "x") != goal
+                           and any(mark(s, d, "x") != s for s in steps)), None)
+        if detail is None:
             break
         kind = _kind(jev, goal, detail)
         blank, n = kind, 2
@@ -330,7 +331,32 @@ def learn(jev, goal: str, steps: list[str], phrases: Callable[[str], list[str]])
             blank, n = f"{kind} {n}", n + 1
         blanks[blank] = kind
         goal, steps = mark(goal, detail, blank), [mark(s, detail, blank) for s in steps]
-    return Recipe(goal, steps, blanks, taught)
+        true_when = [mark(s, detail, blank) for s in true_when]
+    return Recipe(goal, steps, blanks, taught, true_when=true_when)
+
+
+def _detail(jev, goal: str, steps: list[str], phrases: Callable[[str], list[str]]) -> str | None:
+    """The next detail in what was taught, None when the rest is always the same."""
+    rest = [p for part in BLANK.split(goal)[::2] for p in phrases(part)]
+    rest = [p for p in dict.fromkeys(rest) if set(re.findall(r"\w+", p.lower())) - SMALL
+            and any(mark(s, p, "x") != s for s in steps)]
+    if not rest:
+        return None
+    a = jev.ask({"what_is_taught": BLANK.sub(r"(\1)", goal),
+                 "its_steps": [BLANK.sub(r"(\1)", s) for s in steps]},
+                {"detail": {"type": "choice", "criteria": {
+                    **dict.fromkeys(rest), "none": "no detail left: the rest is what is always "
+                                                   "the same about it"}, "instructions":
+                    "The user taught this, and will ask for it again with other details. Which "
+                    "words of `what_is_taught` are a detail that will be different another "
+                    "time: which place, person, day, amount, thing or words? The whole detail "
+                    "and nothing else, without 'to', 'for', 'in' or 'the' before it. Not the "
+                    "words that say what kind of task it is. Brackets mark the details found "
+                    "already."},})
+    # with two details left, each is only half as likely: what counts is that there is one
+    p = {k: v or 0.0 for k, v in ((a.get("detail") or {}).get("probabilities") or {}).items()}
+    detail = max((k for k in p if k in rest), key=p.get, default=None)
+    return None if detail is None or 1 - p.get("none", 0.0) < DETAIL or p[detail] <= 0.0 else detail
 
 
 def _kind(jev, goal: str, detail: str) -> str:
@@ -356,7 +382,9 @@ def fill(jev, r: Recipe, said: str,
                             "formatting', 'and make it bold', 'and send it'",
             "another way": "they say how to do it, and it is another way: 'search the web for ...', "
                            "'google ...', 'open the page of ...'",
-            "something else": "another task"}, "instructions":
+            "something else": "another task" + (
+                ", or the same one for another folder, app or person than the recipe's: 'my documents' "
+                "when its steps open the Desktop" if r.true_when else "")}, "instructions":
             "The user's words may mean the saved recipe `recipe`, whose steps are: "
             + "; ".join(BLANK.sub(r"(\1)", s) for s in r.steps) + ". What do they want done now?"},
         **{f"blank_{n}": {"type": "choice", "criteria": {

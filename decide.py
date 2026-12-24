@@ -354,16 +354,16 @@ def score(answers: dict, name: str) -> float | None:
     return float(a["score"]) if a.get("type") == "score" and a.get("score") is not None else None
 
 
-def level(answers: dict, name: str) -> tuple[int | None, float]:
-    """Most likely level of a score (0 = first level) and its probability."""
+def level(answers: dict, name: str) -> int | None:
+    """The level of a score (0 = the first): the middle one, with half of the probability up to
+    it. Torn between the first and the third, it is the second."""
     a = answers.get(name) or {}
     if a.get("type") != "score":
-        return None, 0.0
-    p = a.get("probabilities") or {}
-    k = max(p, key=lambda x: p[x] or 0) if p else None
-    if k is None or not str(k).isdigit():  # no probabilities, or not keyed by level number
-        return (round(a["score"]), 0.0) if a.get("score") is not None else (None, 0.0)
-    return int(k), float(p[k] or 0)
+        return None
+    p = {int(k): v or 0.0 for k, v in (a.get("probabilities") or {}).items() if str(k).isdigit()}
+    if not any(p.values()):  # no probabilities, or not keyed by level number
+        return round(a["score"]) if a.get("score") is not None else None
+    return next(k for k in sorted(p) if sum(p[x] for x in p if x <= k) >= sum(p.values()) / 2)
 
 
 def box(answers: dict, name: str) -> tuple[dict | None, float]:

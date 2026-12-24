@@ -19,7 +19,7 @@ out, summed over the turns), `extra` = acts - best when it passed, `over_budget`
 the scenario's max_req (None without one), and `fail_slot`: where a failure went wrong, the slot
 of the first expected step it didn't do (window, thing, act, text, submit: its mark, else a
 guess), "extra" for an action when nothing more was expected, "confirm" for waiting, or not, for
-a spoken yes, "sound" for the wrong sounds. The summary gives these per group (actions and
+a spoken yes, "sound" for the wrong sounds, "goal" for a command taken for a goal (goals.py). The summary gives these per group (actions and
 requests averaged over the runs that didn't hit an error) and, with --repeat, the scenarios that
 failed at least once.
 
@@ -111,7 +111,7 @@ TAB_APPS = set(mac.BROWSERS) | {"Finder", "Terminal"}  # apps with window tabs
 NUMBERED_TABS = set(mac.BROWSERS) | {"Terminal"}  # Command-1 to 9 pick a tab (Finder: the view)
 VIEWS = {"cmd+1": "icons", "cmd+2": "list", "cmd+3": "columns", "cmd+4": "gallery"}  # Finder
 SLOTS = ("window", "thing", "act", "text", "submit")
-FAIL_SLOTS = SLOTS + ("extra", "confirm", "sound", "end")  # the order failures are listed in
+FAIL_SLOTS = SLOTS + ("extra", "confirm", "sound", "end", "goal")  # the order failures are listed in
 Quartz = mac.Quartz
 
 
@@ -404,7 +404,7 @@ def matches(step: Step, a: Action, fake: "FakeMac") -> bool:
         return a.kind == "url" and search_query(a.name) == norm_text(step.a) and in_browser(step, a)
     if k == "folder":
         return a.kind == "folder" and a.name == step.a
-    if k in ("click", "double", "right"):
+    if k in ("click", "double", "right", "also"):
         return a.kind == k and inside(fake.box(step.a), a.point)
     if k == "drag":
         return a.kind == "drag" and inside(fake.box(step.a), a.point) and inside(fake.box(step.b), a.end)
@@ -777,6 +777,9 @@ class FakeMac:
             select([(t.left, t.top, t.right, t.bottom) for t in self._lines() if inside((t.left, t.top, t.right, t.bottom), a.point, 0.003)][:1])
         elif a.kind == "click" and self.app == "Finder" and file_at(a.point):
             select([files[file_at(a.point)]])
+        elif a.kind == "also" and self.app == "Finder" and file_at(a.point):
+            box, sel = files[file_at(a.point)], self._selected()
+            select([b for b in sel if b != box] + [box] * (box not in sel))
         elif "address" in boxes and self.app in mac.BROWSERS and (
                 (a.kind == "keys" and a.name == "cmd+l")
                 or (a.kind == "click" and inside(boxes["address"], a.point, 0))):
@@ -874,15 +877,29 @@ class FakeMac:
     def focused_field(self) -> str:
         return self.focus
 
+    def _selected(self) -> list:
+        """The boxes of what is selected: as the test's own steps did it, else as drawn."""
+        boxes = self.screens[self.screen].boxes
+        return [b for b, kind in self.marks if kind == "select"] or [
+            boxes[i] for i in DRAWN_SELECTED.get(self.screen, []) if i in boxes]
+
+    def finder_files(self, whole: bool = True) -> mac.Files | None:
+        """mac_actions.finder_files: the files this screen shows (a folder's name has no dot)."""
+        boxes, sel = self.screens[self.screen].boxes, self._selected()
+        there = [mac.File(FILE_NAMES[i], "." not in FILE_NAMES[i], ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2),
+                          True, b in sel, i)
+                 for i, b in boxes.items() if i in FILE_NAMES and b not in self._gone()]
+        if self.app != "Finder" or not there:
+            return None
+        side = max((b[2] for i, b in boxes.items() if i.startswith("side-")), default=0.0)
+        return mac.Files(there, (side, 0.0, 1.0, 1.0), sum(f.selected for f in there), whole)
+
     def app_context(self) -> dict:
         """What the real app would say through Accessibility: the selected text or files (as
         drawn, or as the test's own steps selected them) and the dialog in front."""
         if self.world:
             return self.world.app_context()
-        s = self.screens[self.screen]
-        sel = [b for b, kind in self.marks if kind == "select"]
-        if not sel:
-            sel = [s.boxes[i] for i in DRAWN_SELECTED.get(self.screen, []) if i in s.boxes]
+        s, sel = self.screens[self.screen], self._selected()
         out: dict = {}
         if self.app == "Finder":
             names = [FILE_NAMES[i] for i, b in s.boxes.items()
@@ -921,8 +938,10 @@ class FakeMac:
         self._act(Action("folder", name))
         return f"Opened {name} in Finder."
 
-    def click(self, shot, fx: float, fy: float, button: str = "left", count: int = 1) -> str:
-        kind = "right" if button == "right" else {1: "click", 2: "double"}.get(count, "triple")
+    def click(self, shot, fx: float, fy: float, button: str = "left", count: int = 1,
+              command: bool = False) -> str:
+        kind = "right" if button == "right" else "also" if command else {
+            1: "click", 2: "double"}.get(count, "triple")
         self._act(Action(kind, point=(fx, fy)))
         return f"{kind.title()}ed at ({fx:.3f}, {fy:.3f})."
 
@@ -950,6 +969,9 @@ class FakeMac:
     def scroll(self, shot, fx: float, fy: float, direction: str = "down", lines: int = 8) -> str:
         self._act(Action("scroll", direction, point=(fx, fy), times=lines))
         return f"Scrolled {direction} {lines} lines."
+
+    def scroll_by(self, shot, fx: float, fy: float, right: float, down: float) -> None:
+        self._act(Action("scroll", "down" if down >= 0 else "up", point=(fx, fy)))
 
     def type_text(self, text: str) -> str:
         self._act(Action("type", text))
@@ -2298,6 +2320,16 @@ class NoLog:
         pass
 
 
+class NoPlanner:
+    """Stands in for the language model that goals are given to (goals.py), so that each request
+    asks about goals as it does in the app. The cases have commands only: one taken for a goal
+    fails."""
+    model, last_ms = "none", 0.0
+
+    def next(self, goal, may_wait=True):
+        raise Mismatch(f"took «{goal.said}» for a goal", "goal")
+
+
 def run_case(case: Case, screens: dict, folder: str | None, key: str) -> dict:
     """One scenario, start to end; `folder` gets the agent's log (None: no log)."""
     fake = FakeMac(screens, case)
@@ -2307,7 +2339,7 @@ def run_case(case: Case, screens: dict, folder: str | None, key: str) -> dict:
         import local_dm
         jev = local_dm.client(jev, vars(agent), wait=False)
     log = StepLog(folder) if folder else NoLog()
-    brain = agent.Brain(jev, log, env=fake)
+    brain = agent.Brain(jev, log, env=fake, planner=None if LOCAL else NoPlanner())
     verdict, why, slot, t0 = "pass", "", None, time.time()
     turn_actions: list[list[str]] = []
     turn_sounds: list[list[str]] = []
@@ -2632,7 +2664,7 @@ def main() -> None:
     stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
     out_dir = os.path.join(OUT, stamp)
     os.makedirs(out_dir, exist_ok=True)
-    for old in sorted(d for d in os.listdir(OUT) if os.path.isdir(os.path.join(OUT, d)))[:-KEEP]:
+    for old in sorted(d for d in os.listdir(OUT) if re.match(r"\d{4}-", d))[:-KEEP]:  # its own
         shutil.rmtree(os.path.join(OUT, old), ignore_errors=True)
 
     todo = [(c, k) for k in range(args.repeat) for c in cases]

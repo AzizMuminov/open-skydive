@@ -28,7 +28,9 @@ And paragraphs and sentences named by their place, on a made-up article with a n
 list and a table, its lines read as high as they really are (15 to 37 points in one paragraph):
 which lines are one paragraph, which of them are the main text, which one "the second
 paragraph" is, and where the text that words are picked from has a new line; a whole paragraph is a triple-click in a browser and a drag elsewhere, and "the
-second sentence" is looked for from the main text's first line on (places).
+second sentence" is looked for from the main text's first line on (places). A paragraph further
+down than the window shows is scrolled to, counting on the way, and a banner above the page's
+main part isn't counted (further).
 
     .venv/bin/python tests/check_select.py             # the counts, the failures
     .venv/bin/python tests/check_select.py --verbose   # and each miss
@@ -40,6 +42,7 @@ import collections
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -229,9 +232,13 @@ def triple_cases() -> list:
 
 
 class Recorder:
-    """Stands in for mac_actions in a Brain: notes the click or drag, does nothing."""
-    def __init__(self):
-        self.did = []
+    """Stands in for mac_actions in a Brain: notes the click or drag, does nothing. `end`: how far
+    its page can be scrolled, in heights of the screen."""
+    def __init__(self, end: float = 0.0):
+        self.did, self.page, self.end = [], 0.0, end
+
+    def scroll_by(self, shot, fx, fy, right, down):
+        self.page = min(max(self.page + down, 0.0), self.end)
 
     def click(self, shot, fx, fy, button="left", count=1):
         self.did.append(("click", count, (fx, fy)))
@@ -390,7 +397,7 @@ def places(count: collections.Counter, misses: list) -> None:
             ("a name in the second paragraph", shot(), ans("the second paragraph", 0.9, 0.9, "only some words of a sentence"),
              ("words", ["second"], None))):
         brain, asked = agent.Brain.__new__(agent.Brain), []
-        brain.mac = Recorder()
+        brain.mac, brain.look = Recorder(), lambda fresh=False, screen=screen: screen
         brain.pick_words = lambda command, steps, shot, rows, starts, ends, marks: asked.append(
             (rows, marks.get("sentence")))
         do, _, marks, desc = brain.plan("select_text", a, "Copy it", [], screen)
@@ -413,6 +420,209 @@ def places(count: collections.Counter, misses: list) -> None:
             ok = did[0] == "drag" and abs(did[1][1] - lines[0].center[1]) < 0.01 \
                 and abs(did[2][1] - lines[-1].center[1]) < 0.01
         check(name, ok and not asked, (did, desc))
+    # a date in the first paragraph, the answer torn between two of its lines and all of it: no
+    # share is enough by itself, together they are, and the words are looked for in all its lines
+    screen, asked, first = shot(), [], parts["first"]
+    mine = [(n, t) for n, t in agent.targets(screen).items() if t.line in first]
+    torn = {next(n for n, t in mine if t.line is first[2]): 0.3, next(n for n, t in mine if t.last): 0.2,
+            next(n for n, t in mine if t.line is first[0] and not t.last): 0.2}
+    a = {**ans("none", 0.9, 0.9), **{k: {"type": "choice", "choice": next(iter(torn)), "confidence": 0.3,
+                                         "probabilities": torn} for k in ("select_from", "select_to")}}
+    sure = agent.picked_line(a, "select_from", screen)[1]
+    check("some words, their paragraph's lines torn", abs(sure - 0.7) < 1e-6, sure)
+    brain = agent.Brain.__new__(agent.Brain)
+    brain.mac, brain.look = Recorder(), lambda fresh=False: screen
+    brain.pick_words = lambda command, steps, shot, rows, starts, ends, marks: asked.append(rows)
+    brain.plan("select_text", a, "Copy the year it was built", [], screen)[0]()
+    check("looked for in the whole paragraph", bool(asked) and asked[0][:4] == first, asked and starts(asked[0]))
+    sure = agent.picked_line({**a, "select_part": {"type": "noul", "noul": 0.1}}, "select_from", screen)[1]
+    check("a whole line: each for itself", sure == 0.3, sure)
+
+
+def links(count: collections.Counter, misses: list) -> None:
+    """Links in the text: its paragraphs stay whole, and no selection is pressed on one."""
+    def check(name: str, ok: bool, why="") -> None:
+        count["links: ok" if ok else "links: wrong"] += 1
+        if not ok:
+            misses.append(f"links: {name}: {why}")
+    parts = article()
+    first, second = parts["first"], parts["second"]
+
+    def link(line, words: str, last=None) -> mac.Element:
+        """A link on these words of a line; `last`: it goes on in that one."""
+        at = line.text.index(words)
+        k = len(line.text[:at].split())
+        ws = line.words[k:k + len(words.split())]
+        return mac.Element("link", words, *((min(line.left, last.left), line.top, max(line.right, last.right),
+                                             last.bottom) if last else (ws[0][1], line.top, ws[-1][2], line.bottom)))
+
+    def shot(*elements) -> mac.Shot:
+        return mac.Shot(None, "", TW, TH, (0, 0, TW, TH), [x for p in parts.values() for x in p],
+                        list(elements), app="Safari", window=(0.1, 0.03, 0.9, 1.0))
+    tabs = parts["tabs"][0]
+    menu = [link(tabs, "Article"), link(tabs, "Talk")]
+    for name, at in (("in the middle of a line", [link(first[1], "It was")]),
+                     ("a whole line", [link(second[1], second[1].text)]),
+                     ("on two lines", [link(first[0], "Point Lighthouse", last=first[1])]),
+                     ("in most lines", [link(first[0], "on the northern"), link(first[1], "It was"),
+                                        link(first[2], "Its lamp"), link(second[0], "until 1962,"),
+                                        link(second[1], "are now")])):
+        s = shot(*menu, *at)
+        got = [(t.line, t.last) for t in agent.main_text(s)]
+        check(f"{name}: the paragraphs", got == [(first[0], first[-1]), (second[0], second[-1]), (parts["third"][0], None)],
+              [(a.text[:20], b and b.text[:20]) for a, b in got])
+        check(f"{name}: the links of a menu name it", not any(
+            t.line is tabs for t in agent.targets(s).values()), "its line is text")
+    y0, y1 = first[0].center[1], first[1].center[1]
+    start, end = (first[0].left + 1 / TW, y0), (first[1].words[3][2], y1)  # to «1874.[1]»
+    after = mac.Element("link", "[1]", end[0] - 1 / TW, first[1].top, end[0] + 14 / TW, first[1].bottom)
+    ship = link(first[1], "ships since")
+    for name, at, p, q, want in (
+            ("no link", [], start, end, "as it is"),
+            ("starts on a link", [link(first[0], "Point Lighthouse")], start, end, "back"),
+            ("the link goes on in the next line", [link(first[0], "Point Lighthouse", last=first[1])], start, end, "back"),
+            ("starts on a link, and one begins at its end", [link(first[0], "Point Lighthouse"), after], start, end, "back"),
+            ("a link begins where it starts", [ship], (ship.left + 1 / TW, y1), end, "as it is"),
+            ("inside a link", [link(first[1], first[1].text)], (first[1].left + 1 / TW, y1), end, "as it is")):
+        a, b = agent.off_links(shot(*at), first, p, q)
+        back = b[1] == p[1] and abs(b[0] - p[0]) < 1e-9 and abs(a[0] - q[0]) < 4 / TW
+        check(f"{name}: the drag", (back if want == "back" else abs(a[0] - p[0]) < 4 / TW and b == q)
+              and (name == "inside a link" or not any(e.left <= a[0] <= e.right and e.top <= a[1] <= e.bottom
+                                                      and "goes on" not in name for e in at)), (a, b, p, q))
+
+
+# how seven paragraphs begin, each of them eight lines long
+BEGINNINGS = ["The first keeper came to the tower in the spring of 1874, with a family",
+              "Storms broke the lamp twice in its early years, and each time the whole",
+              "In 1901 a telegraph line reached the cape, and ships could be announced",
+              "During the war the light stayed dark for four years, and only a small",
+              "Electric light replaced the oil lamp in 1931, so that one keeper could",
+              "Nobody has lived in the tower since 1962, but a group of friends looks",
+              "Today some twenty thousand people a year climb the two hundred steps to"]
+
+
+def further(count: collections.Counter, misses: list) -> None:
+    """A long article under a banner that asks for donations: only its first two lines are in view."""
+    def check(name: str, ok: bool, why="") -> None:
+        count["further: ok" if ok else "further: wrong"] += 1
+        if not ok:
+            misses.append(f"further: {name}: {why}")
+
+    def block(y: float, first: str, n: int) -> list:
+        rows = [first, *["and so the light was kept burning for all the ships that passed the cape"] * (n - 1)]
+        return [(262.8, y + 25.6 * i, text) for i, text in enumerate(rows)]
+    banner = [*block(200, "Thank you for visiting this encyclopedia today. This year most of you may", 6),
+              *block(380, "Like public libraries we exist to serve everyone, and not to make a profit", 6)]
+    page = [*banner, *(x for k, b in enumerate(BEGINNINGS) for x in block(880 + 225 * k, b, 8))]
+    top, end = 860 / TH, (880 + 225 * 7 + 60 - TH) / TH  # of the main part; how far it scrolls
+
+    def look(mac_, main=True):
+        lines = [tline(t, x / TW, y / TH - mac_.page, (x + 7.2 * len(t)) / TW, (y + 19) / TH - mac_.page)
+                 for x, y, t in page if 0.12 < y / TH - mac_.page < 0.98]
+        els = [mac.Element("link", "Edit", 0.8, 0.13, 0.83, 0.15)]
+        if main:
+            els.insert(0, mac.Element(mac.MAIN_PART, "", 0.17, max(top - mac_.page, 0.0), 0.97, 1.0))
+        return SimpleNamespace(
+            ui_elements=lambda budget, limit: els, read_text=lambda full: lines, menu_items=lambda max_age=0.0: [],
+            screenshot=lambda: mac.Shot(None, "", TW, TH, (0, 0, TW, TH)), frontmost_app=lambda: "Safari",
+            focused_field=lambda: "", app_context=lambda: {"window_frame": (0.0, 0.03, 1.0, 1.0)})
+
+    def brain(main=True, end=end) -> agent.Brain:
+        b = agent.Brain.__new__(agent.Brain)
+        b.mac, b.workers = Recorder(end), ThreadPoolExecutor(4)
+
+        def see(fresh=False):  # with the agent's own look, on what the made-up page shows now
+            real, b.mac = b.mac, look(b.mac, main)
+            try:
+                return agent.Brain.look(b)
+            finally:
+                b.mac = real
+        b.look = see
+        return b
+
+    def asked_for(place: str) -> dict:
+        none = {"type": "choice", "choice": "none", "confidence": 0.9, "probabilities": {"none": 0.9}}
+        return {"select_from": none, "select_to": none, "select_sentence": none, "select_part": {"type": "noul", "noul": 0.1},
+                "select_place": {"type": "choice", "choice": place, "confidence": 0.95, "probabilities": {place: 0.95}}}
+
+    def begins(t) -> str:
+        return " ".join(t.line.text.split()[:3])
+    b = brain()
+    shot = b.look()
+    check("the main part isn't a thing to click", (shot.main, [e.role for e in shot.elements])
+          == ((0.17, top, 0.97, 1.0), ["link"]), (shot.main, shot.elements))
+    check("a banner isn't the main text", [begins(t) for t in agent.main_text(shot)] == ["The first keeper"],
+          agent.main_text(shot))
+    check("a page that doesn't say: the most text", begins(agent.main_text(brain(False).look())[0]) == "Thank you for",
+          agent.main_text(brain(False).look()))
+    shot = b.look()
+    shot.main = (0.0, 0.0, 1.0, 0.1)
+    check("a main part without text: all of it counts", len(agent.main_text(shot)) == 3, agent.main_text(shot))
+    for name, n in (("first", 0), ("second", 1), ("fifth", 4), ("seventh", 6)):
+        b, a = brain(), asked_for(f"the {name} paragraph")
+        shot = b.look()
+        check(f"sure what to do about the {name}", agent.support(a, "select_text", shot) > 0.9, agent.support(a, "select_text", shot))
+        do, _, marks, desc = b.plan("select_text", a, "Copy it", [], shot)
+        result, did = do(), b.mac.did
+        y = (880 + 225 * n) / TH - b.mac.page
+        check(f"the {name} paragraph", len(did) == 1 and did[0][:2] == ("click", 3) and y < did[0][2][1] < y + 19 / TH
+              and " ".join(BEGINNINGS[n].split()[:4]) in marks.get("desc", desc), (result, did, y, marks.get("desc", desc)))
+    b = brain()
+    result = b.plan("select_text", asked_for("the ninth paragraph"), "Copy it", [], b.look())[0]()
+    check("one that isn't there", (result, b.mac.did) == ("stopped: there is no ninth paragraph", []), (result, b.mac.did))
+    shot = brain().look()
+    for said, place, scroll, select, want in (("copy the fifth", "fifth", 0.58, 0.35, "select_text"),
+                                              ("scroll to the fifth", "fifth", 0.86, 0.02, "scroll"),
+                                              ("copy the first", "first", 0.58, 0.35, "scroll")):
+        a = {**asked_for(f"the {place} paragraph"), "action": {"type": "choice", "choice": "scroll", "probabilities": {
+            "scroll": scroll, "select_text": select}}}
+        probs = agent.action_probs(a, {}, shot)
+        check(f"scrolling is the way to it: {said}", max(probs, key=probs.get) == want, probs)
+    # a paragraph with more words than one question can offer
+    words = [*["The keepers wrote down the wind and the height of the waves, day after day, and"] * 26,
+             "ships passed. Nobody reads it today."]
+    shot = mac.Shot(None, "", TW, TH, (0, 0, TW, TH), [
+        tline(t, 262.8 / TW, (130 + 25.6 * i) / TH, (262.8 + 7.2 * len(t)) / TW, (149 + 25.6 * i) / TH)
+        for i, t in enumerate(words)], [], app="Safari", window=(0.0, 0.03, 1.0, 1.0))
+    for which, at in ((agent.LAST_SENTENCE, 26), ("the first sentence", 0)):
+        b, seen = brain(), {}
+        b.pick_words = lambda command, steps, shot, rows, starts, ends, marks: seen.update(starts=starts, ends=ends)
+        a = {**asked_for("the first paragraph"), "select_part": {"type": "noul", "noul": 0.9}, "select_sentence": {
+            "type": "choice", "choice": which, "confidence": 0.95, "probabilities": {which: 0.95}}}
+        b.plan("select_text", a, "Copy it", [], shot)[0]()
+        offered = [{at_[0] for at_ in seen[k].values()} for k in ("starts", "ends")] if seen else []
+        check(f"{which} of a very long paragraph", len(offered) == 2 and all(at in x for x in offered)
+              and max(len(seen["starts"]), len(seen["ends"])) <= 254, [sorted(x) for x in offered])
+
+
+def main_part(count: collections.Counter, misses: list) -> None:
+    """mac_actions.ui_elements on a made-up page with a banner and a main part."""
+    class Part(dict):
+        __hash__ = object.__hash__
+
+    def part(role: str, box: tuple, *kids, **more) -> Part:
+        return Part(AXRole=role, AXPosition=box, AXSize=box, AXChildren=list(kids), **more)
+    page = part("AXWebArea", (0, 0.1, 1, 1),
+                part("AXGroup", (0, 0.2, 1, 0.6), part("AXButton", (0.4, 0.5, 0.6, 0.55), AXTitle="Donate"),
+                     AXSubrole="AXLandmarkRegion"),
+                part("AXGroup", (0.2, 0.7, 1, 1), part("AXLink", (0.3, 0.8, 0.4, 0.82), AXTitle="Moon"),
+                     AXSubrole="AXLandmarkMain"))
+    app = Part(AXFocusedWindow=part("AXWindow", (0, 0, 1, 1), page))
+    new = {"AX": SimpleNamespace(AXUIElementCreateApplication=lambda pid: app), "front_pid": lambda: 1,
+           "_wake": lambda app, pid: None, "_get": lambda el, name: (el or {}).get(name),
+           "_attrs": lambda el, names: [el.get(n) for n in names], "_frame": lambda pos, size: pos}
+    old = {k: getattr(mac, k) for k in new}
+    try:
+        for k, v in new.items():
+            setattr(mac, k, v)
+        got = [(e.role, e.label, e.top) for e in mac.ui_elements(5.0)]
+    finally:
+        for k, v in old.items():
+            setattr(mac, k, v)
+    ok = got == [("button", "Donate", 0.5), (mac.MAIN_PART, "", 0.7), ("link", "Moon", 0.8)]
+    count["main part" if ok else "main part wrong"] += 1
+    if not ok:
+        misses.append(f"main part: {got}")
 
 
 def brackets(count: collections.Counter, misses: list) -> None:
@@ -575,6 +785,9 @@ def main() -> int:
         chips(font, size, aspect, count, misses)
     triples(count, misses)
     places(count, misses)
+    links(count, misses)
+    further(count, misses)
+    main_part(count, misses)
     brackets(count, misses)
     snippets(count, misses)
     T = {"Apollo 11 - YouTube (tab)": agent.Target("t", "tab", (0.5, 0.08, 0.9, 0.12)),

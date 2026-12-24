@@ -46,20 +46,22 @@ flowchart TD
    double-click, right-click, drag, select text, move the mouse, or scroll in a part of the
    window you named, such as a sidebar) and the model couldn't name it for sure, or the answers
    are unsure, a second, shorter request sends a 768 px screenshot and asks which thing and
-   where. A small target gets one more look, at a zoomed-in crop. A scroll where you didn't
-   say where gets a short request of its own with the screenshot, asking where to scroll: the
-   middle of a window can be a map, which would zoom instead. In the tests, about one
-   screenshot goes out for every 4 test commands. When a command selects only some words of a
-   line (an address inside a sentence), one more short request, without the screenshot, asks
-   where those words start and end in the text read on screen, over several lines if need be
+   where. A small target gets one more look, at a zoomed-in crop. A scroll where you didn't say
+   where gets a short request of its own with the screenshot, asking where to scroll: the middle
+   of a window can be a map, which would zoom instead. In the tests, about one screenshot goes
+   out for every 4 test commands. When a command selects only some words of a line (an address
+   inside a sentence), one more short request, without the screenshot, asks where those words
+   start and end in the text read from the paragraph they are in, over several lines if need be
    (a sentence). The drag then starts on the first letter's left edge, as a press beside a line
    can land outside its paragraph, and ends just after the last letter, never on a button. In a
    browser a whole paragraph is selected with a triple-click, which takes all of it, also what is
-   below the window's edge; so is a whole line that stands alone, when its drag would start at the
-   page's left edge (where YouTube opens its side menu). When you name a paragraph or a sentence
-   by its place ("the second paragraph", "the last sentence"), the model says which place your
-   words name, and where the lines are says which paragraph that is: they are counted in the main
-   text, the column with the most running text, without menus, lists and the note above an article.
+   below the window's edge; so is a whole line that stands alone, when its drag would start at
+   the page's left edge (where YouTube opens its side menu). When you name a paragraph or a
+   sentence by its place ("the second paragraph", "the last sentence"), the model says which
+   place your words name, and where the lines are says which paragraph that is: they are counted
+   in the main text, the column with the most running text in the page's main part, without
+   banners, menus, lists and the note above an article. It scrolls to one further down, counting
+   on the way.
 4. **Acting, mouse first.** Tabs, buttons (a video player's too), links, files and fields are
    clicked, a link on its title, with the gold
    pointer gliding there first. An app's own commands are picked from its menus: the gold
@@ -127,8 +129,10 @@ levels are described. `box` is a place in a picture. These are the main question
 | `reply` | choice | To a step that waits for a yes: yes, no, a new command instead (the step is dropped), or unclear |
 | `teach` | choice | You are teaching it something: about to show it, wanting what was just done remembered, ending a lesson, taking a step back ([Recipes](#recipes)) |
 | `recipe` | choice | Which saved recipe does what you said, if any |
+| `goal` | choice | You ask for one small thing, for small things one after another, or for a piece of work that takes many steps ([Goals](#goals)) |
+| `goal_reply` | choice | While a goal waits for you: what you say answers it, lets it go on, drops it, or is about something else |
 | **For each action** | | |
-| `action` | choice | The next action, one of 19: open_app, open_folder, go_to_website, web_search, click, double_click, right_click, drag, move_mouse, nudge_mouse, type_text, calculate, shortcut, menu_command, system_key, scroll, select_text, done, unclear |
+| `action` | choice | The next action, one of 19: open_app, open_folder, go_to_website, web_search, click, double_click, right_click, drag, move_mouse, nudge_mouse, type_text, calculate, shortcut, menu_command, system_key, scroll, select_text, done, unclear. In Finder also select_files: several files at once |
 | `steps_needed` | choice | How many actions the command takes: 1, 2, 3, or 4 or more (asked before the first action) |
 | `get_to` | choice | Must a first action get to what the command acts on: click another tab, switch to an app, click a file or item, select text, or click a field (or no: it acts on what is in front, or getting there is all you asked) |
 | `one_more` | noul | After that first action, one more action (one menu command, key, or typing) does all the rest |
@@ -153,6 +157,7 @@ levels are described. `box` is a place in a picture. These are the main question
 | `scroll_direction` | choice | Which way to scroll, or to nudge the pointer |
 | `scroll_amount` | score | How far to scroll, on 4 levels from a few lines to several screens |
 | `scroll_part` | noul | You named one part of the window to scroll in, such as a sidebar |
+| `scroll_to` | noul | You said what should come into view. Then it scrolls on by itself and asks after each screen whether it is there (`in_view`, a request of about 0.1 s) |
 | `at_pointer` | noul | "Here" or "there" means the spot under the gold pointer (asked after the agent moved it) |
 | **With the screenshot** | | |
 | `target`, `select_from`, `select_to` | choice | Asked again, now that the model sees the screen |
@@ -161,8 +166,13 @@ levels are described. `box` is a place in a picture. These are the main question
 | `drop_target` | choice | Where to drop what it drags |
 | `scroll_at` | box | Where to scroll when you didn't say where: a spot in the page, document or list you are looking at (a short request of its own) |
 | **Some words of a line** | | |
-| `select_start`, `select_end` | choice | Where the words you mean start and end, from the text read on those lines: a short request of its own, without the screenshot, when `select_part` says some words |
+| `select_start`, `select_end` | choice | Where the words you mean start and end, from the text of the paragraph they are in: a short request of its own, without the screenshot, when `select_part` says some words |
 | `select_exact` | choice | Which of the likeliest selections, word for word, is exactly what you mean: a second short request, about 75 ms, because a start and an end picked apart don't always go together |
+
+| **Several files at once** (Finder) | | |
+| `named_0`, `named_1`, … | noul | This file or folder is one of those you mean: one question for each, by its name and type, all in one request (0.15 s) |
+| `scope`, `kinds` | choice | You mean all of them, all but some, those of a kind, one, or the ones selected now; and files, folders or both |
+| `into`, `how`, `name` | choice | The folder they go into: one in the list, in the sidebar or behind another tab, or a new one, and what it is called |
 
 A model that takes no pictures gets `drop_target` in its text-only request too, and picks
 everything by name. The thresholds that turn answers into actions are at the top of `agent.py`,
@@ -178,9 +188,10 @@ each with a comment.
 | `voice.py` | Speech to text on your Mac (Whisper base, MLX) |
 | `mac_actions.py` | The actions (open an app, folder or website, click, drag, type, keys, menu commands, media keys, scroll), screenshots, on-screen text (Vision) and Accessibility. No AI. |
 | `recipes.py` | What you teach it ([Recipes](#recipes)), kept in `my_recipes/` |
+| `goals.py` | [Goals](#goals): what the language model is told and answers |
 | `overlay.py` | The gold pointer, and the bubble of text by it |
 | `steplog.py` | Saves each command's screenshots and answers in `logs/` |
-| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_outcome.py`, which checks what happens when a step didn't work; `check_recipes.py`, which checks teaching and recipes; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
+| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_outcome.py`, which checks what happens when a step didn't work; `check_recipes.py`, which checks teaching and recipes; `check_goals.py`, which checks goals; `check_files.py`, which checks commands about many files, on `finder_world.py`, a made-up Finder; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
 | `tools/record_demo.py` | Records the demo on a real Mac: feeds the spoken lines to the agent as microphone audio, records the screen, checks each scene, adds the captions, can put music under it, and with `--tighten` shortens the still pauses between commands ([more](#the-demo-video)) |
 | `tools/make_music.py`, `tools/add_music.py` | Music for the demo, written from scratch, and its mix under the voice (the demo in `docs/` has none) |
 | `tools/make_sounds.py`, `sounds/swoosh.wav` | The soft swoosh a command makes when it starts acting, made from filtered noise (nothing recorded) |
@@ -316,6 +327,88 @@ Yours are files in `my_recipes/`, which you can read, change or delete:
 
 The model never writes a recipe; it only picks among your words. Up to 200 recipes are offered; the
 question about them adds about 2,300 tokens to a command with 100 recipes (US$0.0001).
+
+## Goals
+
+A goal is work that takes many commands and some thought: "my desktop is a mess, sort it out". The
+decision model picks among the things that are there; it doesn't make plans. So for a goal, and
+only then, a language model says what to do next.
+
+```mermaid
+flowchart TD
+    A(["“My desktop is a mess, sort it out”"]) --> B{"Decision model:<br/>a goal or a command?"}
+    B -->|"a command"| C(["Done the usual way"])
+    B -->|"a goal"| D["Language model: the next jobs, each with its result,<br/>“put all the screenshots into a folder called Screenshots”"]
+    D --> E["Decision model and mouse: do one whole job"]
+    E --> F{"Decision model:<br/>is its result on the screen?"}
+    F -->|"yes: the next job"| E
+    F -->|"no, or all of them are done"| D
+    D -->|"the goal looks reached"| G{"Decision model:<br/>is that true on the screen?"}
+    G -->|"not yet"| D
+    G -->|"yes"| H(["Remembers the jobs that worked"])
+```
+
+- **Goal or command.** That is one more question in the request every command sends anyway, so
+  commands take no longer.
+- **Jobs.** A job is a whole piece of work with a result you can see, said as you would say it: "put
+  all the invoices into a folder called Invoices", not "click File". The agent does it like a
+  command of yours, with the same checks.
+- **The list of jobs.** The language model gives as many jobs at once as it can, each with the
+  result it should have ("the opening hours can be read"). The agent keeps that list and works
+  through it. The decision model checks each result while it already decides on the next job, so
+  that takes no extra time. The language model is only asked again when a result is missing or the
+  list is done.
+- **Done.** At the start the language model says what will be true on the screen at the end, such as
+  "no loose files are left in the Desktop window". The decision model checks that.
+- **Next time.** The jobs that worked become a [recipe](#recipes) under your words for the goal, so
+  the decision model does them by itself; "this folder" is then the one in front that day. If a job
+  doesn't work, the language model takes over from there. A search isn't kept: another day the offers
+  are different.
+- **You stay in charge.** It listens while it works: "stop" stops it, and anything else you say about
+  the goal is passed on. It asks when it can't tell what you want, waits for a yes before it moves
+  something to the Trash, sends or buys, and stops after 20 jobs (in a search, 20 on one site) until
+  you say "go on".
+
+**Looking in several places.** "Find the cheapest tickets to Miami" is a search, and the agent goes
+through it depth first:
+
+```mermaid
+flowchart TD
+    A(["“Find the cheapest tickets to Miami on January 2nd”"]) --> S1["1. Google Flights"]
+    A --> S2["4. Kayak"]
+    A --> S3["5. Skyscanner"]
+    S1 --> F1["2. Set the cities, the date, one way.<br/>Search, sort by price"]
+    F1 --> R1(["Its best offer"])
+    S1 --> S4["3. An airport close by"]
+    S2 --> R2(["Its best offer"])
+    S3 --> R3(["Nothing: it wants a sign-in"])
+```
+
+- The language model names two or three sites that are made for such a search, unless you named
+  them. The agent keeps the list and says which one it is on.
+- It goes through one site to its end before the next one: it fills in the form, sorts the offers and
+  notes the best one with its price and conditions. A site that leads nowhere is closed with the
+  reason.
+- A choice that comes up on the way, such as an airport close by, is tried next, before the other sites.
+- Only when no way is open any more are the results compared. The page with the best one comes to the
+  front, and the agent says what the others had. An offer that isn't quite what you asked for, such as
+  a flight to another airport or an apartment instead of a hotel, doesn't win, but it tells you.
+- A website is opened the way you would do it: a new tab, its address typed in, Return. Everything on
+  it is done with the mouse and the keyboard on its pages. The agent doesn't build addresses with a
+  search in them.
+- It doesn't sign in, and it leaves "I'm not a robot" checks alone: it closes such a site with that
+  reason and goes on to the next one.
+
+**What it remembers.** With every request go what was done so far, the names and the text of every
+screen it saw, and its own notes of what it found there, such as a price. Pictures are heavy, so
+only those since its last answer go along (five at most), and the one before them. The words are
+only ever added to, so that the host's prompt cache can serve them.
+
+The language model is DeepSeek V4.1 Flash with little thinking (about 2 s an answer), on OpenRouter.
+A goal costs about US$0.01, half of it for the decision model; a search through three sites takes
+two to three minutes and costs about US$0.06. `GOAL_MODEL` picks another model that reads pictures;
+`SKYDIVE_GOALS=off` leaves commands only. With `--local`, or a decision model that isn't on
+OpenRouter, there are no goals.
 
 ## Run
 
@@ -641,6 +734,8 @@ Looked at on 18 December 2026:
 | `DECISIONS_KEY` | not set | A key for a server other than OpenRouter, if it wants one |
 | `DECISIONS_PICTURES` | `1` on OpenRouter, `0` elsewhere | Whether the model gets screenshots; of the models on OpenRouter, only Jev also gets box questions |
 | `SKYDIVE_RECIPES` | `my_recipes` in the app's folder | The folder of the recipes you taught it |
+| `GOAL_MODEL` | `deepseek/deepseek-v4.1-flash-1214` | The language model for [goals](#goals), on OpenRouter; it has to read pictures |
+| `SKYDIVE_GOALS` | on | `off`: commands only, and nothing goes to a language model |
 | `SKYDIVE_LOCAL_REQUESTS` | `staged` | How `--local` asks: `staged` in passes, as the agent reads the answers ([Local models in detail](#local-models-in-detail)); `packed` every question at once, in as few passes as fit; `one` each step in one request, as without `--local` |
 | `SKYDIVE_LOCAL_BUDGET` | `7400` | Tokens per pass, by the agent's own count: 90% of llama-server's `-ub 8192`. Use `15000` with `-ub 16384`, `3600` with `-ub 4096` (1000 to 60000) |
 | `SKYDIVE_LOCAL_TIMEOUT` | `30` | Seconds without a reply before a pass is skipped; it isn't sent again (5 to 600) |
@@ -686,6 +781,8 @@ Jev they need the API key but no permissions.
 .venv/bin/python tests/check_click.py          # links are clicked on their title, not in the space beside it
 .venv/bin/python tests/check_outcome.py        # what didn't work is tried again; risky steps never are
 .venv/bin/python tests/check_recipes.py        # teaching it, finding a recipe, filling in the details (--jev: with the model)
+.venv/bin/python tests/check_goals.py          # goals: job by job, stopped on a word, known the next time (--jev: with the models)
+.venv/bin/python tests/check_files.py          # many files at once, on a made-up Finder (--jev: with the model)
 .venv/bin/python -B tests/check_requests.py local .   # the main suite as --local asks (no model)
 .venv/bin/python tools/record_demo.py --selftest   # the demo recorder, on a stand-in screen
 ```
@@ -787,6 +884,8 @@ request without a screenshot. It holds:
   in English;
 - the names of your apps, running and installed (up to 254), to pick one to open;
 - where the agent's pointer is and what is under it, and what changed after the last step;
+- for a command about several files in Finder, in a request of its own: the names of the files in
+  that folder, also of those scrolled out of view;
 - the recipes you taught it: their names, the sentence you taught each with, and their first 4
   steps (with more than 40 recipes, without the steps).
 
@@ -799,6 +898,12 @@ short request of its own that asks where to scroll. When the thing to click is s
 sharper crop around it (up to 1024 px) follows. Close anything private before giving a
 command. TypeSafe says Jev's image
 and box features aren't ready for production yet.
+
+While it works on a [goal](#goals), and at no other time, the language model gets, through
+OpenRouter and after each job: a screenshot of the main display (1280 px), up to 150 names and lines
+of text on it, what was done for the job, what you said about the goal, the date, and the country and
+currency the Mac is set to. Only hosts that store nothing and don't train on it are used. A goal it
+reached is kept in `my_recipes/`, in your words.
 
 With a local model (`--local`), requests go only to the server on this Mac, and none of this
 leaves it. The speech model is downloaded from Hugging Face on the first run, and llama-server

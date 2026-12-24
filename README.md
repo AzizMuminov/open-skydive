@@ -18,8 +18,9 @@
 
 <p align="center">
   <a href="#installation">Installation</a> · <a href="#local-decision-model">Local model</a> ·
-  <a href="#demo">Demo</a> · <a href="#teach-it">Teach it</a> · <a href="#comparison">Comparison</a> ·
-  <a href="#how-it-works">How it works</a> · <a href="docs/commands.md">All commands</a>
+  <a href="#demo">Demo</a> · <a href="#give-it-a-goal">Goals</a> · <a href="#teach-it">Teach it</a> ·
+  <a href="#comparison">Comparison</a> · <a href="#how-it-works">How it works</a> ·
+  <a href="docs/commands.md">All commands</a>
 </p>
 
 <p align="center">
@@ -33,6 +34,8 @@
 - **Accurate:** passes 96 to 97% of its 345 tests, in Safari, Finder, Mail, TextEdit and more.
 - **Cheap:** about US$0.003 a command with Jev 1.14 on OpenRouter, or free with a local model.
   No subscription.
+- **Takes on goals:** say "my desktop is a mess, sort it out" and it works out the steps, does
+  them and remembers them.
 - **Learns from you:** show it a task once, by voice, and it does it again with other details.
 - **Private speech:** local ASR (Whisper); your voice never leaves the Mac.
 - **Any decision model:** we recommend Jev 1.14; [others work too](#decision-models).
@@ -86,6 +89,29 @@ Then, in another terminal: `.venv/bin/python agent.py --local --voice`. llama.cp
 | "Stop listening." | Stopped | | 0.7 s |
 
 Seconds after you stop talking.
+
+## Give it a goal
+
+Say what should come out of it, not how:
+
+<p align="center">
+  <img src="docs/goal.png" alt="Before: a Finder window with 25 loose files. After: only folders. In between, five jobs, such as 'Put all the screenshots into a folder called Screenshots'" width="100%">
+</p>
+
+A language model (DeepSeek V4.1 Flash) looks at the screen and says the next jobs in plain words;
+the decision model does them, in front of you, and checks each result. The jobs that worked are
+remembered: next time it does them without the language model.
+
+It works on the web, too:
+
+> "Find the cheapest tickets to Miami on January 2nd."<br>
+> "Make me a note with when Apollo 11 launched and who was on board."
+
+For the first one it asks where you fly from and picks the sites itself. It fills in the form on one,
+notes the best price, goes on to the next one, and ends on the page with the cheapest ticket.
+
+"Stop" stops it. It asks before it deletes, sends or buys anything. A goal costs about a US cent, a
+search through several sites about six, and needs OpenRouter. [More](docs/how-it-works.md#goals)
 
 ## Teach it
 
@@ -162,7 +188,8 @@ clicked.
 - Speech is transcribed on the Mac. With `--local`, nothing leaves it.
 - With a model on OpenRouter, each step sends what you said, your last few commands and the
   names of what is on screen and of what you taught it, plus a screenshot when a step needs one.
-  [What is sent](docs/how-it-works.md#privacy)
+- While it works on a goal, the language model gets a screenshot after each job, only at hosts
+  that store nothing. [What is sent](docs/how-it-works.md#privacy)
 - Screenshots and decisions are logged in `logs/` on the Mac; `AGENT_LOG=0` turns this off.
 
 ## Limitations

@@ -56,9 +56,11 @@ You need a Mac with Apple silicon, macOS 14 or later and an [OpenRouter](https:/
 (176 MB, with everything inside)
 
 1. Open the disk image and drag Open Skydive into Applications.
-2. Open it from there. macOS says that it was not opened, because the app isn't registered with Apple. Click **Done**.
-3. Go to System Settings > Privacy & Security, all the way down, and click **Open Anyway**.
-4. The app's window guides you through the API key and the three permissions.
+2. Open it from there. macOS says that it was not opened, as Apple couldn't check it: the app isn't registered with Apple.
+   Click **Done**, not the blue "Move to Trash".
+3. Go to System Settings > Privacy & Security, all the way down, and click **Open Anyway**. macOS warns once more: click
+   **Open Anyway** again and confirm with your password.
+4. The app's window guides you through the API key and the three permissions. Later versions keep them.
 
 From then on it sits in the menu bar, as a pointer. Say what you want done, or choose "Type a Goal…".
 [More about the app](app/README.md)
@@ -155,7 +157,7 @@ Each project's own figures, from its own machines and tasks. Sources and more pr
 
 ## Decision models
 
-Any decision model on OpenRouter works. We recommend Jev 1.14, the default. To use another one:
+Any decision model on OpenRouter works. We recommend Jev 1.14, the default. To use another one, run it from the source:
 
 ```bash
 .venv/bin/python agent.py --voice --model google/gemini-decision-2
@@ -175,8 +177,8 @@ makes the plan; `GOAL_MODEL` picks another language model.
 
 ## Local decision model
 
-`--local` runs single commands on a decision model on your Mac instead of OpenRouter: free, no API
-key, and nothing leaves the Mac. With [Ollama](https://ollama.com) and Liquid AI's d1-2B (3.9 GB):
+From the source, `--local` runs single commands on a decision model on your Mac instead of OpenRouter:
+free, no API key, and nothing leaves the Mac. With [Ollama](https://ollama.com) and Liquid AI's d1-2B (3.9 GB):
 
 ```bash
 ollama pull d1:2b
@@ -202,7 +204,7 @@ Then, in another terminal: `.venv/bin/python agent.py --local --voice`. llama.cp
 
 - Apple silicon, the main display and English only.
 - It answers on the screen; it doesn't speak.
-- "Quit" alone ends Open Skydive. To quit an app, name it: "quit Safari".
+- "Quit" alone ends Open Skydive; the app stays in the menu bar, off. To quit another one, name it: "quit Safari".
 - macOS has one pointer, so yours moves with each click.
 - [All known limits](docs/how-it-works.md#known-limits)
 

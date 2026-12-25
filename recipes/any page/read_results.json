@@ -7,5 +7,5 @@
  "options": {
    "go":       {"when": "another tab is in front", "do": ["go to {at}"]},
    "return":   {"when": "the tab of the job was sent on to another site", "do": ["return"]},
-   "cheapest": {"when": "the price counts, and the results aren't sorted by the cheapest yet", "do": ["click «Cheapest|Sort by Cheapest|Lowest price|Price: low to high|Price (lowest first)» (option)"]},
-   "read":     {"when": "the results are there and complete, sorted by what counts if the page can do that", "needs": "complete", "else": "wait", "do": ["read"], "ends": true}}}
+   "cheapest": {"when": "the {by} counts, and the results aren't sorted by the cheapest yet", "do": ["click «Cheapest|Sort by Cheapest|Lowest price|Price: low to high|Price (lowest first)» (option)"]},
+   "read":     {"when": "the results are there and complete, sorted by what counts if the page can do that", "needs": "complete", "else": "wait", "after": "cheapest", "do": ["read"], "ends": true}}}

@@ -115,9 +115,24 @@ CASES += [
 ]
 
 
+TYPED = "It's new \u2014 no clicking around, \"just\" say it at 7:30."
+READ_BACK = [  # what stands in the field after it was typed; were letters lost on the way?
+    ("all of it", TYPED, False),
+    ("all of it, with the quotes and dashes of the app", "It\u2019s new - no clicking around, \u201cjust\u201d say it at 7:30.", False),
+    ("a letter is missing, and the quotes are others", "It\u2019s new \u2014 no clicing around, \u201cjust\u201d say it at 7:30.", True),
+    ("two pieces in the wrong order", "It's new \u2014 clicking no around, \"just\" say it at 7:30.", True),
+    ("only the beginning: the field takes no more", "It's new \u2014 no clicking around, \"ju", False),
+    ("something else: the field writes it in its own way", "January 2", False),
+]
+
+
 def main() -> int:
     swap()
     bad = 0
+    for name, now, lost in READ_BACK:
+        ok = m.lost_letters(TYPED, now) == lost
+        bad += not ok
+        print(f"  {'ok  ' if ok else 'BAD '} read back: {name}")
     for name, do, check in CASES:
         SENT.clear()
         do()

@@ -984,6 +984,7 @@ def _let_go(flags: int) -> None:
             time.sleep(0.003)
 
 
+SHORT_TEXT = 60      # letters: more than would go into a field with a list that follows each letter
 LONG_TEXT = 300      # letters: fill() types a longer text AT_ONCE letters at a time. One by one, 2,000 of
 AT_ONCE = 8          # them take 15 s
 SLOWLY = (0.02, 0.06)  # s between two keys, when it went wrong before
@@ -1015,14 +1016,25 @@ def fill(text: str, instead: bool = False) -> str:
         if not _garbled(text):
             break
         press_keys("cmd+a")
-        result = type_text(text, size, pause)
+        result = type_text(text, size if len(text) <= SHORT_TEXT else AT_ONCE, pause)
     return result
 
 
+def _bare(s: str) -> str:
+    return "".join(c for c in s if c.isalnum())
+
+
+def lost_letters(text: str, now: str) -> bool:
+    """Whether what stands there is this text, and nothing else, but with letters missing or in the wrong order. Only
+    letters and numbers count: many apps write quotes, dashes and dots in a way of their own. (A field can take only
+    the beginning, or write it in its own way, and the parts of a date or a code can have a field each.)"""
+    want, has = _bare(text), _bare(now)
+    return (want not in has and len(has) > len(want) / 2 and not want.startswith(has)
+            and not Counter(has) - Counter(want))
+
+
 def _garbled(text: str) -> bool:
-    """Whether the field with the cursor holds the text just typed, and nothing else, but with letters
-    missing or in the wrong order. (A field can take only the beginning, or write it in its own way, and
-    the parts of a date or a code can have a field each, with the cursor in the last one.)"""
+    """Whether the field with the cursor holds the text just typed, but with letters lost on the way."""
     was, end = None, time.time() + 0.3
     while time.time() < end:
         try:
@@ -1030,15 +1042,13 @@ def _garbled(text: str) -> bool:
             now = _get(el, "AXValue") if el is not None else None
         except Exception:
             return False
-        if not isinstance(now, str) or text in now:
+        if not isinstance(now, str) or _bare(text) in _bare(now):
             return False
         if now == was:
             break
         was = now
         time.sleep(0.03)
-    was = was or ""
-    return (len(was) > len(text) / 2 and not text.startswith(was)
-            and not Counter(was) - Counter(text))
+    return lost_letters(text, was or "")
 
 
 def press_keys(keys: str) -> str:

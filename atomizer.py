@@ -621,6 +621,14 @@ class Atomizer:
                 run.found[call.fill(x["ask"])] = decide.choice(a, f"look_{name}")[0] or "it can't be told"
         return a, state, q
 
+    @staticmethod
+    def may_come(run: Running, name: str, offers: list[str]) -> bool:
+        """What an option comes after, such as sorting the list before it is read, isn't done and isn't there: some pages show
+        the button for it a moment after the rest."""
+        o = run.call.recipe.options
+        first = [n for n in o if o[n].thing == o[name].after and run.call.known(o[n].when)]
+        return bool(first) and not any(map(run.is_done, first)) and not any(n in offers for n in first)
+
     def met(self, run: Running, a: dict, name: str) -> bool:
         """What an option needs is so, by the answers."""
         needs = run.call.recipe.options[name].needs
@@ -993,7 +1001,8 @@ class Atomizer:
                 form = {call.recipe.options[p].thing for p in self.form(run)}  # which one is missing
                 run.done = {n: v for n, v in run.done.items() if call.recipe.options[n].thing not in form}
                 continue
-            if name in offers and call.recipe.options[name].ends and sure < SURE and run.still(shot) < SETTLED_S:
+            if name in offers and call.recipe.options[name].ends and run.still(shot) < SETTLED_S and (
+                    sure < SURE or self.may_come(run, name, offers)):
                 settle(0.1, "for a page that is still changing")  # what would make it sure can still come, such as
                 shot = None                                       # the button to sort a list
                 continue

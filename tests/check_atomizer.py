@@ -467,6 +467,12 @@ def by_meaning():
     T = b.and_seen(s := b.near(quick=True), s.things)
     same("a page that keeps its prices back: they are read from the picture, in their place", [
         t.name for t in T if not t.own][1:6], ["People", "People 12", "Day", "$156", "Find"])
+
+    def rows(names, drawn):
+        return [eyes.Thing(x, "text", "", (.1, .5, .3, .53), full=x, drawn=d) for of, d in ((names, False), (drawn, True)) for x in of]
+    same("so it looks at the next offers of the list, too. For the price in an advert it doesn't", [agent.keeps_back(rows(*x)) for x in (
+        (("Hotel Adler 8.1", "Hotel Post 7.9"), ("$117", "$129")), (("$146 Frontier", "$149 Delta", "$196 United"), ("$970 to Athens",)), (("City",), ()))], [
+        True, False, False])
     still, atomizer.STILL_S = atomizer.STILL_S, 0.1
     b = work(Form(opens=False), model := Model(*["wait"] * 200))
     atomizer.STILL_S = still
@@ -664,6 +670,40 @@ def by_eye():
     b.by_recipe(b.goal, None)
     has("three with the same name are told apart by what stands in them", str(offered), "Airport FCO", "City", "Airport CIA")
     same("and the one that is meant is clicked", .555 in clicked, True)
+
+    class Late(Form):  # the button to sort its list comes a moment after the list
+        begun = 0.0
+
+        def window_nodes(self, *a, **k):
+            self.begun = self.begun or time.time()
+            out = super().window_nodes(*a, **k)
+            return out + [Node(2, "AXButton", "", "Sort", "", (.4, .7, .6, .73), part=(0., .13, 1., 1.))] * (time.time() - self.begun > .15 and "click Sort" not in self.did)
+
+        def click(self, shot, x, y, *a, **k):
+            if .7 <= y <= .73:
+                self.did.append("click Sort")
+                return "Clicked."
+            return super().click(shot, x, y, *a, **k)
+    TABLES["any page/read_sorted"] = {"says": "read it at {at}[, sorted by {by}]", "for": "reads it", "blanks": {"by": "text"}, "options": {
+        "sort": {"when": "the {by} counts", "do": ["click «Sort» (button)"]}, "read": {"when": "it is there", "after": "sort", "do": ["read"], "ends": True}}}
+
+    def read_of(call):
+        b = brain(page := Late(), model := Model(), call)
+        page.tabs, page.front, b.told = ["Start Page", "Tables"], 1, lambda *a: (page.did.append("read"), ("words", None))[1]
+        pick0 = model.ask
+
+        def pick(state, questions, images=None):
+            model.picks = ["sort" if "sort" in questions.get("next", {}).get("criteria", {}) else "read"]
+            return pick0(state, questions, images)
+        model.ask = pick
+        b.by_recipe(b.goal, None)
+        return page.did
+    was, atomizer.SETTLED_S = atomizer.SETTLED_S, .3
+    same("what comes before the reading may still come: it waits until the page has come to rest", read_of(
+        "read_sorted(at='tables.example', by='price')"), ["click Sort", "read"])
+    same("not if the job says nothing of it", read_of("read_sorted(at='tables.example')"), ["read"])
+    atomizer.SETTLED_S = was
+    del TABLES["any page/read_sorted"]
 
     class Priced(Form):  # its price is only in the picture, and its list begins below the edge of the window
         def read_text(self, img):

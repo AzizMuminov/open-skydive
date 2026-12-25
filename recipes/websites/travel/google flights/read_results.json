@@ -2,5 +2,5 @@
  "context": ["The first search can end in an error: then the page is loaded again.",
    "With the tab Cheapest in front the list is as sorted as it gets, though «Sorted by top flights» still stands there: the cheapest flight comes under «Other flights»."],
  "options": {
-   "cheapest": {"when": "the price counts, and the tab Cheapest isn't in front yet", "do": ["click «Cheapest*» (tab)"]},
+   "cheapest": {"when": "the {by} counts, and the tab Cheapest isn't in front yet", "do": ["click «Cheapest*» (tab)"]},
    "reload": {"when": "the page says that something went wrong", "do": ["click «Reload this page» (browser button)"], "then": "loading"}}}

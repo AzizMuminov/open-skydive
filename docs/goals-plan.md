@@ -20,7 +20,7 @@ each job into options, and Jev picks them one by one.
 | Kind of goal | Recipes | The whole goal on a real Mac |
 |---|---|---|
 | Flights, three sites | searching and reading on Google Flights, Kayak, Skyscanner | about 50 s; 184 s without recipes |
-| Hotels, three sites | the same on Booking, Expedia, Kayak, written by DeepSeek after one search and tidied up by hand | about 65 s; 217 s the first time |
+| Hotels, three sites | the same on Booking, Expedia, Kayak, written by DeepSeek after one search and tidied up by hand | 66 to 68 s; 217 s the first time |
 | A certain video, and what people say under it | for any page: search a site, open a result, read the comments | 15 s; 31 s with a summary of the comments |
 | What people say on Reddit or Facebook | the same ones, and going back to the list | 24 to 43 s, one to four threads |
 | Places: a cafe that is open now, the sights of a city | searching Google Maps | 19 s; 44 to 56 s with a list written down |
@@ -109,6 +109,7 @@ This one was written by DeepSeek, after it had searched Booking once without a r
 | `open {at}`, `go to {at}`, `return`, `read` | a new tab with that address; its own tab; back to its page; the page's words to DeepSeek |
 | `when` | how Jev can tell that it is right |
 | `needs`, `else` | what has to be answered with yes for it, and `wait`: until then it waits. `right`: the form is set to just what the job says |
+| `after` | what comes before it, if the page has it: `read` comes after `cheapest` |
 | `then` | what comes once it has worked, if any change isn't enough |
 | `times`, `ends`, `done` | several times in a row; it ends the job; how one can tell that the job is done |
 | `instead_of` | it does the same thing as that option, in another way |
@@ -168,6 +169,8 @@ often something may be done, no lines in a prompt against a fault, nothing for o
 | A job on a website begins in the browser | an address typed into the document in front |
 | A job knows which others wait, and Jev says whether they go first | sitting in front of a page that loads |
 | All is filled in, but it isn't right: its parts are open again | a form that forgot a click |
+| What comes first, such as sorting before reading, can still come until the page is at rest | reading a list a moment before its button to sort appears |
+| A doubt about the end is told once. "Done" without another job then counts, and you hear of the doubt | going on for 50 s after the answer was found |
 
 **Eyes**
 
@@ -177,6 +180,9 @@ often something may be done, no lines in a prompt against a fault, nothing for o
 | Names first, else the words from a picture. Before it waits, it looks with both | waiting for prices that a page never tells by name |
 | What a job calls by its name is looked up on the whole page | scrolling through a list for it |
 | Two looks are compared only where both saw the same way | "new" that is only another way of looking |
+| It reads on in pictures only where a page shows more prices than it tells by name | scrolling through a whole list for the price in an advert |
+| The end is looked at once the page is at rest | "not done", as it was still loading |
+| What was typed is read back by its letters and numbers. If some are lost, it is typed again, slower | a typo that hides behind the quotes and dashes of the app |
 | What came of a step is told as of now | "nothing changed", while the list was sorted a second later |
 | Nothing is done before the effect of the last move is there | clicks into a page that is still changing |
 | A calendar's days count, also those below the edge | looking for January in February |

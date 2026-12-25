@@ -606,7 +606,18 @@ def not_there_yet() -> None:
     b = brain({TIDY: GOAL}, job(SHOTS, **FIRST), goals.Turn(**DONE), goals.Turn(**{**DONE, "true_when": WHEN[:1]}),
               true=lambda s: "folder" not in s)
     hear(b, TIDY)
-    same("or says better what can be seen", (b.mac.said[-1], b.book.recipes[0].true_when),
+    said = b.mac.said[-1], b.book.recipes[0].true_when
+    for r in list(b.book.recipes):
+        b.book.forget(r)
+    b = brain({TIDY: GOAL}, job(SHOTS, **FIRST), goals.Turn(**DONE), *(goals.Turn(**{**DONE, "true_when": [
+        f"The folder is tidy, look {n}"]}) for n in range(6)), true=lambda s: False)
+    hear(b, TIDY)
+    same("it heard the doubt and says done without another job: that counts, however it words it", (len(b.planner.told), b.goal), (3, None))
+    has("and the person hears of the doubt", b.mac.said[-1], "But I can't see that this is so")
+    b = brain({TIDY: GOAL}, job(SHOTS, **FIRST), goals.Turn(**DONE), goals.Turn(**{**DONE, "true_when": WHEN[:1]}),
+              true=lambda s: "folder" not in s)
+    hear(b, TIDY)
+    same("or says better what can be seen", said,
          ("Your desktop is tidy. I'll know how next time.", WHEN[:1]))
     for r in list(b.book.recipes):
         b.book.forget(r)

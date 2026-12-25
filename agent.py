@@ -670,6 +670,17 @@ def phrases(text: str, limit: int = 240) -> list[str]:
     return list(out)[:limit]
 
 
+def keeps_back(T: list[eyes.Thing]) -> bool:
+    """Whether a page tells less of something that one compares, such as prices, than there is to see on it. An advert with
+    a price in its picture, on a page that tells the prices of its offers, isn't that."""
+    def numbers(some) -> Counter:
+        words = " ".join(f"{t.full or t.name} {t.holds} {t.beside}" for t in some).split()
+        return Counter("price" if re.search(r"[$€£¥]", w) else "number" for w in (w.strip("()[]|·•,;") for w in words) if NUMBER.fullmatch(w))
+    here = [t for t in T if not t.own and not t.far]
+    told, seen = numbers(t for t in here if not t.drawn), numbers(t for t in here if t.drawn)
+    return any(n > told[kind] for kind, n in seen.items())
+
+
 def page_or_app(shot: mac_actions.Shot) -> str:
     """Where something is done: the page in front, or the app if it isn't a browser."""
     return shot.page or ("" if shot.app in mac_actions.BROWSERS else shot.app or "")
@@ -4509,7 +4520,7 @@ class Brain:
             self._front = self.mac.front_app(self._front)
             T = self.and_seen(shot, eyes.things(self.mac.window_nodes(
                 self._front[1], letters=goals.READ), page, goals.READ))
-            if any(x.drawn for x in T):
+            if keeps_back(T):
                 T = self.further_down(shot, T)
         if page and len(eyes.words(T or shot.things, goals.PAGE)) >= goals.FEW_WORDS:
             return in_words(shot, when, T), None
@@ -4521,7 +4532,8 @@ class Brain:
         that it has to wait for the page a second and more."""
         def shows(s: mac_actions.Shot) -> int:
             return sum(not t.own for t in s.things)
-        while (shot.page and shot.things and time.time() - self.page_since[1] < goals.COMES_S and not self._stop.is_set()):
+        while (shot.app in mac_actions.BROWSERS and shot.things and not self._stop.is_set()
+               and time.time() - self.page_since[1] < goals.COMES_S):
             settle(goals.MOMENT, "a page on its way")
             last, shot = shot, self.near()
             if shot.page == last.page and not eyes.loading(shot.things) and shows(last) and (
@@ -5197,6 +5209,7 @@ class Brain:
         model sees it, and nothing else than what the user is about to hear (say). If not, the
         language model hears what is missing. If it says the same again, its word counts, and the user
         hears of it (finish)."""
+        shot = self.at_rest(shot)
         self.with_picture(shot)
         goal.unmet, other = goals.unmet(self.jev, goal, {
             **screen_now(shot), "screen": "`screen` is a screenshot of the user's display right now"},
@@ -5212,8 +5225,9 @@ class Brain:
                              "counts, not the list before it. Say done again with a `say` that is right, "
                              "or give the next job, if another one is the better one now.")
             return False
-        if not goal.unmet:
+        if not goal.unmet or goal.doubted == len(goal.jobs):  # (it heard the doubt, and says done without another job)
             return True
+        goal.doubted = len(goal.jobs)
         print("  not yet: " + "; ".join(goal.unmet))
         goal.news.append("A look at the screen doesn't show this: " + "; ".join(goal.unmet)
                          + ". If something is left to do for that, give the job: a part that is left "

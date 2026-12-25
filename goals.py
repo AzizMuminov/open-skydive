@@ -415,6 +415,7 @@ class Goal:
     here: str = ""                              # the folder in front when it was said
     parts: list[Part] = field(default_factory=list)     # that each need a result of their own
     urged: int = 0                              # how often it said "done" with some still open
+    doubted: int = -1                           # after so many jobs a look at the end showed it otherwise
     compared: bool = False                      # its last sentence was sent back once: the screen
     #                                             showed something else
     ways: Ways = field(default_factory=Ways, compare=False, repr=False)  # what was tried, and from where

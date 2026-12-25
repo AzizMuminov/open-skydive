@@ -73,6 +73,7 @@ class Option:
     other: str = ""      # "wait": as long as what it needs isn't so, it waits for that
     thing: str = ""      # what it is for: an option that was written instead of another one is for the same
     went: str = ""       # how it went the last time on this Mac: "worked", "failed" or, never tried, ""
+    after: str = ""      # that one comes before it, if the page has it: until the page has come to rest it still can
 
 
 @dataclass
@@ -280,7 +281,7 @@ class Book:
             for name, o in f.get("options", {}).items():
                 r.options[name] = Option(name, list(o["do"]), o.get("when", ""), o.get("needs", ""),
                                          bool(o.get("times")), bool(o.get("ends")), o.get("then", ""), o.get("else", ""),
-                                         o.get("instead_of") or re.sub(r"_\d+$", "", name))
+                                         o.get("instead_of") or re.sub(r"_\d+$", "", name), after=o.get("after", ""))
         for name, went in self.files[path].get("went", {}).items() if path in self.files else ():
             if name in r.options:
                 r.options[name].went = went

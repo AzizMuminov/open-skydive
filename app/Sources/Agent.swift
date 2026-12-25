@@ -1,56 +1,73 @@
 import Foundation
+import Security
 
 /// The agent: the Python program in this app, started as its helper, so macOS counts what it does as done by Open Skydive.
 /// How the two talk is described in link.py.
 final class Agent: ObservableObject {
     enum State: Equatable {
         case off                // not running
-        case loading, listening, muted, hearing, working, waiting
+        case loading, listening, muted, deaf, hearing, working, waiting
         case failed(String)     // it ended by itself: why
+    }
+
+    /// One start of the agent, until its end. What still comes of an earlier one counts no more.
+    private final class Run {
+        let process = Process(), into = Pipe(), out = Pipe(), err = Pipe()
+        var errors: [String] = []           // the last lines that are no message to the app
+        var silent = false, over = false    // its last line has come; it has ended
     }
 
     @Published private(set) var state = State.off
     @Published private(set) var said = ""       // what it heard last
     @Published private(set) var tells = ""      // what it said last, on the screen
-    private var process: Process?
-    private var input: FileHandle?
-    private var errors: [String] = []           // the last lines that are no message to the app
+    var trouble: () -> Void = {}                // called when it couldn't do something: a permission may be gone
+    private var run: Run?
+    private var quiet = false                   // the microphone is switched off
     private var asked: [String] = []            // typed while it was still loading
+    private var whenStill: (() -> Void)?        // what waits for its hands to be still
+    private var whenEnded: (() -> Void)?
     private var awake: NSObjectProtocol?        // macOS slows down apps that show no window
 
-    var running: Bool { process?.isRunning ?? false }
+    var running: Bool { run != nil }
     var ready: Bool { running && state != .loading }
-    var listens: Bool { running && state != .muted && !quiet }
-    private var quiet = false                   // started, or switched, with the microphone off
+    var listens: Bool { running && !quiet }
 
     static let resources = Bundle.main.resourceURL!
     static let data = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Open Skydive")
     static var logs: URL { data.appendingPathComponent("logs") }
 
     func start(listen: Bool) {
-        guard !running else { self.listen(listen); return }
-        let p = Process(), into = Pipe(), out = Pipe(), err = Pipe(), here = Agent.resources
+        guard !running else { if ready { self.listen(listen) }; return }
+        let r = Run(), p = r.process, here = Agent.resources
         p.executableURL = here.appendingPathComponent("python/bin/python3.13")
         // -E -s: only what is in the app counts, whatever Python settings this Mac has. -B: never write into the app
         p.arguments = ["-E", "-s", "-B", "-u", "-X", "utf8", "-W", "ignore", here.appendingPathComponent("agent/agent.py").path, "--app", listen ? "listen" : "off"]
         p.currentDirectoryURL = here
         p.environment = environment()
-        p.standardInput = into
-        p.standardOutput = out
-        p.standardError = err
-        errors = []
-        quiet = !listen
-        state = .loading
-        read(err) { [weak self] in self?.hear($0) }
-        read(out) { Agent.keep($0) }
-        p.terminationHandler = { [weak self] p in DispatchQueue.main.async { self?.ended(p) } }
+        p.standardInput = r.into
+        p.standardOutput = r.out
+        p.standardError = r.err
+        p.terminationHandler = { [weak self] _ in DispatchQueue.main.async { r.over = true; self?.ended(r) } }
+        (run, quiet, said, tells, state) = (r, !listen, "", "", .loading)
+        Output.next()
         awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "It listens and works for its user")
-        do { try p.run() } catch {
-            state = .failed("It couldn't be started: \(error.localizedDescription)")
-            return
+        DispatchQueue.global(qos: .userInitiated).async {
+            let whole = Agent.whole()
+            DispatchQueue.main.async { [self] in
+                guard run === r else { return }  // ended meanwhile
+                guard whole else { fail("Its files were changed. Download it again."); return }
+                do { try p.run() } catch { fail("It couldn't be started: \(error.localizedDescription)"); return }
+                Agent.read(r.err, each: { [weak self] in self?.hear($0, of: r) }, last: { [weak self] in r.silent = true; self?.ended(r) })
+                Agent.read(r.out, each: { Output.keep($0) })
+            }
         }
-        process = p
-        input = into.fileHandleForWriting
+    }
+
+    /// Whether the app's files are the ones that were signed: a program that changes one would get this app's permissions.
+    private static func whole() -> Bool {
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &code) == errSecSuccess, let code else { return false }
+        return SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess
     }
 
     private func environment() -> [String: String] {
@@ -58,7 +75,11 @@ final class Agent: ObservableObject {
         var e = mine.filter { ["HOME", "USER", "LOGNAME", "TMPDIR", "__CF_USER_TEXT_ENCODING"].contains($0.key) }
         e["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         e["LANG"] = "en_US.UTF-8"
-        e["PYTHONDONTWRITEBYTECODE"] = "1"  // for the program it starts itself, which draws the pointer
+        // for the program that it starts itself, which draws the pointer: like -B and -s
+        e["PYTHONDONTWRITEBYTECODE"] = "1"
+        e["PYTHONNOUSERSITE"] = "1"
+        // the sound library in the app, not one that lies in the person's folders
+        e["DYLD_FALLBACK_LIBRARY_PATH"] = Agent.resources.appendingPathComponent("python/lib/python3.13/site-packages/_sounddevice_data/portaudio-binaries").path + ":/usr/lib"
         e["WHISPER_MODEL"] = Agent.resources.appendingPathComponent("whisper-base").path
         e["HF_HUB_OFFLINE"] = "1"
         e["SKYDIVE_RECIPES"] = Agent.data.appendingPathComponent("my_recipes").path
@@ -68,92 +89,140 @@ final class Agent: ObservableObject {
         return e
     }
 
-    /// Calls `each` with every whole line that comes, on the main thread.
-    private func read(_ pipe: Pipe, each: @escaping (String) -> Void) {
-        var rest = Data()
-        pipe.fileHandleForReading.readabilityHandler = { h in
-            let more = h.availableData
-            if more.isEmpty { h.readabilityHandler = nil }  // the other end is closed
-            rest.append(more)
-            var lines: [String] = []
-            while let n = rest.firstIndex(of: 10) {
-                lines.append(String(decoding: rest[rest.startIndex..<n], as: UTF8.self))
-                rest.removeSubrange(rest.startIndex...n)
+    /// Calls `each` on the main thread with every whole line that comes, and `last` after the last one.
+    private static func read(_ pipe: Pipe, each: @escaping (String) -> Void, last: @escaping () -> Void = {}) {
+        Thread.detachNewThread {
+            let from = pipe.fileHandleForReading.fileDescriptor
+            var rest = Data(), part = [UInt8](repeating: 0, count: 65536)
+            while true {  // (read(2): FileHandle raises an exception that Swift can't catch)
+                let n = Darwin.read(from, &part, part.count)
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 { break }
+                rest.append(contentsOf: part[0..<n])
+                var lines: [String] = []
+                while let end = rest.firstIndex(of: 10) {
+                    lines.append(String(decoding: rest[rest.startIndex..<end], as: UTF8.self))
+                    rest.removeSubrange(rest.startIndex...end)
+                }
+                if !lines.isEmpty { DispatchQueue.main.async { lines.forEach(each) } }
             }
-            if more.isEmpty, !rest.isEmpty { lines.append(String(decoding: rest, as: UTF8.self)); rest = Data() }
-            if !lines.isEmpty { DispatchQueue.main.async { lines.forEach(each) } }
+            let end = String(decoding: rest, as: UTF8.self)
+            DispatchQueue.main.async { if !end.isEmpty { each(end) }; last() }
+            withExtendedLifetime(pipe) {}
         }
     }
 
-    private func hear(_ line: String) {
+    private func hear(_ line: String, of r: Run) {
+        guard r === run else { return }
         guard line.hasPrefix("\u{1e}"), let d = try? JSONSerialization.jsonObject(with: Data(line.dropFirst().utf8)) as? [String: Any] else {
-            if !line.trimmingCharacters(in: .whitespaces).isEmpty { errors = Array((errors + [line]).suffix(12)); Agent.keep(line) }
+            if !line.trimmingCharacters(in: .whitespaces).isEmpty { r.errors = Array((r.errors + [line]).suffix(12)); Output.keep(line) }
             return
         }
         if let s = d["said"] as? String { said = s }
         if let s = d["tells"] as? String { tells = s }
-        if let s = d["trouble"] as? String { tells = s }
+        if d["held"] as? Bool == true { still() }
         switch d["state"] as? String {
-        case "loading": state = .loading
+        case "loading": if state != .muted { state = .loading }  // (switched on again, it needs a moment)
         case "listening": state = .listening; quiet = false
         case "off": state = .muted; quiet = true
+        case "deaf": state = .deaf
         case "hearing": state = .hearing
         case "working": state = .working
         case "waiting": state = .waiting
         default: break
         }
+        if d["trouble"] != nil { trouble() }
         if ready, !asked.isEmpty { asked.forEach { send(["say": $0]) }; asked = [] }
     }
 
-    private func ended(_ p: Process) {
-        guard p === process else { return }
-        process = nil
-        input = nil
+    private func still() {
+        let then = whenStill
+        whenStill = nil
+        then?()
+    }
+
+    /// It has ended once its process has and its last line was read. (The program that draws the pointer can hold the line open.)
+    private func ended(_ r: Run) {
+        guard r === run, r.over else { return }
+        if !r.silent {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in if !r.silent { r.silent = true; self?.ended(r) } }
+            return
+        }
+        // it says "quit" with 0. An error has a reason in its last line
+        let status = r.process.terminationStatus
+        if status == 0 || whenEnded != nil { fail(nil) } else { fail(r.errors.last ?? "It ended with the code \(status).") }
+    }
+
+    /// It runs no more: `why`, or nil if that was wanted.
+    private func fail(_ why: String?) {
+        run = nil
         asked = []
         if let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
-        // it says "quit" with 0. An error has a reason in its last line
-        state = p.terminationStatus == 0 || leaving ? .off : .failed(errors.last ?? "It ended with the code \(p.terminationStatus).")
+        state = why.map { .failed($0) } ?? .off
+        still()
         let done = whenEnded
         whenEnded = nil
-        leaving = false
         done?()
     }
 
     private func send(_ what: [String: Any]) {
         guard let d = try? JSONSerialization.data(withJSONObject: what) else { return }
-        try? input?.write(contentsOf: d + Data([10]))
+        try? run?.into.fileHandleForWriting.write(contentsOf: d + Data([10]))
     }
 
+    /// Typed words. Its hands stay still (hold) until it has understood them.
     func say(_ words: String) {
         if ready { send(["say": words]) } else { asked.append(words); if !running { start(listen: false) } }
     }
 
     func listen(_ on: Bool) { quiet = !on; send(["listen": on]) }
     func stop() { send(["stop": true]) }
+    func newKey() { send(["key": true]) }
+    func keepLog(_ on: Bool) { send(["log": on]) }
 
-    private var leaving = false
-    private var whenEnded: (() -> Void)?
+    /// Hands off the mouse and the keyboard: the person types into this app's field, or has its menu open. `then`: as soon as
+    /// they are still, or after a moment if it doesn't answer.
+    func hold(_ on: Bool, then: @escaping () -> Void = {}) {
+        guard on, ready else { send(["hold": on]); then(); return }
+        whenStill = then
+        send(["hold": true])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.still() }
+    }
 
     /// Ends the agent. It goes by itself once its input is closed; if it doesn't, it is ended.
     func end(then: @escaping () -> Void = {}) {
-        guard let p = process, p.isRunning else { then(); return }
-        leaving = true
+        guard let r = run else { then(); return }
         whenEnded = then
-        try? input?.close()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if p.isRunning { p.terminate() } }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
+        guard r.process.isRunning else { if !r.over { fail(nil) }; return }  // (not started yet; or it has just ended)
+        try? r.into.fileHandleForWriting.close()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if r.process.isRunning { r.process.terminate() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { if r.process.isRunning { kill(r.process.processIdentifier, SIGKILL) } }
+    }
+}
+
+/// With "Keep a Log" on, what the agent prints goes into a file for each start, beside the folders with its pictures. Else nowhere.
+enum Output {
+    private static var file: FileHandle?
+
+    static func next() {
+        try? file?.close()
+        file = nil
     }
 
-    /// With "Keep a Log" on, what it prints goes into a file beside its pictures. Else it goes nowhere.
-    private static func keep(_ line: String) {
-        guard Settings.log else { return }
-        let file = logs.appendingPathComponent("output.txt")
-        try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
-        guard let h = try? FileHandle(forWritingTo: file) else { return }
-        _ = try? h.seekToEnd()
-        try? h.write(contentsOf: Data((line + "\n").utf8))
-        try? h.close()
+    static func keep(_ line: String) {
+        guard Settings.log else { next(); return }
+        if file == nil {
+            let day = DateFormatter(), all = FileManager.default
+            day.locale = Locale(identifier: "en_US_POSIX")
+            day.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+            try? all.createDirectory(at: Agent.logs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let old = ((try? all.contentsOfDirectory(atPath: Agent.logs.path)) ?? []).filter { $0.hasSuffix(".txt") }.sorted()
+            for o in old.dropLast(19) { try? all.removeItem(at: Agent.logs.appendingPathComponent(o)) }  // as many as steplog.py keeps
+            let f = Agent.logs.appendingPathComponent(day.string(from: Date()) + ".txt")
+            guard all.createFile(atPath: f.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { return }
+            file = try? FileHandle(forWritingTo: f)
+        }
+        try? file?.write(contentsOf: Data((line + "\n").utf8))
     }
 }
 
@@ -162,6 +231,11 @@ enum Settings {
     static var listen: Bool {
         get { UserDefaults.standard.object(forKey: "listen") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "listen") }
+    }
+    /// The person has started it once. Before that it doesn't start by itself.
+    static var started: Bool {
+        get { UserDefaults.standard.bool(forKey: "started") }
+        set { UserDefaults.standard.set(newValue, forKey: "started") }
     }
     static var log: Bool {
         get { UserDefaults.standard.bool(forKey: "log") }

@@ -44,6 +44,30 @@ def screen_recording_ok() -> bool:
     return bool(Quartz.CGPreflightScreenCaptureAccess())
 
 
+# While the person types to the agent, into the Mac app's own field, its hands are still: a click would take
+# the keyboard from that field, and what the agent types would land in it.
+_FREE = threading.Event()
+_FREE.set()
+_moved = 0.0     # when the last click or key went out,
+LANDS_S = 0.15   # and so long, in s, it may take until that has had its effect
+
+
+def hold(still: bool) -> None:
+    """Hands still, from when this returns until hold(False): whoever clicks, types, opens or looks then, waits."""
+    if still:
+        _FREE.clear()
+        time.sleep(max(0.0, _moved + LANDS_S - time.monotonic()))
+    else:
+        _FREE.set()
+
+
+def _hands() -> None:
+    """Before each move."""
+    global _moved
+    _FREE.wait()
+    _moved = time.monotonic()
+
+
 def _need_ax() -> None:
     if not accessibility_ok():
         raise PermissionError("Accessibility permission is missing, so clicks and keys are "
@@ -272,6 +296,7 @@ def app_context(pid: int | None = None) -> dict:
 def open_app(name: str, timeout: float = 8.0) -> str:
     """Launch or switch to an app by name or path; waits until it is in front."""
     target = name if name.startswith("/") else (exact_app(name) or name)
+    _hands()
     proc = subprocess.run(["open", "-a", target], capture_output=True, text=True)
     if proc.returncode != 0:
         options = [os.path.basename(p)[:-4] for p in find_app_paths(name)[:5]]
@@ -309,6 +334,7 @@ def open_url(url: str, browser: str | None = None) -> str:
         front = frontmost_app()
         browser = front if front in BROWSERS else None
     cmd = ["open", "-a", browser, url] if browser else ["open", url]
+    _hands()
     proc = subprocess.run(cmd, capture_output=True, text=True)
     time.sleep(0.6)
     if proc.returncode:
@@ -327,6 +353,7 @@ def open_folder(name: str) -> str:
     path = os.path.expanduser(FOLDERS[name])
     if not os.path.exists(path):
         return f"failed: there is no {name} folder"
+    _hands()
     subprocess.run(["open", path], capture_output=True)
     deadline = time.time() + 4
     while time.time() < deadline and frontmost_app() != "Finder":
@@ -472,7 +499,8 @@ def _split_gaps(cand, whole) -> list[TextLine]:
 
 def screenshot(max_px: int = SHOT_PX) -> Shot:
     """Capture the main display; the copy for the model has its longest side at `max_px`."""
-    path = os.path.join(tempfile.gettempdir(), f"mac-agent-{os.getpid()}.jpg")
+    _FREE.wait()
+    path = os.path.join(tempfile.gettempdir(), f"mac-agent-{os.getpid()}-{threading.get_ident()}.jpg")
     proc = subprocess.run(["screencapture", "-x", "-m", "-t", "jpg", path],
                           capture_output=True, text=True)
     if proc.returncode != 0 or not os.path.exists(path):
@@ -534,7 +562,13 @@ def _plain(ev) -> None:
     Quartz.CGEventSetFlags(ev, Quartz.CGEventGetFlags(ev) & ~_HELD)
 
 
+GOING_ON = (Quartz.kCGEventLeftMouseUp, Quartz.kCGEventRightMouseUp, Quartz.kCGEventOtherMouseUp,
+            Quartz.kCGEventLeftMouseDragged)  # parts of a move that has begun
+
+
 def _mouse(kind: int, x: float, y: float, button: int, clicks: int = 1, held: int = 0) -> None:
+    if kind not in GOING_ON:
+        _hands()
     ev = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), button)
     Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, clicks)
     _plain(ev)
@@ -959,6 +993,7 @@ MODIFIER_KEYS = [(Quartz.kCGEventFlagMaskShift, 56), (Quartz.kCGEventFlagMaskCon
 
 
 def _key(code: int, flags: int = 0, text: str | None = None) -> None:
+    _hands()
     try:
         for down in (True, False):
             ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
@@ -1077,6 +1112,7 @@ def system_key(name: str, times: int = 1) -> str:
     """Press a media key (volume, mute, play/pause, next, previous), like the keyboard's."""
     import AppKit
     _need_ax()
+    _hands()
     code = NX_KEYS[name]
     for _ in range(max(1, min(times, 16))):
         for state in (0xA, 0xB):  # key down, key up
@@ -2063,6 +2099,7 @@ def press_menu(item: MenuItem) -> str:
         at = _menu_title(item.ref)
         if at:
             time.sleep(_went(*at))
+        _hands()
         err = AX.AXUIElementPerformAction(item.ref, "AXPress")
         if err in (0, -25204):  # -25204: no answer in time (it opened a dialog): it was done
             return f"Chose {item.path}."

@@ -197,7 +197,7 @@ class Jev:
     patient = 0.0  # s: so long a request is sent again when the network fails (a goal's: agent.py)
 
     def __init__(self, key: str, url: str = URL, model: str = MODEL):
-        self.key, self.url, self.model = key, url, model
+        self._key, self.url, self.model = [key], url, model
         u = check_url(url)
         port = u.port
         openrouter = on_openrouter(url)
@@ -229,6 +229,14 @@ class Jev:
         self.turn = threading.Lock()
         self.last_ms = 0.0
         self.last_model = model
+
+    @property
+    def key(self) -> str:
+        return self._key[0]
+
+    @key.setter
+    def key(self, key: str) -> None:  # for its clones, too
+        self._key[0] = key
 
     def clone(self) -> Jev:
         """Another client for the same server, model and key, with a connection of its own. A

@@ -417,6 +417,18 @@ def odd() -> None:
     with contextlib.redirect_stdout(io.StringIO()):
         result = b.select_files("select the screenshots", b.look(), {})
     same("stop between two clicks", (result.split(":")[0], len(clicks)), ("stopped", 3))
+    f = Finder()
+    b, real, n = agent.Brain(Model(BILLS, "Projects"), Log(), env=f), f.click, []
+
+    def last(*a, **k):
+        n.append(1)
+        if len(n) == len(BILLS):
+            b._stop.set()
+        return real(*a, **k)
+    f.click = last
+    with contextlib.redirect_stdout(io.StringIO()):
+        result = b.select_files("put them there", b.look(), {})
+    same("stop at the last click: they stay where they are", (result, any("dragged" in d or "moved" in d for d in f.did)), (agent.SAID_STOP, False))
 
     f = Finder()
     lost, real2 = ["Invoice April.pdf"], f.click

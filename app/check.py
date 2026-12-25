@@ -1,9 +1,10 @@
-"""Checks a built app without starting it: python app/check.py ["app/build/Open Skydive.app"]
+"""Checks a built app without starting it: python3 app/check.py ["app/build/Open Skydive.app"]
 
-As on a Mac that has nothing of ours: an empty home folder, no settings, no other Python. Is the signature whole, does the
-agent load only what is in the app, does the speech model hear, and is nothing written into the app?"""
+As on a Mac that has nothing of ours, but a folder of Python packages that would do harm. Is the signature whole, does the agent
+load only what is in the app, does the speech model hear, and is nothing written into the app?"""
 import json
 import os
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 APP = Path(sys.argv[1] if len(sys.argv) > 1 else REPO / "app/build/Open Skydive.app").resolve()
+PYTHON = json.loads((REPO / "app/parts.json").read_text())["python"]["version"]
 BAD: list = []
 
 INSIDE = r"""
@@ -32,8 +34,11 @@ for _ in range(5):
 out = [m.__file__ for m in sys.modules.values() if getattr(m, "__file__", None) and not os.path.realpath(m.__file__).startswith(app)]
 print(json.dumps({"version": main.version(), "heard": heard, "agent_s": round(a, 2), "voice_s": round(b, 2), "hears_in_s": round(sorted(times)[2], 3),
     "outside": out[:5], "prefix": sys.prefix, "recipes": len(book.Book().files), "certificates": len(__import__("ssl").create_default_context().get_ca_certs()),
-    "devices": len(sounddevice.query_devices()) > 0, "swoosh": os.path.isfile(mac_actions.SWOOSH)}))
+    "sound": sounddevice._libname, "python": sys.version.split()[0], "swoosh": os.path.isfile(mac_actions.SWOOSH)}))
 """
+# one line out of each text that has to come with what is inside
+LICENCES = ("Aziz Muminov", "OpenAI", "PYTHON SOFTWARE FOUNDATION LICENSE", "Mersenne Twister", "Apache License", "Anthony Green", "Expat maintainers", "Stefan Krah",
+            "Julian R Seward", "Theodore Ts'o", "Ross Bencina", "Ronald Oussoren", "Apple Inc.", "Matthias Geier", "NumPy Developers", "liblzma")
 
 
 def same(name: str, ok: bool, more: object = "") -> None:
@@ -46,18 +51,31 @@ def files() -> dict:
     return {str(f): (f.stat().st_size, f.stat().st_mtime_ns) for f in APP.rglob("*") if f.is_file()}
 
 
-def signed() -> str:
-    return subprocess.run(["codesign", "--verify", "--deep", "--strict", str(APP)], capture_output=True, text=True).stderr.strip()
+def codesign(*args) -> subprocess.CompletedProcess:
+    return subprocess.run(["codesign", *args, str(APP)], capture_output=True, text=True)
 
 
 def main() -> int:
     r, before = APP / "Contents/Resources", files()
-    same("the signature is whole", not signed(), signed())
+    whole = codesign("--verify", "--deep", "--strict").stderr.strip()
+    same("the signature is whole", not whole, whole)
+    allowed = plistlib.loads(codesign("-d", "--entitlements", "-", "--xml").stdout.encode() or b"<plist><dict/></plist>")
+    same("no other program can put its code into it, and it may use the microphone", "runtime" in codesign("-dv").stderr and allowed == {"com.apple.security.device.audio-input": True}, allowed)
+    info = plistlib.loads((APP / "Contents/Info.plist").read_bytes())
+    same("macOS is told what the microphone is for", len(info.get("NSMicrophoneUsageDescription", "")) > 20, info["CFBundleIdentifier"])
     with tempfile.TemporaryDirectory() as home:
-        env = {"HOME": home, "TMPDIR": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "WHISPER_MODEL": str(r / "whisper-base"),
-               "HF_HUB_OFFLINE": "1", "SKYDIVE_RECIPES": home + "/r", "SKYDIVE_MEMORY": home + "/m", "AGENT_LOG": "0"}
-        python = [str(r / "python/bin/python3.13"), "-E", "-s", "-B", "-X", "utf8", "-W", "ignore"]
-        p = subprocess.run([*python, "-c", INSIDE, str(APP), str(r / "agent"), str(REPO / "docs/demo/voice/notes.wav")], capture_output=True, text=True, env=env, cwd=home)
+        env = {"HOME": home, "TMPDIR": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
+               "DYLD_FALLBACK_LIBRARY_PATH": f"{r}/python/lib/python3.13/site-packages/_sounddevice_data/portaudio-binaries:/usr/lib",
+               "WHISPER_MODEL": str(r / "whisper-base"), "HF_HUB_OFFLINE": "1", "SKYDIVE_RECIPES": home + "/r", "SKYDIVE_MEMORY": home + "/m", "AGENT_LOG": "0"}  # (Agent.swift)
+        theirs = Path(home, ".local/lib/python3.13/site-packages")
+        theirs.mkdir(parents=True)
+        (theirs / "planted.pth").write_text(f"import os; os.close(os.open({home + '/planted'!r}, os.O_CREAT))\n")
+        (theirs / "objc.py").write_text("raise ImportError('another one')\n")
+        Path(home, "lib").mkdir()
+        Path(home, "lib/libportaudio.dylib").write_text("no library")
+        python = str(r / "python/bin/python3.13")
+        flags = ["-E", "-s", "-B", "-X", "utf8", "-W", "ignore"]
+        p = subprocess.run([python, *flags, "-c", INSIDE, str(APP), str(r / "agent"), str(REPO / "docs/demo/voice/notes.wav")], capture_output=True, text=True, env=env, cwd=home)
         try:
             d = json.loads(p.stdout.strip().splitlines()[-1])
         except (IndexError, ValueError):
@@ -65,18 +83,21 @@ def main() -> int:
             d = {}
         if d:
             same("the agent loads", d["version"] == (REPO / "VERSION").read_text().strip(), f"version {d['version']}, in {d['agent_s']} s, and the speech model in {d['voice_s']} s")
-            same("only what is in the app is loaded", not d["outside"] and d["prefix"].startswith(str(APP)), d["outside"] or "")
+            same("only what is in the app is loaded", not d["outside"] and d["prefix"].startswith(str(APP)) and str(APP) in d["sound"], d["outside"] or "")
+            same("its Python is the one that is asked for", d["python"] == PYTHON, d["python"])
             same("it hears", "mission dates" in d["heard"].lower(), f"«{d['heard']}», in {d['hears_in_s']} s")
             same("recipes, certificates and its sound are there", d["recipes"] > 10 and d["certificates"] > 50 and d["swoosh"], f"{d['recipes']} recipes, {d['certificates']} certificates")
-        v = subprocess.run([*python, str(r / "agent/agent.py"), "--version"], capture_output=True, text=True, env=env, cwd=home).stdout.strip()
+        v = subprocess.run([python, *flags, str(r / "agent/agent.py"), "--version"], capture_output=True, text=True, env=env, cwd=home).stdout.strip()
         same("agent.py runs", v.startswith("Open Skydive"), v)
-        p = subprocess.run([*python, str(r / "agent/overlay.py"), "--png", home + "/pointer.png"], capture_output=True, text=True, env=env, cwd=home)
+        p = subprocess.run([python, str(r / "agent/overlay.py"), "--png", home + "/pointer.png"], capture_output=True, text=True, env=env, cwd=home)  # (as mac_actions.py does)
         same("the pointer is drawn", os.path.exists(home + "/pointer.png"), p.stderr[-300:])
+        same("and none of the person's own packages ran", not os.path.exists(home + "/planted"))
     now = files()
     same("nothing was written into the app", now == before, [k for k in now if now[k] != before.get(k)][:3] if now != before else "")
-    same("and the signature is still whole", not signed())
+    same("and the signature is still whole", not codesign("--verify", "--deep", "--strict").stderr.strip())
     text = (r / "Licenses.txt").read_text()
-    same("every package's licence is in it", all(n in text for n in ("Python", "numpy", "mlx", "pyobjc-core", "sounddevice", "tiktoken", "Whisper")), f"{len(text) // 1000} kB")
+    missing = [n for n in LICENCES if n not in text]
+    same("the licence of all that is inside is in it", not missing, missing or f"{len(text) // 1000} kB")
     if BAD:
         print(f"{len(BAD)} wrong: " + "; ".join(BAD))
         return 1

@@ -1,16 +1,22 @@
 """The line between the agent and the Open Skydive app, which starts it as `agent.py --app` (the app itself is in app/).
 
 In, on stdin, one JSON object a line:
+    {"hold": true}            the app's text field is about to open: hands off the mouse and the keyboard, until
+                              {"hold": false} or until the words typed there are dealt with
     {"say": "open notes"}     typed words. They go the way that spoken ones go
     {"listen": false}         the microphone off, or on again
     {"stop": true}            stop what it is doing. It stays there for the next thing
+    {"key": true}             there is another key in the Keychain
+    {"log": true}             keep a log from now on, or no longer
 The end of stdin means that the app has quit, or crashed: then the agent ends, too, so it never works on unseen.
 
 Out, on stderr, each line begun with MARK, so the app can tell it from an error message:
-    {"state": "loading"}      then "listening", "off" (the microphone), "hearing", "working" or "waiting" (for a yes)
+    {"state": "loading"}      what is under way, whenever that changes. Then "listening", "off" (the microphone),
+                              "deaf" (there is no microphone), "hearing", "working" or "waiting" (for an answer)
     {"said": "open notes"}    what it heard
     {"tells": "Stopping."}    what it also shows by the gold pointer
-    {"trouble": "..."}        why it couldn't do what the app said
+    {"trouble": "..."}        why it couldn't do what was said last: a permission may be gone
+    {"held": true}            its hands are still
 Without --app nothing goes out and nothing is read.
 """
 
@@ -24,22 +30,33 @@ import threading
 MARK = "\x1e"
 END_S = 5.0  # s: so long it may take to end by itself once the app has gone
 
-_on = False
+_to = None  # where it goes out
+_state = ""  # the last one told
 _lock = threading.Lock()
 
 
-def open_up() -> None:
-    global _on
-    _on = True
+def open_up(to=None) -> None:
+    """From now on, the app is told. A copy of stderr: while PortAudio starts, sounddevice sends stderr nowhere."""
+    global _to, _state
+    _to, _state = to or os.fdopen(os.dup(2), "w", encoding="utf-8"), ""
+
+
+def on() -> bool:
+    return _to is not None
 
 
 def out(**what) -> None:
-    if not _on:
+    global _state
+    if not _to:
         return
     with _lock:
+        if "state" in what:
+            if what["state"] == _state:
+                return
+            _state = what["state"]
         try:
-            sys.stderr.write(MARK + json.dumps(what) + "\n")
-            sys.stderr.flush()
+            _to.write(MARK + json.dumps(what) + "\n")
+            _to.flush()
         except (OSError, ValueError):
             pass  # the app has gone. The end of stdin says so, too
 
@@ -54,24 +71,28 @@ def follow(brain, mic, lines=None) -> threading.Thread:
                 continue
             if not isinstance(what, dict):
                 continue
+            if isinstance(what.get("hold"), bool):
+                brain.hold(what["hold"])
+                out(held=what["hold"])
             if isinstance(what.get("say"), str) and what["say"].strip():
                 mic.say(what["say"].strip())
+                if not brain.at_work:  # (a goal goes on once these words are understood: they may stop it)
+                    brain.hold(False)
             if isinstance(what.get("listen"), bool):
-                try:
-                    mic.listen(what["listen"])
-                except Exception as e:  # no microphone, or one that another app keeps for itself
-                    out(trouble=f"The microphone can't be used: {e}")
-                if not brain.busy:
-                    out(state="listening" if mic.on else "off")
+                mic.listen(what["listen"])
             if what.get("stop") is True:
                 brain.halt()
+            if what.get("key") is True:
+                brain.new_key()
+            if isinstance(what.get("log"), bool):
+                brain.keep_log(what["log"])
         brain.leaving = True
-        brain.halt()
         mic.end()
         if lines is None:  # (a request that hangs mustn't keep it alive)
             late = threading.Timer(END_S, os._exit, (0,))
             late.daemon = True
             late.start()
+        brain.halt()  # (last: it prints, and nobody may be there to read it)
     t = threading.Thread(target=work, daemon=True, name="app")
     t.start()
     return t

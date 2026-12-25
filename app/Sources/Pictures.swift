@@ -23,6 +23,7 @@ func pictures(into folder: String) {
     draw("wrong key", dark: true) { $0.key = "sk-or-v1-abc"; $0.note = "OpenRouter doesn't know this key."; $0.access.microphone = true; $0.asked = [.accessibility] }
     draw("ready", dark: true) { $0.hasKey = true; $0.access = Access(microphone: true, accessibility: true, screen: true) }
     draw("typing only", dark: false) { $0.hasKey = true; $0.access = Access(microphone: false, accessibility: true, screen: true) }
+    draw("some apps only", dark: false) { $0.hasKey = true; $0.access = Access(microphone: true, accessibility: false, screen: true, partly: true) }
     for (n, look) in [("plain", Pointer.Look.plain), ("hollow", .hollow), ("gold", .gold)] {
         let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 144, pixelsHigh: 144, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         NSGraphicsContext.saveGraphicsState()

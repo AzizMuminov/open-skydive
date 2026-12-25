@@ -54,6 +54,7 @@ final class Setup: ObservableObject {
             self.key = ""
             self.hasKey = true
             self.typing = false
+            self.agent.newKey()
             self.note = switch answer {
             case .unpaid: "Saved. This account has no credit yet, and the models need a little."
             case .unchecked: "Saved. OpenRouter couldn't be reached to check it."
@@ -79,17 +80,18 @@ struct SetupView: View {
             VStack(spacing: 0) {
                 keyRow
                 Divider().padding(.leading, 46)
-                row(.microphone, "Microphone", "Hears you. Your voice is turned into text on this Mac and never leaves it.")
+                row(.microphone, "Microphone", "Hears you. Your voice is turned into text on this Mac; only the text leaves it.")
                 Divider().padding(.leading, 46)
-                row(.accessibility, "Accessibility", "Reads the names of buttons and fields, and clicks and types for you.")
+                row(.accessibility, Control.name, "Reads the names of buttons and fields, and clicks and types for you.")
                 Divider().padding(.leading, 46)
                 row(.screen, "Screen Recording", "Sees what has no name. A picture goes to the model only when a step needs one.")
             }
             .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor)))
             below
-            HStack(spacing: 4) {
-                Text("While it works, what you say and what is on the screen goes to OpenRouter.")
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Everything it hears while it listens goes to OpenRouter as text, with the words on the screen, also talk that isn’t meant for it. “Listen” in the menu bar switches the microphone off.")
+                    .fixedSize(horizontal: false, vertical: true)
                 Link("What is sent", destination: URL(string: page + "/blob/main/docs/how-it-works.md#privacy")!).foregroundStyle(Color(nsColor: .linkColor))
             }
             .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -108,7 +110,8 @@ struct SetupView: View {
             mark(setup.access[kind])
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 13, weight: .medium))
-                Text(!setup.access[kind] && setup.asked.contains(kind) ? "Switch on Open Skydive in System Settings. It is noticed here by itself." : why)
+                Text(kind == .accessibility && setup.access.partly ? "It is allowed for some apps only. Remove it in System Settings, add it again and choose “Override System Protections”."
+                     : setup.access[kind] || !setup.asked.contains(kind) ? why : kind == .accessibility ? Control.how : Access.switchOn)
                     .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
@@ -148,26 +151,36 @@ struct SetupView: View {
         if case .failed(let why) = agent.state {
             VStack(alignment: .leading, spacing: 10) {
                 Text("It stopped: \(why)").font(.system(size: 12)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                begin("Start Again")
+                begin("Start Again", as: Settings.listen)
             }
         } else if !agent.running {
             VStack(alignment: .leading, spacing: 8) {
                 begin(setup.ready && !setup.access.microphone ? "Start Without Microphone" : "Start Listening")
-                if setup.ready && !setup.access.microphone { Text("You can type to it from the menu bar.").font(.system(size: 12)).foregroundStyle(.secondary) }
+                if setup.ready && !setup.access.microphone { hint("You can type to it from the menu bar.") }
+                if setup.ready && !Settings.started { hint("macOS then asks once more whether it may see the screen. Click Allow.") }
             }
         } else if agent.state == .loading {
             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading the speech model") }
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                Text(agent.listens ? "It is listening. Say what you want done, for example:" : "It is ready. Choose “Type a Goal” in the menu bar, for example:").font(.system(size: 13, weight: .medium))
+                Text(agent.state == .deaf ? "There is no microphone. Choose “Type a Goal” in the menu bar, for example:" : agent.listens ? "It is listening. Say what you want done, for example:"
+                     : "It is ready. Choose “Type a Goal” in the menu bar, for example:").font(.system(size: 13, weight: .medium)).fixedSize(horizontal: false, vertical: true)
                 ForEach(["Find the cheapest tickets from New York to Miami on January 2nd", "What do people on Reddit say about standing desks", "Open Notes"], id: \.self) { Text("“\($0)”").foregroundStyle(.secondary) }
-                Text("“Stop” stops it. You find it in the menu bar, as a pointer.").font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 2)
+                hint("“Stop” stops it. You find it in the menu bar, as a pointer. If its place there is taken, open the app again: this window comes back.").padding(.top, 2)
+                if setup.access.microphone && !agent.listens { begin("Start Listening") }
             }
         }
     }
 
-    private func begin(_ title: String) -> some View {
-        Button(title) { Settings.listen = true; agent.start(listen: setup.access.microphone) }.buttonStyle(Golden()).disabled(!setup.ready).keyboardShortcut(.defaultAction)
+    private func hint(_ words: String) -> some View {
+        Text(words).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func begin(_ title: String, as listen: Bool = true) -> some View {
+        Button(title) {
+            (Settings.started, Settings.listen) = (true, listen)
+            agent.start(listen: listen && setup.access.microphone)
+        }.buttonStyle(Golden()).disabled(!setup.ready).keyboardShortcut(.defaultAction)
     }
 }
 
@@ -184,16 +197,19 @@ struct Golden: ButtonStyle {
 /// The field for typed goals: a small panel over everything, that doesn't take the front from the app one works in.
 final class AskPanel: NSPanel, NSTextFieldDelegate {
     private let field = NSTextField()
-    private let send: (String) -> Void
+    private let agent: Agent
+    private var sent = false
 
-    init(send: @escaping (String) -> Void) {
-        self.send = send
+    init(agent: Agent) {
+        self.agent = agent
         super.init(contentRect: NSRect(x: 0, y: 0, width: 640, height: 64), styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
         level = .floating
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
         isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        sharingType = .none  // the agent doesn't see it
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let back = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 640, height: 64))
         back.material = .popover
@@ -220,22 +236,37 @@ final class AskPanel: NSPanel, NSTextFieldDelegate {
 
     override var canBecomeKey: Bool { true }
 
+    /// As long as it is open, the agent holds still: its clicks would take the keyboard away, and what it types would land here.
     func show() {
-        field.stringValue = ""
-        if let s = NSScreen.main { setFrameOrigin(NSPoint(x: s.visibleFrame.midX - 320, y: s.visibleFrame.minY + s.visibleFrame.height * 0.7)) }
-        makeKeyAndOrderFront(nil)
-        makeFirstResponder(field)
+        agent.hold(true) { [self] in
+            (field.stringValue, sent) = ("", false)
+            if let s = NSScreen.main { setFrameOrigin(NSPoint(x: s.visibleFrame.midX - 320, y: s.visibleFrame.minY + s.visibleFrame.height * 0.7)) }
+            makeKeyAndOrderFront(nil)
+            makeFirstResponder(field)
+        }
     }
 
-    override func resignKey() { super.resignKey(); orderOut(nil) }
+    override func resignKey() {
+        super.resignKey()
+        guard isVisible else { return }
+        orderOut(nil)
+        if !sent { agent.hold(false) }
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy what: Selector) -> Bool {
-        if what == #selector(NSResponder.cancelOperation(_:)) { orderOut(nil); return true }
+        if what == #selector(NSResponder.cancelOperation(_:)) { close(); return true }
         guard what == #selector(NSResponder.insertNewline(_:)) else { return false }
         let words = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        orderOut(nil)
-        if !words.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.send(words) } }  // the panel is off the screen before the agent looks at it
+        sent = !words.isEmpty
+        close()
+        if sent { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.agent.say(words) } }  // it is off the screen by then
         return true
+    }
+
+    override func close() {
+        guard isVisible else { return }
+        orderOut(nil)
+        if !sent { agent.hold(false) }
     }
 }
 

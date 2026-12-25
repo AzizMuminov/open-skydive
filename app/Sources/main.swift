@@ -5,37 +5,71 @@ import SwiftUI
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     let agent = Agent()
     lazy var setup = Setup(agent: agent)
-    lazy var ask = AskPanel { [weak self] in self?.agent.say($0) }
+    lazy var ask = AskPanel(agent: agent)
     var item: NSStatusItem!
     var window: NSWindow?
     var changes: Set<AnyCancellable> = []
+    var wasListening = false        // when the person went away
 
     func applicationDidFinishLaunching(_ note: Notification) {
         signal(SIGPIPE, SIG_IGN)  // the agent can end while something is written to it
         NSApp.mainMenu = editMenu()
-        if misplaced() { return }
+        if misplaced() || another() { return }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
         agent.$state.receive(on: RunLoop.main).sink { [weak self] in self?.draw($0) }.store(in: &changes)
+        agent.trouble = { [weak self] in self?.lost() }
+        let here = NSWorkspace.shared.notificationCenter, screen = DistributedNotificationCenter.default()
+        for (center, gone, back) in [(here, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification),
+                                     (screen as NotificationCenter, Notification.Name("com.apple.screenIsLocked"), Notification.Name("com.apple.screenIsUnlocked"))] {
+            center.addObserver(self, selector: #selector(away), name: gone, object: nil)
+            center.addObserver(self, selector: #selector(returned), name: back, object: nil)
+        }
         setup.look { [self] in
-            if setup.ready { agent.start(listen: setup.access.microphone && Settings.listen) } else { open() }
+            if setup.ready && Settings.started { agent.start(listen: setup.access.microphone && Settings.listen) } else { open() }
         }
     }
 
-    /// From the disk image, or from the folder where macOS runs a downloaded app that hasn't been moved, permissions don't last.
+    /// Where it can't work: on the disk image, or in the folder where macOS runs a downloaded app that hasn't been moved, permissions
+    /// don't last. And with a " in its path, Apple's compiler for the graphics chip, which the speech model needs, fails.
     private func misplaced() -> Bool {
-        guard (try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true else { return false }
+        let quote = Bundle.main.bundlePath.contains("\"")
+        guard quote || (try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true else { return false }
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = "Move Open Skydive to your Applications folder first"
-        a.informativeText = "Drag it there from the disk image, then open it from there. macOS keeps its permissions only for an app that stays in its place."
+        a.informativeText = quote ? "It can’t work in a folder or on a disk whose name has a quotation mark (\") in it."
+            : "Drag it there from the disk image, then open it from there. macOS keeps its permissions only for an app that stays in its place."
         a.runModal()
         NSApp.terminate(nil)
         return true
     }
+
+    /// A second copy brings the first one to the front, and goes: two would both use the mouse.
+    private func another() -> Bool {
+        guard let me = Bundle.main.bundleIdentifier, let other = NSRunningApplication.runningApplications(withBundleIdentifier: me).first(where: { $0 != .current }),
+              let place = other.bundleURL else { return false }
+        NSWorkspace.shared.openApplication(at: place, configuration: .init()) { _, _ in DispatchQueue.main.async { NSApp.terminate(nil) } }
+        return true
+    }
+
+    /// The screen is locked, or somebody else uses this Mac: nothing is heard, and nothing is done unseen.
+    @objc private func away() {
+        guard agent.running else { return }
+        agent.stop()
+        if agent.listens { wasListening = true; agent.listen(false) }
+    }
+
+    @objc private func returned() {
+        if wasListening, agent.running { agent.listen(true) }
+        wasListening = false
+    }
+
+    /// It couldn't do something. If a permission was taken away, the window shows which.
+    private func lost() { setup.look { [self] in if !setup.ready { open() } } }
 
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { open(); return false }
 
@@ -56,6 +90,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             w.titleVisibility = .hidden
             w.isReleasedWhenClosed = false
             w.delegate = self
+            w.setContentSize(w.contentView!.fittingSize)
             w.center()
             window = w
         }
@@ -77,7 +112,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         let look: Pointer.Look = switch s { case .working, .waiting: .gold; case .off, .muted, .loading, .failed: .hollow; default: .plain }
         item.button?.image = Pointer.image(18, look)
         item.button?.setAccessibilityLabel("Open Skydive: " + words(s))
-        if case .failed = s { setup.look { [self] in if !setup.ready { open() } } }  // a permission was taken away, say
+        if case .failed = s { setup.look { [self] in open() } }  // the reason is there, and "Start Again"
     }
 
     func words(_ s: Agent.State) -> String {
@@ -86,14 +121,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         case .loading: "Loading…"
         case .listening: "Listening"
         case .muted: "Ready, microphone off"
+        case .deaf: "Ready, but there is no microphone"
         case .hearing: "Hearing you"
         case .working: "Working" + (agent.said.isEmpty ? "" : ": “\(short(agent.said))”")
-        case .waiting: "Waiting for your yes"
+        case .waiting: "Waiting for your answer"
         case .failed(let why): "It stopped: \(short(why))"
         }
     }
 
     private func short(_ s: String) -> String { s.count > 60 ? s.prefix(58) + "…" : s }
+
+    // As long as the menu is open, the agent holds still: its next click would close it, and take the pointer away from Stop.
+    func menuWillOpen(_ menu: NSMenu) { agent.hold(true) }
+    func menuDidClose(_ menu: NSMenu) { agent.hold(false) }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -107,7 +147,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         add(words(agent.state), nil)
         if !agent.tells.isEmpty, agent.running { add(short(agent.tells), nil) }
         menu.addItem(.separator())
-        add("Stop What It’s Doing", #selector(stop), on: agent.state == .working)
+        add("Stop What It’s Doing", #selector(stop), on: agent.ready)
         add("Listen", #selector(listen), on: agent.state != .loading, tick: agent.listens)
         add("Type a Goal…", #selector(type), on: setup.ready)
         menu.addItem(.separator())
@@ -123,11 +163,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     }
 
     @objc func stop() { agent.stop() }
-    @objc func type() { ask.show() }
+    @objc func type() { Settings.started = true; ask.show() }
     @objc func listen() {
-        guard setup.ready, setup.access.microphone || agent.listens else { open(); return }
-        Settings.listen = !agent.listens
-        if agent.running { agent.listen(Settings.listen) } else { agent.start(listen: true) }
+        if agent.listens { Settings.listen = false; agent.listen(false); return }  // (off first, whatever else is missing)
+        guard setup.ready, setup.access.microphone else { open(); return }
+        (Settings.started, Settings.listen) = (true, true)
+        agent.start(listen: true)
     }
     @objc func help() { NSWorkspace.shared.open(URL(string: page + "/blob/main/docs/commands.md")!) }
     @objc func learned() {
@@ -138,9 +179,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     @objc func showLog() { NSWorkspace.shared.open(Agent.logs) }
     @objc func log() {
         Settings.log.toggle()
-        guard agent.running else { return }
-        let was = agent.listens  // it reads the setting as it starts
-        agent.end { self.agent.start(listen: was) }
+        agent.keepLog(Settings.log)
     }
     @objc func about() {
         NSApp.activate(ignoringOtherApps: true)

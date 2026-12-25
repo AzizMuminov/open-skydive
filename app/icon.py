@@ -145,14 +145,16 @@ def disk(scale):
     for j in range(H // cell):
         for i in range(W // cell):
             put(i, j, "#4f8ff7" if j < 34 else "#5b98f8")
-    cloud(put, 5, 42, [(3, 7), (1, 11), (0, 13)])
-    cloud(put, 61, 40, [(4, 8), (1, 11), (0, 12)])
+    cloud(put, 2, 4, [(3, 7), (1, 11), (0, 13)])
+    cloud(put, 65, 6, [(4, 8), (1, 11), (0, 12)])
     for i in range(34, 45):  # an arrow from one to the other
-        put(i, 23, CLOUD)
+        put(i, 19, CLOUD)
     for k in range(1, 4):
-        put(45 - k, 23 - k, CLOUD)
-        put(45 - k, 23 + k, CLOUD)
-    for words, y, size, bold in (("Drag Open Skydive into Applications", 56, 21, True), ("Then open it from there. It guides you through the rest.", 82, 13, False)):
+        put(45 - k, 19 - k, CLOUD)
+        put(45 - k, 19 + k, CLOUD)
+    for words, y, size, bold in (("Drag Open Skydive into Applications", 58, 21, True),
+                                 ("Then open it from there. The first time, macOS says that it was not opened: click Done.", 290, 13, False),
+                                 ("Allow it in System Settings > Privacy & Security, all the way down: Open Anyway.", 311, 13, True)):
         f = AppKit.NSFont.fontWithName_size_("HelveticaNeue-Medium" if bold else "HelveticaNeue", size * scale)
         s = AppKit.NSAttributedString.alloc().initWithString_attributes_(words, {AppKit.NSFontAttributeName: f, AppKit.NSForegroundColorAttributeName: AppKit.NSColor.whiteColor()})
         line = CoreText.CTLineCreateWithAttributedString(s)

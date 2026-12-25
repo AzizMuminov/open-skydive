@@ -798,8 +798,9 @@ def reply_question(goal: Goal) -> dict:
             + ". What is the user saying now?"}
 
 
-def meanwhile(jev, goal: Goal, said: str) -> str:
-    """What words heard while the agent works on a goal are: "stop", "more" or ""."""
+def meanwhile(jev, goal: Goal, said: str, typed: bool = False) -> str:
+    """What words heard while the agent works on a goal are: "stop", "more" or "". Typed ones are meant for it
+    in any case: then "" is another thing to do."""
     a = jev.ask({"what_was_said": said, "the_goal": goal.said,
                  "what_it_does_now": goal.jobs[-1].command if goal.jobs else "looks at the screen"},
                 {"meant": {"type": "choice", "criteria": {
@@ -808,9 +809,11 @@ def meanwhile(jev, goal: Goal, said: str) -> str:
                     "more": "something about the goal: what it should do as well or in another way, or "
                             "what it should leave as it is: 'not the PDFs', 'my letters stay where they "
                             "are', 'and put the invoices in Documents too'",
-                    "nothing": "not meant for it: talk to someone else, on the phone, to oneself, or "
+                    "nothing": "something else to do, which has nothing to do with the goal" if typed else
+                               "not meant for it: talk to someone else, on the phone, to oneself, or "
                                "noise"}, "instructions":
-                    "The agent is working on `the_goal` on the user's Mac by itself. The microphone is "
-                    "on, and this was said near it. What is it?"}})
+                    "The agent is working on `the_goal` on the user's Mac by itself. " + (
+                        "The user typed this to it meanwhile. What is it?" if typed else
+                        "The microphone is on, and this was said near it. What is it?")}})
     what, _ = decide.choice(a, "meant")
     return what if what in ("stop", "more") and decide.prob(a, "meant") >= REPLY else ""

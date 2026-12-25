@@ -59,6 +59,7 @@ import re
 import statistics
 import threading
 import time
+import traceback
 import urllib.parse
 from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -74,6 +75,7 @@ import link
 import mac_actions
 import notes
 import recipes
+import steplog
 from decide import Image, Jev
 from steplog import StepLog
 from ways import Steps, Ways
@@ -120,6 +122,7 @@ SMALL = 0.06         # boxes narrower/shorter than this (fraction of screen) get
 BOX_SURE = 0.3       # a box Jev is less sure of is only used to pick a likely thing it touches
 FOLLOW_S = 6.0       # speech this soon after a command may continue it
 CONFIRM_S = 20.0     # a risky step waits this long for "yes"
+SAID_STOP = "stopped: the person said so"  # what came of a step that wasn't done any more
 EARLY_CLIENTS = 2    # Jev clients kept connected for the requests sent before the pause
 EARLY_IDLE_S = 300.0  # one idle this long connects again when you start talking (OpenRouter
                       # closes a connection after about 400 s without a request)
@@ -2468,6 +2471,9 @@ class Brain:
     spoke: float | None = None            # when the last word ended (voice_loop), until hear() knows
     acted = 0.0                           # when what was said last led to its first action,
     pursued = False                       # and whether that was for a goal
+    typed = False                         # it wasn't said, but typed in the Mac app
+    busy = acting = False                 # it deals with that now, and does something for it
+    changed = staticmethod(lambda: None)  # called as it begins to: the app shows that
 
     def __init__(self, jev: Jev, log: StepLog, env=None, planner: goals.Planner | None = None):
         self.mac = env or mac_actions  # tests pass a stand-in that records actions
@@ -2475,8 +2481,7 @@ class Brain:
         self.planner = planner
         self.ears = None  # hears what is said while it works on a goal (voice_loop sets it)
         self.leaving = False            # the user said to quit while it worked on one
-        self._stop = threading.Event()  # ... or to stop
-        self.busy = False               # it carries out what was said last
+        self._stop = threading.Event()  # ... or to stop what is under way (each has its own: hear)
         self._overheard = ("", "")      # what was said last meanwhile, and what it was
         self._to_page: tuple | None = None  # the last step went to a page: (the look before, opened)
         self._after: mac_actions.Shot | None = None  # the look of the last command's check
@@ -3379,6 +3384,8 @@ class Brain:
             return there
         if into is None:
             return f"Selected {what}."
+        if self._stop.is_set():  # they are only selected yet
+            return SAID_STOP
         if into == A_NEW_FOLDER:
             marks["desc"] = f"put {what} into a new folder" + (f" called «{name}»" if name else "")
             return self.into_new_folder(shot, there, keys, name)
@@ -3546,7 +3553,7 @@ class Brain:
                         g for g in there.files if g.key == f.key))
                     continue
                 if self._stop.is_set():
-                    return "stopped: the person said so"
+                    return SAID_STOP
                 m.click(shot, *f.spot, command=not fresh)
                 todo.discard(f.key)
                 if fresh:
@@ -3764,12 +3771,33 @@ class Brain:
         waits = self.waiting_goal()
         if self.lesson or (self.running and self.running.ask) or (waits and waits.ask):
             follow = None  # each thing said is a step of the lesson, or the answer to a question
-        # a goal shows its question for as long as it waits, a command only says it
-        wait = goals.WAIT_S if self.goal and self.goal.open else CONFIRM_S
-        pending = self.pending if self.pending and now - self.pending.since < wait else None
+        pending = self.waits()
         request = self.ask(said, shot, [], listen=True, follow=follow, pending=pending,
                            look=False, now=sent, send=False)
         return request, follow, pending
+
+    def _yes_until(self) -> float:
+        """Until when a yes counts. A goal shows its question for as long as it waits, a command only says it."""
+        return self.pending.since + (goals.WAIT_S if self.goal and self.goal.open else CONFIRM_S)
+
+    def waits(self) -> Pending | None:
+        """The risky step that waits for a yes. Once its time is over it is forgotten, with the recipe it was in:
+        nobody says yes to that any more."""
+        if self.pending and time.time() >= self._yes_until():
+            self.pending = None
+            if self.running and not self.running.ask and not self.running.stuck:
+                self.running = None
+        return self.pending
+
+    def waits_until(self) -> float:
+        """Until when it waits for the user: for a yes, or for the answer to a question. 0.0: it doesn't."""
+        if self.waits():
+            return self._yes_until()
+        goal, run = self.waiting_goal(), self.running
+        if goal and goal.ask:
+            return goal.since + goals.WAIT_S
+        until = run.since + ANSWER_S if run and run.ask else 0.0
+        return until if until > time.time() else 0.0
 
     def hear_early(self, said: str, shot: mac_actions.Shot) -> None:
         """At a short pause in speech (voice.EARLY_S), before the pause that acts: sends the
@@ -3900,12 +3928,12 @@ class Brain:
         with clock.span("said", clean(said)) as span:
             span.more = {"time": time.strftime("%H:%M:%S"), "waited": round(now - spoke, 3)}
             clock.lap()  # the time before this isn't the first record's
-            self.busy = True
-            try:
-                dealt = self._hear(said, shot, final)
+            # a stop belongs to what was under way when it was said: one that comes late stops nothing else
+            self._stop, self.busy = threading.Event(), True
+            try:  # (leaving: the app has gone)
+                dealt = self.leaving or self._hear(said, shot, final)
             finally:
-                self.busy = False
-                self._stop.clear()
+                self.busy = self.acting = False
         if self.acted and not self.pursued:  # (a goal sums itself up: finish, rest)
             print(f"  time: first action {self.acted - spoke:.2f} s after the last word; "
                   f"{times.stop()}")
@@ -3984,6 +4012,8 @@ class Brain:
                 if reply == "no" and not asks:  # just "no": dealt with
                     print(f"heard> {said}   [{ms:.0f} ms, no {sure:.2f}]\n"
                           f"    Cancelled. Not confirmed, so I didn't {pending.desc}.")
+                    if link.on():
+                        self.tell("OK, I won't.", 3.0)
                     self._heard = None
                     self.log.save({**record, "decision": f"declined: {pending.desc}"}, shot)
                     return True
@@ -4001,6 +4031,8 @@ class Brain:
         if joins < CONTINUES and has < HAS_COMMAND:
             print(f"  … [{ms:.0f} ms] {said!r}: not a command ({has:.2f})")
             self.log.save({**record, "decision": "not a command"}, shot)
+            if self.typed:
+                self.tell("I don't see what to do in that. Say what you want done.")
             return final
         if fin < FINISHED and not final:
             print(f"  … [{ms:.0f} ms] {said!r}: not finished ({fin:.2f}), listening")
@@ -4025,8 +4057,11 @@ class Brain:
     def confirmed(self, pending: Pending, shot: mac_actions.Shot, record: dict) -> bool:
         """The user said yes to a risky step: it is done, and the rest of its command, and of the
         recipe it was in. Returns whether that worked."""
+        self.begins()
         if not pending.steps:  # the command's first step: it starts acting now
             self.sound("acting")
+        if link.on():
+            self.show(f"OK: {pending.desc}.", 3.0)  # instead of its question
         self.acted = self.acted or time.time()
         try:
             with clock.span("act", pending.action or ""):
@@ -4257,6 +4292,8 @@ class Brain:
                 if self.pending:  # a risky step: it goes on after the user's yes
                     run.step, self.running = run.step + 1, run
                     return False
+                if self._stop.is_set():  # no fault of the recipe
+                    return False
                 self.book.count(r, False)
                 if self.at_work:  # the language model finds another way
                     return False
@@ -4333,7 +4370,9 @@ class Brain:
         goal.app, self._front, self.came, self.why, self.stepped = "", None, None, "", ("", 0.0)
         goal.working, goal.resting, goal.ask, goal.turns = True, False, "", 0
         goal.times.go()
-        self._stop.clear()
+        if not self.busy:  # (by itself, not for something that was just said)
+            self._stop = threading.Event()
+        self.begins()
         self.jev.patient = NETWORK_S  # a goal doesn't end because one request got lost
         self._overheard = ("", "")
         over, ears = threading.Event(), None
@@ -4354,7 +4393,6 @@ class Brain:
             goal.working, goal.since = False, time.time()
             self.jev.patient = 0.0
             goal.times.stop()
-            self._stop.clear()
             self.last = None  # what is said next is not more of its last job
 
     def _pursue(self, goal: goals.Goal, shot: mac_actions.Shot | None, after) -> bool:
@@ -5120,6 +5158,8 @@ class Brain:
             if ended:
                 self.log.save({**record, "did": desc, "result": ended}, shot, marks)
                 break
+            if self._stop.is_set():  # said while it asked
+                continue
             way = self.way(action, key, marks, shot)
             on = marks.get("on") or next((t for t in [*shot.things, *shot.beyond] if way == (action, t.key)), None)
             if action != "wait":
@@ -5291,37 +5331,74 @@ class Brain:
             self.book.save(r)
         return r
 
+    def begins(self) -> None:
+        """From here on it does something for what was said, until hear() is through."""
+        self.acting = True
+        self.changed()
+
     def halt(self) -> None:
         """Stop what it is doing, after the move under way (the Mac app's menu)."""
-        if self.busy and not self._stop.is_set():
-            self._stop.set()
+        stop = self._stop
+        if self.busy and not stop.is_set():
+            stop.set()
             self.tell("Stopping.")
 
-    def overhear(self, said: str, final: bool) -> bool:
+    def hold(self, still: bool) -> None:
+        """Hands off the mouse and the keyboard for a while (mac_actions.hold): the user types to it."""
+        hold = getattr(self.mac, "hold", None)
+        if hold:
+            hold(still)
+
+    def new_key(self) -> None:
+        """There is another key in the Keychain: it goes on with that one."""
+        try:
+            key = decide.api_key(self.jev.url)
+        except decide.DecisionError:
+            return
+        if key:
+            self.jev.key = key
+            if self.planner:
+                self.planner.key = key
+
+    def keep_log(self, on: bool) -> None:
+        """A log from now on, or none any more."""
+        steplog.ON = on
+        self.log = StepLog()
+
+    def forget(self) -> None:
+        """The sound broke off: what was heard before that isn't more of what comes next."""
+        self._heard = self._early = None
+
+    def overhear(self, said: str, final: bool, typed: bool = False) -> bool:
         """Words said while it works on a goal, on the thread that listens then: "stop" stops it
         after the step it is doing, and what is about the goal goes to the language model with the
-        next message. Returns whether they are dealt with."""
-        goal, said = self.goal, clean(said)
-        if not goal or not said or self._stop.is_set():
-            return True
-        if said != self._overheard[0]:  # (else asked at the pause before)
+        next message. Returns whether they are dealt with: typed words that are neither, or that
+        come after a stop, are the next thing to do."""
+        goal, said, stop = self.goal, clean(said), self._stop
+        if not goal or not said or stop.is_set():
+            return not typed
+        if (said, typed) != self._overheard[0]:  # (else asked at the pause before)
             jev = self._early_jev()  # a client is for one thread
             try:
-                what = goals.meanwhile(jev, goal, said)
+                what = goals.meanwhile(jev, goal, said, typed)
             except decide.DecisionError:
                 what = "stop"  # it can't tell, and it can't work without the model either
             finally:
                 self._early_done(jev, asked=True)
-            self._overheard = (said, what)
+            self._overheard = (said, typed), what
         what = self._overheard[1]
+        if not goal.working or self._stop is not stop:  # the goal ended while it asked
+            return not typed
         if what == "stop":
-            self._stop.set()
+            stop.set()
             self.tell("Stopping.")
         elif what == "more" and final:
             goal.heard.append(said)
             self.tell("OK.")
+        elif typed:
+            self.tell("I'll do that next.")
         print(f"  heard meanwhile> {said}   ({what or 'not for the agent'})")
-        return what == "stop" or final
+        return what == "stop" or (what == "more" or not typed) and final
 
     def _remember(self, said: str, did: list[str]) -> None:
         self.memory.end(said, did)
@@ -5348,7 +5425,6 @@ class Brain:
         "waiting", "not understood"), and a line saying so. It is made before the step's
         result is printed, so the line never comes after the "Listening..." that follows.
         Never raises: a sound must not stop a command."""
-        link.out(state={"acting": "working", "waiting": "waiting"}.get(kind, "listening"))
         try:
             play = getattr(self.mac, "sound", None)
             made = bool(play and play(kind))
@@ -5403,6 +5479,7 @@ class Brain:
         def acting() -> None:  # one sound a command, as its first step starts
             nonlocal sounded
             self._unsure_sound = False
+            self.begins()
             if not sounded:
                 sounded = True
                 self.sound("acting")
@@ -5416,7 +5493,7 @@ class Brain:
 
         for step in range(len(steps), MAX_STEPS):
             if self._stop.is_set():
-                steps.append("stopped: the person said so")
+                steps.append(SAID_STOP)
                 ok = False
                 break
             if chain:  # the step that acts on it, as Jev chose it in the same answers
@@ -5560,6 +5637,8 @@ class Brain:
                         self.sound("waiting")
                         print(f"    «{command}» can't be taken back (next: {desc}). "
                               "Say 'yes' to go ahead.")
+                        if link.on() and not self.at_work:  # (a goal asks by itself: wants_yes)
+                            self.tell(f"{command.rstrip('.')}? Next: {desc}. Yes or no?", CONFIRM_S)
                     else:
                         if action != ranked[0][0]:
                             print(f"    ({ranked[0][0]} can't be done; {action} instead)")
@@ -5627,6 +5706,8 @@ class Brain:
             ok = False
         if not ok and not self.at_work and steps and ": failed" in steps[-1]:
             self.sound("not understood")
+        if not ok and not self.at_work and link.on() and (why := self.why_not(steps)):
+            self.tell(why)
         self._remember(command, steps)
         print(f"  done in {time.time() - start:.1f}s")
         return ok
@@ -5695,6 +5776,18 @@ class Brain:
             return shot, None
         steps[-1] += " (it had no effect)" if worked < NO_EFFECT else ""
         return shot, changed or {"nothing": "the last step changed nothing on the screen"}
+
+    @staticmethod
+    def why_not(steps: list[str]) -> str:
+        """Why a command wasn't carried out, for the app, where nobody reads the terminal. "" if it waits for a yes."""
+        end = re.search(r"(?:^|: )(failed|stopped|waiting for yes): (.+)$", steps[-1], re.S) if steps else None
+        how, why = end.groups() if end else ("failed", "")
+        if how == "waiting for yes":
+            return ""
+        if how == "failed":
+            return "That didn't work" + (f": {why.rstrip('.')}." if why else ".")
+        return {"the person said so": "Stopped.", "not sure what to do": "I'm not sure what to do. Try saying it another way."
+                }.get(why) or f"I stopped: {why}" + ("" if why[-1] in ".?!" else ".")
 
     def gave_up(self) -> bool:
         """The command didn't work: says so, with the sound for it. Returns False, for `ok`."""
@@ -5791,6 +5884,8 @@ class Brain:
     def do_step(self, do, key) -> str:
         """Carry out a step. After a copy, something new has to be on the clipboard: else nothing was
         selected, and a paste would bring what was copied before."""
+        if self._stop.is_set():
+            return SAID_STOP
         copies = getattr(self.mac, "copies", None) if key in ON_SELECTION else None
         before = copies() if copies else None
         if self.at_work:  # nothing is done to an app that has just come up
@@ -6357,60 +6452,136 @@ def voice_loop(brain: Brain, source: str | None = None, app: bool = False, liste
     try:
         mic = voice.Mic(source, listen=listen)
     except (OSError, ValueError) as e:  # a file it can't read, or not 16 kHz 16-bit audio
-        if not source:
-            raise
         raise SystemExit(f"Can't use the voice input: {e}")
     seen: Future | None = None  # screenshot taken while you talk
     front: str | None = None    # the app in front at the last pause
+    hearing = False             # somebody is talking now
+    deaf, greet = "", app       # why nothing can be heard, as the user was told; and whether to greet
+    later: threading.Timer | None = None  # when a question has waited long enough
     print(f"Speak; it acts when you pause ({voice.PAUSE_S}s). Say 'quit' to exit; "
           "Ctrl-C also exits.")
 
+    def show_state() -> None:
+        """Tells the app what is under way now (link.py)."""
+        nonlocal later
+        if not app:
+            return
+        until = brain.waits_until()
+        link.out(state="working" if brain.acting else "waiting" if until else "hearing" if hearing else
+                 "off" if not (mic.on or source) else "deaf" if mic.why else
+                 "listening" if mic.hears else "loading")
+        if later:
+            later.cancel()
+        later = threading.Timer(until - time.time() + 0.1, show_state) if until else None
+        if later:
+            later.daemon = True
+            later.start()
+    brain.changed = show_state
+
+    def broke() -> None:
+        """The microphone went off or on, or it is gone, or back."""
+        nonlocal deaf, greet, hearing, seen
+        hearing, seen, greet = False, None, app and (greet or not mic.on)
+        brain.forget()
+        if mic.on and mic.why != deaf:
+            if mic.why:
+                print(f"  (the microphone: {mic.why})")
+            brain.tell("I can't hear you: there is no microphone." if mic.why else "I can hear you again.")
+        deaf = mic.why
+        show_state()
+
     def ears(over: threading.Event) -> None:
         """While it works on a goal, on a thread of its own: hears "stop", and what else is said
-        about the goal, until `over`."""
+        about the goal, until `over`. Typed words that aren't about it come next."""
+        then: list[str] = []
         for kind, text in mic.events(over):
-            if kind in ("pause", "final", "typed") and text:
+            if kind == "break":
+                broke()
+            elif kind in ("pause", "final", "typed") and text:
                 if text.lower().strip(" .!?") in EXIT_WORDS:
                     brain.leaving = True
                     brain._stop.set()
                     return
-                if brain.overhear(text, kind != "pause"):
+                dealt = brain.overhear(text, kind != "pause", kind == "typed")
+                if kind == "typed":
+                    then += [] if dealt else [text]
+                    brain.hold(False)
+                elif dealt:
                     mic.cut()
+        for words in then:
+            mic.say(words)
     brain.ears = ears
 
-    def rest() -> None:
-        link.out(state="waiting" if brain.pending else "listening" if mic.on or source else "off")
-    if app:
-        link.follow(brain, mic)
-        brain.tell("Listening. Say what you want done." if mic.on or source else "Ready. Type a goal from the menu bar.", 5.0)
-    rest()
-    for kind, text in mic.events():
+    def deal(kind: str, text: str | None) -> bool:
+        """What came from the microphone or from the app's text field. True: that was all, it ends."""
+        nonlocal seen, front, hearing, greet
         if kind == "typed":  # it didn't look while they were typed
             seen = None
+            brain.hold(False)
         if kind == "start":
-            link.out(state="hearing")
+            hearing = True
+            show_state()
             seen = brain.look_soon()  # look at the screen while you're still talking
             brain.warm_early()
             voice.set_vocabulary(likely_apps(brain, front))  # the app in front may have changed
+        elif kind == "ready":
+            if greet:
+                greet = False
+                brain.show("Listening. Say what you want done.", 5.0)
+            show_state()
+        elif kind == "break":
+            broke()
         elif kind == "early":  # quiet for a moment: ask Jev now, act only at the pause
             if text and text.lower().strip(" .!?") not in EXIT_WORDS:
                 brain.hear_early(text, seen.result() if seen else brain.look())
         elif text:
             if text.lower().strip(" .!?") in EXIT_WORDS:
-                return
+                return True
             link.out(said=text)
             shot = seen.result() if seen else brain.look()
-            front, brain.spoke = shot.app, mic.spoke
+            front, brain.spoke, brain.typed = shot.app, mic.spoke, kind == "typed"
             dealt = brain.hear(text, shot, final=(kind != "pause"))
             if brain.leaving:  # said while it worked on a goal, or the app has quit
-                return
+                return True
             if dealt:
-                mic.cut()  # anything said after this is a new command
+                if kind != "typed" or brain.pursued:  # (typed while you talk: you may go on)
+                    mic.cut()  # anything said after this is a new command
+                    hearing = False
                 seen = None
                 print("Listening...")
-                rest()
+            show_state()
         elif kind == "final":  # it was no speech
-            rest()
+            hearing = False
+            show_state()
+        return False
+
+    trouble = ""  # why the last thing said couldn't be dealt with
+    if app:
+        link.follow(brain, mic)
+        # macOS asks at the first look whether it may see the screen: better now than in the middle of a goal
+        brain.look_soon().add_done_callback(lambda look: look.exception() and brain.tell(
+            "I can't see the screen. If macOS asks whether I may, click Allow."))
+        if not (mic.on or source):
+            brain.show("Ready. Type a goal from the menu bar.", 5.0)
+    show_state()
+    for kind, text in mic.events():
+        try:
+            if deal(kind, text):
+                return
+            trouble = "" if text and kind != "early" else trouble
+        except Exception as e:
+            if not app:
+                raise
+            # an error ends what was said, not the app, which goes on listening
+            if not isinstance(e, (decide.DecisionError, PermissionError)):
+                traceback.print_exc()
+            why = str(e).rstrip(".") or type(e).__name__
+            link.out(trouble=why)
+            if kind == "typed" or why != trouble:  # (talk nearby would bring it up again and again)
+                brain.tell(f"I can't do that now: {why}.")
+            trouble, seen, hearing = why, None, False
+            mic.cut()
+            show_state()
     print("The voice input ended.")
 
 
@@ -6522,7 +6693,7 @@ def main() -> None:
     except (KeyboardInterrupt, EOFError):
         print("\nStopped.")
     finally:
-        log.flush()
+        brain.log.flush()
 
 
 if __name__ == "__main__":

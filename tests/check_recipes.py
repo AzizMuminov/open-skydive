@@ -15,6 +15,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -58,6 +59,7 @@ def brain(model, works=lambda command: True) -> agent.Brain:
     b.jev, b.mac, b.log = model, SimpleNamespace(), SimpleNamespace(save=lambda *a, **k: None)
     b.book, b.lesson, b.running, b.recent = recipes.Book(FOLDER), None, None, []
     b._heard = b._to_page = b._after = b.pending = b.last = None
+    b._stop = threading.Event()
     b.did, b.said_on_screen = [], []
     b.mac.say = lambda text, secs=6.0: b.said_on_screen.append(text)
     b.mac.sound = lambda kind: True
@@ -156,6 +158,11 @@ def offline() -> list[str]:
     b.pending = None
     b.follow(b.running)
     same("goes on after the yes", b.did[-1], "open Notes")
+    b = brain(Model())  # the user stops it
+    b.book.recipes = [r := recipes.Recipe("send the report", ["open Mail", "press send"], {}, worked=2)]
+    b.run = lambda command, shot=None, first=None, **_: b._stop.set()
+    hear(b, "send the report", recipe="send the report")
+    same("stopped: no fault of the recipe", (r.worked, r.failed, b.running), (2, 0, None))
     return wrong
 
 

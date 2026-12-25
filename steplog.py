@@ -54,12 +54,13 @@ class StepLog:
         self.dir = None
         self.n = 0
         self.q: queue.Queue = queue.Queue()
+        clock.out = None
         if not ON:
             return
         self.dir = folder or os.path.join(ROOT, time.strftime("%Y-%m-%d_%H-%M-%S"))
         os.makedirs(self.dir, exist_ok=True)
         if not folder:
-            runs = sorted(d for d in os.listdir(ROOT) if os.path.isdir(os.path.join(ROOT, d)))
+            runs = sorted(d for d in os.listdir(ROOT) if re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", d))
             for old in runs[:-KEEP_RUNS]:  # only this agent's own run folders
                 shutil.rmtree(os.path.join(ROOT, old), ignore_errors=True)
         threading.Thread(target=self._worker, daemon=True).start()

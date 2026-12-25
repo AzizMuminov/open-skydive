@@ -11,11 +11,11 @@
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 	<key>LSArchitecturePriority</key><array><string>arm64</string></array>
-	<key>LSMultipleInstancesProhibited</key><true/>
 	<key>LSUIElement</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSHumanReadableCopyright</key><string>© 2026 Aziz Muminov. MIT license.</string>
-	<key>NSMicrophoneUsageDescription</key><string>Open Skydive listens for what you want done. Your voice is turned into text on this Mac and never leaves it.</string>
+	<key>NSMicrophoneUsageDescription</key><string>Open Skydive listens for what you want done. Your voice is turned into text on this Mac. The text goes to OpenRouter, the sound never does.</string>
+	<key>NSScreenCaptureUsageDescription</key><string>Open Skydive looks at the screen to find what it should click. A picture goes to OpenRouter only when a step needs one.</string>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
 </plist>

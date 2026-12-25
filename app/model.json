@@ -1,8 +1,0 @@
-{
-  "name": "mlx-community/whisper-base-mlx",
-  "revision": "1e3e249fb8d01c655324bd6841b1deadffd6d04c",
-  "files": {
-    "config.json": "737220a6d958b3ad48e78f840fa991556266983c84ea2ca40e413389c62e4c2f",
-    "weights.npz": "2f57d5f3ef473054c638961f90716f4ee415e8108de81313eccb2c5fd62eff0b"
-  }
-}

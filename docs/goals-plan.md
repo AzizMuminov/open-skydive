@@ -207,6 +207,18 @@ often something may be done, no lines in a prompt against a fault, nothing for o
 | A call that lacks a detail is taken as words | "go back to {page}" |
 | What one screen can't show isn't held against the goal | "not done", as other tabs can't be seen |
 
+**Between you and it**
+
+| Rule | What it prevents |
+|---|---|
+| Each thing you say has its own stop | a "stop" that is understood late and ends the next thing, or one that comes early and is lost |
+| A yes counts only as long as its question stands. Then the step is forgotten, with the recipe it was in | an old "delete", done after a yes to something else |
+| A break in the sound ends what was being said | words from before the microphone went off, done when it is on again |
+| What you type is always meant for it: it stops the goal, belongs to it or comes next | typed words that vanish |
+| While you type to it or have its menu open, its hands are still | its letters in your field, and yours in its page |
+| What it shows is what is under way, not its last sound | "Listening" while it works |
+| An error ends what was said, not the agent | an agent that is off after one lost request |
+
 One count is left on purpose: after 20 jobs a goal stops and waits for your "go on".
 
 ## When something goes wrong

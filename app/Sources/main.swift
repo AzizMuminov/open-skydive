@@ -131,9 +131,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
 
     private func short(_ s: String) -> String { s.count > 60 ? s.prefix(58) + "…" : s }
 
-    // As long as the menu is open, the agent holds still: its next click would close it, and take the pointer away from Stop.
-    func menuWillOpen(_ menu: NSMenu) { agent.hold(true) }
-    func menuDidClose(_ menu: NSMenu) { agent.hold(false) }
+    // As long as the menu is open, the agent holds still. (What was chosen in it comes first: Stop, or the field, which goes on holding.)
+    func menuWillOpen(_ menu: NSMenu) { agent.hold(for: .menu) }
+    func menuDidClose(_ menu: NSMenu) { DispatchQueue.main.async { self.agent.letGo(for: .menu) } }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()

@@ -26,9 +26,11 @@ import json
 import os
 import sys
 import threading
+import time
 
 MARK = "\x1e"
 END_S = 5.0  # s: so long it may take to end by itself once the app has gone
+BACK_S = 0.3   # s: until macOS has given the keyboard back to the app in front, after the app's menu or field has closed
 
 _to = None  # where it goes out
 _state = ""  # the last one told
@@ -72,6 +74,8 @@ def follow(brain, mic, lines=None) -> threading.Thread:
             if not isinstance(what, dict):
                 continue
             if isinstance(what.get("hold"), bool):
+                if not what["hold"]:
+                    time.sleep(BACK_S)
                 brain.hold(what["hold"])
                 out(held=what["hold"])
             if isinstance(what.get("say"), str) and what["say"].strip():

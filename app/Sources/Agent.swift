@@ -14,6 +14,7 @@ final class Agent: ObservableObject {
     private final class Run {
         let process = Process(), into = Pipe(), out = Pipe(), err = Pipe()
         var errors: [String] = []           // the last lines that are no message to the app
+        var greeted = false                 // it is ready for the first time
         var silent = false, over = false    // its last line has come; it has ended
     }
 
@@ -24,7 +25,8 @@ final class Agent: ObservableObject {
     private var run: Run?
     private var quiet = false                   // the microphone is switched off
     private var asked: [String] = []            // typed while it was still loading
-    private var whenStill: (() -> Void)?        // what waits for its hands to be still
+    private var holders: Set<Holder> = []       // for whom its hands are still
+    private let stillNow = DispatchSemaphore(value: 0)
     private var whenEnded: (() -> Void)?
     private var awake: NSObjectProtocol?        // macOS slows down apps that show no window
 
@@ -57,7 +59,8 @@ final class Agent: ObservableObject {
                 guard run === r else { return }  // ended meanwhile
                 guard whole else { fail("Its files were changed. Download it again."); return }
                 do { try p.run() } catch { fail("It couldn't be started: \(error.localizedDescription)"); return }
-                Agent.read(r.err, each: { [weak self] in self?.hear($0, of: r) }, last: { [weak self] in r.silent = true; self?.ended(r) })
+                Agent.read(r.err, atOnce: { [stillNow] in if $0.contains("\"held\": true") { stillNow.signal() } },
+                           each: { [weak self] in self?.hear($0, of: r) }, last: { [weak self] in r.silent = true; self?.ended(r) })
                 Agent.read(r.out, each: { Output.keep($0) })
             }
         }
@@ -89,8 +92,8 @@ final class Agent: ObservableObject {
         return e
     }
 
-    /// Calls `each` on the main thread with every whole line that comes, and `last` after the last one.
-    private static func read(_ pipe: Pipe, each: @escaping (String) -> Void, last: @escaping () -> Void = {}) {
+    /// Calls `each` on the main thread with every whole line that comes, and `last` after the last one. `atOnce`: on this one.
+    private static func read(_ pipe: Pipe, atOnce: @escaping (String) -> Void = { _ in }, each: @escaping (String) -> Void, last: @escaping () -> Void = {}) {
         Thread.detachNewThread {
             let from = pipe.fileHandleForReading.fileDescriptor
             var rest = Data(), part = [UInt8](repeating: 0, count: 65536)
@@ -104,6 +107,7 @@ final class Agent: ObservableObject {
                     lines.append(String(decoding: rest[rest.startIndex..<end], as: UTF8.self))
                     rest.removeSubrange(rest.startIndex...end)
                 }
+                lines.forEach(atOnce)
                 if !lines.isEmpty { DispatchQueue.main.async { lines.forEach(each) } }
             }
             let end = String(decoding: rest, as: UTF8.self)
@@ -120,7 +124,6 @@ final class Agent: ObservableObject {
         }
         if let s = d["said"] as? String { said = s }
         if let s = d["tells"] as? String { tells = s }
-        if d["held"] as? Bool == true { still() }
         switch d["state"] as? String {
         case "loading": if state != .muted { state = .loading }  // (switched on again, it needs a moment)
         case "listening": state = .listening; quiet = false
@@ -133,12 +136,7 @@ final class Agent: ObservableObject {
         }
         if d["trouble"] != nil { trouble() }
         if ready, !asked.isEmpty { asked.forEach { send(["say": $0]) }; asked = [] }
-    }
-
-    private func still() {
-        let then = whenStill
-        whenStill = nil
-        then?()
+        if ready, !r.greeted { r.greeted = true; if !holders.isEmpty { send(["hold": true]) } }
     }
 
     /// It has ended once its process has and its last line was read. (The program that draws the pointer can hold the line open.)
@@ -159,7 +157,6 @@ final class Agent: ObservableObject {
         asked = []
         if let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
         state = why.map { .failed($0) } ?? .off
-        still()
         let done = whenEnded
         whenEnded = nil
         done?()
@@ -170,8 +167,9 @@ final class Agent: ObservableObject {
         try? run?.into.fileHandleForWriting.write(contentsOf: d + Data([10]))
     }
 
-    /// Typed words. Its hands stay still (hold) until it has understood them.
+    /// Typed words. Its hands stay still for them until it has understood them: it lets go by itself.
     func say(_ words: String) {
+        holders.remove(.field)
         if ready { send(["say": words]) } else { asked.append(words); if !running { start(listen: false) } }
     }
 
@@ -180,13 +178,22 @@ final class Agent: ObservableObject {
     func newKey() { send(["key": true]) }
     func keepLog(_ on: Bool) { send(["log": on]) }
 
-    /// Hands off the mouse and the keyboard: the person types into this app's field, or has its menu open. `then`: as soon as
-    /// they are still, or after a moment if it doesn't answer.
-    func hold(_ on: Bool, then: @escaping () -> Void = {}) {
-        guard on, ready else { send(["hold": on]); then(); return }
-        whenStill = then
+    /// While the person has this app's menu open, or types into its field, the agent keeps its hands off the mouse and the keyboard:
+    /// a click would close them, and a letter would land in them.
+    enum Holder { case menu, field }
+
+    /// Its hands are still when this returns, or after a moment if it doesn't answer.
+    func hold(for who: Holder) {
+        let held = !holders.isEmpty
+        holders.insert(who)
+        guard ready, !held else { return }
+        while stillNow.wait(timeout: .now()) == .success {}  // (of earlier ones)
         send(["hold": true])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.still() }
+        _ = stillNow.wait(timeout: .now() + 0.3)
+    }
+
+    func letGo(for who: Holder) {
+        if holders.remove(who) != nil, holders.isEmpty { send(["hold": false]) }
     }
 
     /// Ends the agent. It goes by itself once its input is closed; if it doesn't, it is ended.

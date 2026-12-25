@@ -236,21 +236,17 @@ final class AskPanel: NSPanel, NSTextFieldDelegate {
 
     override var canBecomeKey: Bool { true }
 
-    /// As long as it is open, the agent holds still: its clicks would take the keyboard away, and what it types would land here.
     func show() {
-        agent.hold(true) { [self] in
-            (field.stringValue, sent) = ("", false)
-            if let s = NSScreen.main { setFrameOrigin(NSPoint(x: s.visibleFrame.midX - 320, y: s.visibleFrame.minY + s.visibleFrame.height * 0.7)) }
-            makeKeyAndOrderFront(nil)
-            makeFirstResponder(field)
-        }
+        agent.hold(for: .field)
+        (field.stringValue, sent) = ("", false)
+        if let s = NSScreen.main { setFrameOrigin(NSPoint(x: s.visibleFrame.midX - 320, y: s.visibleFrame.minY + s.visibleFrame.height * 0.7)) }
+        makeKeyAndOrderFront(nil)
+        makeFirstResponder(field)
     }
 
     override func resignKey() {
         super.resignKey()
-        guard isVisible else { return }
-        orderOut(nil)
-        if !sent { agent.hold(false) }
+        close()
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy what: Selector) -> Bool {
@@ -264,9 +260,8 @@ final class AskPanel: NSPanel, NSTextFieldDelegate {
     }
 
     override func close() {
-        guard isVisible else { return }
         orderOut(nil)
-        if !sent { agent.hold(false) }
+        if !sent { agent.letGo(for: .field) }
     }
 }
 

@@ -269,6 +269,14 @@ def as_icons() -> None:
          ("failed: 13 files are selected, not 12", False))
 
 
+def one_with_a_number() -> None:
+    """With one file selected, its name stands in the menu command, and there can be a number in it."""
+    f = Finder(view="icons")
+    result, _ = do(Model({"Budget 2026.xlsx"}, agent.A_NEW_FOLDER, "Spreadsheets"), f, "put the spreadsheet into a folder called Spreadsheets")
+    same("a number in the name isn't how many are selected", (result.startswith("failed"), "Spreadsheets" in f.folder(),
+         "Budget 2026.xlsx" in f.folder()), (False, True, False))
+
+
 def as_columns() -> None:
     """A new folder, or one that is clicked, shows what is in it in one more column."""
     f = Finder(view="columns")
@@ -552,7 +560,7 @@ def for_real(words: list[str]) -> None:
 if __name__ == "__main__":
     if "--jev" in sys.argv:
         for_real([a for a in sys.argv[1:] if not a.startswith("-")])
-    for check in (picks, folders, far, as_icons, as_columns, real, looked_for, odd):
+    for check in (picks, folders, far, as_icons, one_with_a_number, as_columns, real, looked_for, odd):
         before = len(wrong)
         check()
         print(f"  {'ok  ' if len(wrong) == before else 'NO  '} {check.__name__}")

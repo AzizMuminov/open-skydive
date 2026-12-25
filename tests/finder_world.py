@@ -249,8 +249,8 @@ class Finder:
             last = path.split(" > ")[-1]
             if last in NEEDS_ONE and not n:
                 continue  # dimmed
-            if last == "New Folder with Selection":
-                path += f" ({n} Item{'s' * (n > 1)})"
+            if last == "New Folder with Selection":  # how many, or the name of the only one
+                path = path + f" ({n} Items)" if n > 1 else path.replace("Selection", f"“{min(self.picked)}”")
             out.append(mac.MenuItem(path, keys))
         return out
 
@@ -493,7 +493,9 @@ class Finder:
 
     def _command(self, keys: str, path: str = "") -> None:
         """A key combination, or a menu command (its path)."""
-        last = re.sub(r" \(\d+ Items?\)$", "", path.split(" > ")[-1])
+        last = re.sub(r" \(\d+ Items\)$", "", path.split(" > ")[-1])
+        if last.startswith("New Folder with “"):
+            last = "New Folder with Selection"
         if self.app != "Finder":
             self._note(f"pressed {path or keys} in {self.app}")
             return

@@ -3611,9 +3611,10 @@ class Brain:
         m = self.mac
         item = next((i for i in m.menu_items(max_age=0.0)
                      if combo_key(i.keys) == combo_key(FOLDER_WITH_THEM)), None)
-        n = re.findall(r"\d+", item.path) if item else []  # "New Folder with Selection (8 Items)"
-        if len(n) == 1 and int(n[0]) != len(keys):
-            return f"failed: {n[0]} files are selected, not {len(keys)}"
+        # "New Folder with Selection (8 Items)", but with one file its name: "New Folder with “Budget 2026.csv”"
+        n = re.search(r"\((\d+)\D*\)$", item.path) if item else None
+        if n and int(n[1]) != len(keys):
+            return f"failed: {n[1]} files are selected, not {len(keys)}"
         m.press_menu(item) if item else m.press_keys(FOLDER_WITH_THEM)
         known = {f.key for f in there.files}
 

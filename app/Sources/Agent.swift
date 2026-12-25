@@ -6,7 +6,7 @@ import Security
 final class Agent: ObservableObject {
     enum State: Equatable {
         case off                // not running
-        case loading, listening, muted, deaf, hearing, working, waiting
+        case loading, opening, listening, muted, deaf, hearing, working, waiting
         case failed(String)     // it ended by itself: why
     }
 
@@ -14,7 +14,7 @@ final class Agent: ObservableObject {
     private final class Run {
         let process = Process(), into = Pipe(), out = Pipe(), err = Pipe()
         var errors: [String] = []           // the last lines that are no message to the app
-        var greeted = false                 // it is ready for the first time
+        var ready = false                   // it takes what it is told
         var silent = false, over = false    // its last line has come; it has ended
     }
 
@@ -31,7 +31,7 @@ final class Agent: ObservableObject {
     private var awake: NSObjectProtocol?        // macOS slows down apps that show no window
 
     var running: Bool { run != nil }
-    var ready: Bool { running && state != .loading }
+    var ready: Bool { run?.ready ?? false }
     var listens: Bool { running && !quiet }
 
     static let resources = Bundle.main.resourceURL!
@@ -125,7 +125,7 @@ final class Agent: ObservableObject {
         if let s = d["said"] as? String { said = s }
         if let s = d["tells"] as? String { tells = s }
         switch d["state"] as? String {
-        case "loading": if state != .muted { state = .loading }  // (switched on again, it needs a moment)
+        case "opening": state = .opening; quiet = false
         case "listening": state = .listening; quiet = false
         case "off": state = .muted; quiet = true
         case "deaf": state = .deaf
@@ -135,8 +135,12 @@ final class Agent: ObservableObject {
         default: break
         }
         if d["trouble"] != nil { trouble() }
-        if ready, !asked.isEmpty { asked.forEach { send(["say": $0]) }; asked = [] }
-        if ready, !r.greeted { r.greeted = true; if !holders.isEmpty { send(["hold": true]) } }
+        if !r.ready, state != .loading {  // ready for the first time
+            r.ready = true
+            if !holders.isEmpty { send(["hold": true]) }
+            asked.forEach { send(["say": $0]) }
+            asked = []
+        }
     }
 
     /// It has ended once its process has and its last line was read. (The program that draws the pointer can hold the line open.)
@@ -167,14 +171,15 @@ final class Agent: ObservableObject {
         try? run?.into.fileHandleForWriting.write(contentsOf: d + Data([10]))
     }
 
-    /// Typed words. Its hands stay still for them until it has understood them: it lets go by itself.
+    /// Words typed into the field, which has closed.
     func say(_ words: String) {
         holders.remove(.field)
-        if ready { send(["say": words]) } else { asked.append(words); if !running { start(listen: false) } }
+        if ready { send(["say": words, "hold": !holders.isEmpty]) } else { asked.append(words); if !running { start(listen: false) } }
     }
 
     func listen(_ on: Bool) { quiet = !on; send(["listen": on]) }
-    func stop() { send(["stop": true]) }
+    /// What it does ends, and what was typed before this isn't done any more.
+    func stop() { asked = []; send(["stop": true]) }
     func newKey() { send(["key": true]) }
     func keepLog(_ on: Bool) { send(["log": on]) }
 
@@ -234,9 +239,9 @@ enum Output {
 }
 
 enum Settings {
-    /// Whether the microphone was on when it was used last.
+    /// Whether the person has switched the microphone on. Only then does it go on by itself the next time.
     static var listen: Bool {
-        get { UserDefaults.standard.object(forKey: "listen") as? Bool ?? true }
+        get { UserDefaults.standard.bool(forKey: "listen") }
         set { UserDefaults.standard.set(newValue, forKey: "listen") }
     }
     /// The person has started it once. Before that it doesn't start by itself.

@@ -128,7 +128,8 @@ struct SetupView: View {
             VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("OpenRouter key").font(.system(size: 13, weight: .medium))
-                    Text(setup.hasKey && !setup.typing ? "It is in your Keychain." : "Pays for the models that decide: about 1 to 5 cents a goal.").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text(setup.hasKey && !setup.typing ? "It is in your Keychain." : "Pays for the models that decide: about 1 to 5 cents a goal. Talk near the microphone costs, too: up to 50 cents an hour.").font(.system(size: 12)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if !setup.hasKey || setup.typing {
                     HStack(spacing: 8) {
@@ -155,7 +156,7 @@ struct SetupView: View {
             }
         } else if !agent.running {
             VStack(alignment: .leading, spacing: 8) {
-                begin(setup.ready && !setup.access.microphone ? "Start Without Microphone" : "Start Listening")
+                if setup.ready && !setup.access.microphone { begin("Start Without Microphone", as: false) } else { begin("Start Listening") }
                 if setup.ready && !setup.access.microphone { hint("You can type to it from the menu bar.") }
                 if setup.ready && !Settings.started { hint("macOS then asks once more whether it may see the screen. Click Allow.") }
             }

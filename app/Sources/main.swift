@@ -9,7 +9,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     var item: NSStatusItem!
     var window: NSWindow?
     var changes: Set<AnyCancellable> = []
-    var wasListening = false        // when the person went away
+    var reasons: Set<String> = []   // why nobody is there: the screen is locked, somebody else uses this Mac
+    var wasListening = false        // when that began
 
     func applicationDidFinishLaunching(_ note: Notification) {
         signal(SIGPIPE, SIG_IGN)  // the agent can end while something is written to it
@@ -23,10 +24,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         agent.$state.receive(on: RunLoop.main).sink { [weak self] in self?.draw($0) }.store(in: &changes)
         agent.trouble = { [weak self] in self?.lost() }
         let here = NSWorkspace.shared.notificationCenter, screen = DistributedNotificationCenter.default()
-        for (center, gone, back) in [(here, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification),
-                                     (screen as NotificationCenter, Notification.Name("com.apple.screenIsLocked"), Notification.Name("com.apple.screenIsUnlocked"))] {
-            center.addObserver(self, selector: #selector(away), name: gone, object: nil)
-            center.addObserver(self, selector: #selector(returned), name: back, object: nil)
+        for (center, why, gone, back) in [(here, "another user", NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification),
+                                          (screen as NotificationCenter, "locked", Notification.Name("com.apple.screenIsLocked"), Notification.Name("com.apple.screenIsUnlocked"))] {
+            center.addObserver(forName: gone, object: nil, queue: .main) { [weak self] _ in self?.away(why) }
+            center.addObserver(forName: back, object: nil, queue: .main) { [weak self] _ in self?.returned(why) }
         }
         setup.look { [self] in
             if setup.ready && Settings.started { agent.start(listen: setup.access.microphone && Settings.listen) } else { open() }
@@ -37,7 +38,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     /// don't last. And with a " in its path, Apple's compiler for the graphics chip, which the speech model needs, fails.
     private func misplaced() -> Bool {
         let quote = Bundle.main.bundlePath.contains("\"")
-        guard quote || (try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true else { return false }
+        guard quote || App.readOnly(Bundle.main.bundleURL) else { return false }
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = "Move Open Skydive to your Applications folder first"
@@ -48,22 +49,27 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         return true
     }
 
+    private static func readOnly(_ place: URL) -> Bool { (try? place.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true }
+
     /// A second copy brings the first one to the front, and goes: two would both use the mouse.
     private func another() -> Bool {
         guard let me = Bundle.main.bundleIdentifier, let other = NSRunningApplication.runningApplications(withBundleIdentifier: me).first(where: { $0 != .current }),
               let place = other.bundleURL else { return false }
+        if App.readOnly(place) { other.forceTerminate(); return false }  // that one only shows the message above
         NSWorkspace.shared.openApplication(at: place, configuration: .init()) { _, _ in DispatchQueue.main.async { NSApp.terminate(nil) } }
         return true
     }
 
     /// The screen is locked, or somebody else uses this Mac: nothing is heard, and nothing is done unseen.
-    @objc private func away() {
-        guard agent.running else { return }
+    private func away(_ why: String) {
+        reasons.insert(why)
         agent.stop()
         if agent.listens { wasListening = true; agent.listen(false) }
     }
 
-    @objc private func returned() {
+    private func returned(_ why: String) {
+        reasons.remove(why)
+        guard reasons.isEmpty else { return }
         if wasListening, agent.running { agent.listen(true) }
         wasListening = false
     }
@@ -109,7 +115,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     // ------------------------------------------------------------ the menu bar
 
     private func draw(_ s: Agent.State) {
-        let look: Pointer.Look = switch s { case .working, .waiting: .gold; case .off, .muted, .loading, .failed: .hollow; default: .plain }
+        let look: Pointer.Look = switch s { case .working, .waiting: .gold; case .off, .muted, .deaf, .loading, .opening, .failed: .hollow; default: .plain }
         item.button?.image = Pointer.image(18, look)
         item.button?.setAccessibilityLabel("Open Skydive: " + words(s))
         if case .failed = s { setup.look { [self] in open() } }  // the reason is there, and "Start Again"
@@ -119,6 +125,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         switch s {
         case .off: "Off"
         case .loading: "Loading…"
+        case .opening: "Ready, the microphone is going on…"
         case .listening: "Listening"
         case .muted: "Ready, microphone off"
         case .deaf: "Ready, but there is no microphone"
@@ -147,8 +154,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         add(words(agent.state), nil)
         if !agent.tells.isEmpty, agent.running { add(short(agent.tells), nil) }
         menu.addItem(.separator())
-        add("Stop What It’s Doing", #selector(stop), on: agent.ready)
-        add("Listen", #selector(listen), on: agent.state != .loading, tick: agent.listens)
+        add("Stop What It’s Doing", #selector(stop), on: agent.running)
+        add("Listen", #selector(listen), on: agent.ready || !agent.running, tick: agent.listens)
         add("Type a Goal…", #selector(type), on: setup.ready)
         menu.addItem(.separator())
         add("Setup…", #selector(open))

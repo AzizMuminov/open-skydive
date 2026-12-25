@@ -203,6 +203,7 @@ often something may be done, no lines in a prompt against a fault, nothing for o
 | What can be reckoned is told as a fact, such as whether a day is in a calendar | arithmetic, which it can't do |
 | A name that isn't quite the recipe's is a question | failing on "Denver (Any)" |
 | Waiting ends once the page is still | "Fetching results" for ever |
+| What the browser loads counts as long as it brings something to the page | 20 s in front of a finished list, as an advert never ends |
 | An answer counts only for the screen that it was given for, in small steps, too | a click on what isn't there any more |
 | A call that lacks a detail is taken as words | "go back to {page}" |
 | What one screen can't show isn't held against the goal | "not done", as other tabs can't be seen |

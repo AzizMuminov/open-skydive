@@ -158,6 +158,14 @@ def sheets() -> None:
     assert not eyes.over_page(T) and not any(t.covered for t in T)
 
 
+def background() -> None:
+    """What the browser loads, but brings nothing any more, is no part of the page."""
+    page = [eyes.Thing("Stop loading this page", "button", "", (0.7, 0.05, 0.72, 0.07), own=True), eyes.Thing("$146", "text", "", (0.3, 0.3, 0.4, 0.33))]
+    assert eyes.loads(page, 1.0) is True
+    assert eyes.loads(page[1:], 6.0) is False
+    assert "in the background" in eyes.loads(page, 6.0)
+
+
 def main() -> int:
     named()
     sheets()
@@ -166,6 +174,7 @@ def main() -> int:
     twins()
     further()
     lost()
+    background()
     print("Eyes: sliders by their handles, each field once, what is further down by what the job says.")
     return 0
 

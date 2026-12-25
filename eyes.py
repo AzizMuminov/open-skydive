@@ -584,6 +584,17 @@ def loading(T: list[Thing]) -> bool:
     return any(t.kind == "button" and t.own and t.name.lower().startswith("stop") for t in T)
 
 
+BRINGS_S = 4.0  # s
+
+
+def loads(T: list[Thing], quiet: float) -> bool | str:
+    """Whether the page is still loading, as the decision model is told it. An advert can keep the browser at it for ever:
+    what has brought nothing to the page for a while (it was `quiet` for so long) is no part of it."""
+    if not loading(T) or quiet < BRINGS_S:
+        return loading(T)
+    return f"only something in the background, such as an advert: nothing on the page has changed for {quiet:.0f} s"
+
+
 def words(T: list[Thing], most: int) -> str:
     """A page or a document in its own words, for the language model to read: from the top, what is
     side by side in one row. At most so many letters."""

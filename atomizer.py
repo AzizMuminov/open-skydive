@@ -169,6 +169,14 @@ class Running:
         """For so long nothing on it has changed, though nothing was loading."""
         return 0.0 if loading(shot) or self.seen is None else time.time() - self.changed
 
+    def loads(self, shot) -> bool | str:
+        """Whether it is still loading, or only something in the background (eyes.loads)."""
+        return eyes.loads(shot.things, 0.0 if self.seen is None or empty(shot) else time.time() - self.changed)
+
+    def coming(self, shot) -> bool:
+        """What the job needs may still be on its way."""
+        return empty(shot) or self.loads(shot) is True
+
     @property
     def days(self) -> list[datetime.date]:
         """The days that the job is about."""
@@ -580,7 +588,7 @@ class Atomizer:
                                   for n in not_yet]} if not_yet else {}),
             **({"page": shot.page.split("?")[0][:80],
                 "what_stands_in_the_fields": eyes.fields(shot.things) or "no fields here",
-                "still_loading": eyes.loading(shot.things), "things_on_screen": names([*shot.things, *(t for t in shot.beyond if day_on(t))], run.days),
+                "still_loading": run.loads(shot), "things_on_screen": names([*shot.things, *(t for t in shot.beyond if day_on(t))], run.days),
                 **({"further_down_on_the_page": names(below[:MORE])} if shot.both and (
                     below := [t for t in shot.beyond if t.far > 0 and not day_on(t)]) else {}),
                 **({"this_tab": {"shows": front.title, "go_back_leads_to": front.before or "not known"}} if front and any(
@@ -964,8 +972,8 @@ class Atomizer:
             if not here and not run.state.can:
                 return self.over(run, job, shot, f"stuck: nothing with {call.at} is open")
             if not run.state.can and run.state.place not in run.bare and not (
-                    eyes.over_page(shot.things) or call.recipe.done and not loading(shot)):
-                if run.time_left > (0 if loading(shot) else PATIENCE - EFFECT_S):
+                    eyes.over_page(shot.things) or call.recipe.done and not run.coming(shot)):
+                if run.time_left > (0 if run.coming(shot) else PATIENCE - EFFECT_S):
                     settle(0.1, "for the page")  # nothing that the recipe knows is there yet
                     shot = None
                     continue

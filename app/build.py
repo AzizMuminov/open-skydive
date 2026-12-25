@@ -9,9 +9,9 @@ It needs an Apple-silicon Mac, Apple's Command Line Tools (xcode-select --instal
 What goes in: Sources/ compiled; the agent as git has it; Python and Whisper base (parts.json) and the packages
 (requirements.txt), each by its checksum; and shims/.
 
-The app is signed with the certificate named in SKYDIVE_SIGN, or without one ("ad hoc"). macOS remembers its permissions by that
-signature: without a certificate each version is another app to it, and people have to allow everything again. Neither way is
-known to Apple, so on macOS 15 and later people have to allow the first opening in System Settings.
+The app is signed with the certificate that all versions have (certificate.py), if its key is on this Mac: macOS remembers the
+permissions by it. Without the key the disk image is called ...-try.dmg, as people would have to allow everything again with it.
+SKYDIVE_SIGN names another certificate. Apple doesn't know ours, so people have to allow the first opening in System Settings.
 """
 # /// script
 # requires-python = ">=3.12"
@@ -30,6 +30,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import certificate
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 OUT = HERE / "build"
@@ -38,7 +40,7 @@ ID = "io.github.azizmuminov.open-skydive"
 PARTS = json.loads((HERE / "parts.json").read_text())
 PYTHON = PARTS["python"]["version"].rpartition(".")[0]
 OLDEST = "14.0"  # macOS: the oldest that MLX runs on
-SIGN = os.environ.get("SKYDIVE_SIGN") or "-"
+SIGN = os.environ.get("SKYDIVE_SIGN", "")
 AGENT = ("*.py", "recipes", "memory", "sounds", "VERSION", "LICENSE")  # of the repository
 NOT_NEEDED = ("test", "idlelib", "tkinter", "turtledemo", "turtle.py", "ensurepip", "pydoc_data", "venv", "lib2to3", "site-packages",
               "__pycache__", "config-*-darwin", "_tkinter*", "_test*", "_ctypes_test*")
@@ -164,14 +166,18 @@ def leaks(app: Path) -> None:
         raise SystemExit("These files name a folder of this Mac: " + ", ".join(map(str, bad[:12])))
 
 
-def signed(app: Path) -> None:
+def signed(app: Path) -> bool:
     """Inside out. The app itself with the hardened runtime, so that no other program can put its code into it and use its
-    permissions. That needs a word for the microphone; Python, which the app starts with a clean environment, goes without."""
+    permissions. That needs a word for the microphone; Python, which the app starts with a clean environment, goes without.
+    Returns whether macOS takes it for the same app as every other version."""
     run("xattr", "-cr", app)
     inside = [f for f in binaries(app) if f.parent.name != "MacOS"]
-    run("codesign", "--force", "--sign", SIGN, *inside)
-    run("codesign", "--force", "--sign", SIGN, "--options", "runtime", "--entitlements", HERE / "entitlements.plist", "--identifier", ID, app)
+    with certificate.signing() as key:
+        key = ["--sign", SIGN] if SIGN else key or ["--sign", "-"]
+        run("codesign", "--force", *key, *inside)
+        run("codesign", "--force", *key, "--options", "runtime", "--entitlements", HERE / "entitlements.plist", "--identifier", ID, app)
     run("codesign", "--verify", "--deep", "--strict", app)
+    return bool(SIGN) or certificate.rule(ID) in run("codesign", "-d", "-r-", app)
 
 
 def size(p: Path) -> str:
@@ -182,8 +188,7 @@ def main() -> None:
     version = (REPO / "VERSION").read_text().strip()
     changed = run("git", "-C", REPO, "status", "--porcelain", "--untracked-files=no").strip()
     commit = run("git", "-C", REPO, "rev-parse", "--short", "HEAD").strip() + ("+" if changed else "")
-    say(f"Open Skydive {version} ({commit})" + (", with changes that aren't committed" if changed else "")
-        + (f", signed by {SIGN}" if SIGN != "-" else ", signed without a certificate"))
+    say(f"Open Skydive {version} ({commit})" + (", with changes that aren't committed" if changed else ""))
     contents, resources = APP / "Contents", APP / "Contents/Resources"
     python = resources / "python/bin" / f"python{PYTHON}"
     quick = "--quick" in sys.argv[1:] and (contents / "Info.plist").exists()  # (written last: that build was whole)
@@ -214,13 +219,15 @@ def main() -> None:
     run("strip", "-x", contents / "MacOS/Open Skydive")
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     fits(APP)
-    signed(APP)
+    known = signed(APP)
     leaks(APP)
+    say("signed, and to macOS the same app as every version" if known else "signed without the certificate: for trying out only")
     if quick:
         return
     say("the disk image")
-    image = OUT / f"Open-Skydive-{version}.dmg"
-    image.unlink(missing_ok=True)
+    image = OUT / f"Open-Skydive-{version}{'' if known else '-try'}.dmg"
+    for old in OUT.glob("*.dmg"):
+        old.unlink()
     import dmgbuild
     dmgbuild.build_dmg(str(image), f"Open Skydive {version}", settings={
         "format": "ULMO", "files": [str(APP)], "symlinks": {"Applications": "/Applications"}, "icon": str(art / "AppIcon.icns"),

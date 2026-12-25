@@ -26,6 +26,9 @@ the Mac and open it once more.
 
 **A permission is on, but the app says it isn't?** Press "Allow…" in its window: that takes the old entry out and asks again.
 
+**A new version** goes over the old one in Applications: quit Open Skydive first. It keeps the permissions, the key and what it
+learned.
+
 **What it costs.** OpenRouter bills the models: about 1 to 5 cents a goal, and US$0.003 a command. While it listens, talk near
 the microphone costs, too, as each pause is looked at: up to about 50 cents an hour. Silence costs nothing.
 
@@ -58,15 +61,23 @@ is the one in [VERSION](../VERSION). Only what git knows goes in, so add new fil
 | `shims/` | Small stand-ins for three big packages that Whisper's code imports and Open Skydive never uses |
 | `licenses/` | The licence texts that the packages and Python don't bring along |
 | `icon.py` | Draws the icon and the picture behind the disk image |
+| `certificate.pem`, `certificate.py` | The certificate of all versions, without its key, and how it was made |
 | `Info.plist`, `entitlements.plist` | What macOS is told about the app |
 
 After changing the window, look at it without starting anything:
 `"app/build/Open Skydive.app/Contents/MacOS/Open Skydive" --pictures <folder>` draws it in its states.
 
-**Signing.** macOS ties the permissions to the app's signature. Without a certificate every build is another app to it, so
-after an update people have to allow everything again. With `SKYDIVE_SIGN="<the name of a certificate>"` all builds have the
-same signature. A certificate you make yourself is enough for that, if you keep it for all versions. Only one from Apple also
-spares people the first opening's detour.
+**Signing.** macOS ties the permissions to the app's signature. All versions are signed with the same certificate
+([certificate.pem](certificate.pem)), so an update keeps them. `build.py` does that by itself on the Mac that has its key; look
+with `python3 app/certificate.py`. The key is in a keychain of its own, whose password is in the login keychain: keep a backup of
+both, because with another certificate everybody has to allow everything once more. Without the key a build is for trying out, and
+its disk image is called `…-try.dmg`: macOS takes each one for another app. For a fork, choose another name and
+`CFBundleIdentifier` and make a certificate of your own ([certificate.py](certificate.py)). Only one from Apple would also spare
+people the first opening's detour.
+
+**A new version.** Change [VERSION](../VERSION) and the two links in the [README](../README.md), commit, and build. Then
+`python3 app/check.py --release` has to pass: it also looks at the certificate, the commit and the links. The tag is `v` and the
+version, and the disk image goes into the release on GitHub.
 
 ## How it works
 

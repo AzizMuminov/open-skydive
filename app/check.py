@@ -1,17 +1,22 @@
-"""Checks a built app without starting it: python3 app/check.py ["app/build/Open Skydive.app"]
+"""Checks a built app without starting it: python3 app/check.py [--release] ["app/build/Open Skydive.app"]
 
 As on a Mac that has nothing of ours, but a folder of Python packages that would do harm. Is the signature whole, does the agent
-load only what is in the app, does the speech model hear, and is nothing written into the app?"""
+load only what is in the app, does the speech model hear, and is nothing written into the app? --release: it has to have the
+signature of every version, too, so that people keep their permissions, a commit to put the tag on, and the README's links."""
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+import certificate
+
 REPO = Path(__file__).resolve().parent.parent
-APP = Path(sys.argv[1] if len(sys.argv) > 1 else REPO / "app/build/Open Skydive.app").resolve()
+RELEASE = "--release" in sys.argv
+APP = Path(next((x for x in sys.argv[1:] if x != "--release"), REPO / "app/build/Open Skydive.app")).resolve()
 PYTHON = json.loads((REPO / "app/parts.json").read_text())["python"]["version"]
 BAD: list = []
 
@@ -63,6 +68,13 @@ def main() -> int:
     same("no other program can put its code into it, and it may use the microphone", "runtime" in codesign("-dv").stderr and allowed == {"com.apple.security.device.audio-input": True}, allowed)
     info = plistlib.loads((APP / "Contents/Info.plist").read_bytes())
     same("macOS is told what the microphone is for", len(info.get("NSMicrophoneUsageDescription", "")) > 20, info["CFBundleIdentifier"])
+    known = certificate.rule(info["CFBundleIdentifier"]) in codesign("-d", "-r-").stdout
+    same("to macOS it is the same app as every version" if known or RELEASE else "it is signed without the certificate, for trying out only", known or not RELEASE)
+    if RELEASE:
+        version, commit = info["CFBundleShortVersionString"], info["OpenSkydiveCommit"]
+        same("it is made from what is committed, and the tag goes there", not commit.endswith("+"), commit)
+        links = set(re.findall(r"releases/download/([^)\"]+)", (REPO / "README.md").read_text()))
+        same("the README links to this version", links == {f"v{version}/Open-Skydive-{version}.dmg"}, links)
     with tempfile.TemporaryDirectory() as home:
         env = {"HOME": home, "TMPDIR": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
                "DYLD_FALLBACK_LIBRARY_PATH": f"{r}/python/lib/python3.13/site-packages/_sounddevice_data/portaudio-binaries:/usr/lib",

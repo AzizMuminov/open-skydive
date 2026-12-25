@@ -863,8 +863,9 @@ The previous demo, made from rendered test screens instead of a recording, came 
 
 ## Privacy
 
-With Jev, requests go to OpenRouter, which passes them to TypeSafe. Each command starts with a
-request without a screenshot. It holds:
+With Jev, requests go to OpenRouter, which passes them to TypeSafe. While it listens, each pause in
+what it hears starts a request without a screenshot, also in talk that isn't meant for it: that is
+how it finds out. The sound itself never leaves the Mac. The request holds:
 
 - what you said, and your last 5 commands with what was done for them;
 - what the last 2 other apps or tabs you used showed: the app, the tab or window title, the
@@ -910,7 +911,8 @@ With a local model (`--local`), requests go only to the server on this Mac, and 
 leaves it. The speech model is downloaded from Hugging Face on the first run, and llama-server
 downloads d1-2B from there on its first start (when it starts again, it may check there for a
 newer copy); what you say and what's on your screen never go there. Screenshots and decisions
-are saved in `logs/` on your Mac (`AGENT_LOG=0` turns that off).
+are saved in `logs/` on your Mac (`AGENT_LOG=0` turns that off). The Mac app saves none, unless "Keep
+a Log with Screenshots" is on in its menu.
 
 ## Known limits
 

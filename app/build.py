@@ -144,7 +144,7 @@ def binaries(app: Path) -> list[Path]:
 def fits(app: Path) -> None:
     """Every program and library in it has to run on a Mac that has nothing but macOS, and no newer one than OLDEST."""
     def wrong(f: Path) -> str:
-        links = [x.split(" (")[0].strip() for x in run("otool", "-L", f).splitlines()[1:]]
+        links = [x.split(" (")[0].strip() for x in run("otool", "-L", f).splitlines() if x.startswith("\t")]
         away = [x for x in links if not x.startswith(("@", "/usr/lib/", "/System/"))]
         needs = [tuple(map(int, x.split("."))) for x in re.findall(r"(?:minos|LC_VERSION_MIN_MACOSX\n +cmdsize \d+\n +version) ([\d.]+)", run("otool", "-l", f))]
         new = [x for x in needs if x > tuple(map(int, OLDEST.split(".")))]

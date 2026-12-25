@@ -999,6 +999,19 @@ MODIFIERS = {
     "option": Quartz.kCGEventFlagMaskAlternate, "opt": Quartz.kCGEventFlagMaskAlternate,
     "fn": Quartz.kCGEventFlagMaskSecondaryFn,
 }
+_PLACES = dict(KEYCODES)  # on a U.S. keyboard
+
+
+def layout(keys: dict) -> None:
+    """Which key gives which character on the keyboard layout that is chosen now, such as {"a": 12, "q": 0, ...} on a French one: the
+    app tells it. What isn't among them stays at its place, unless a letter is there now: a shortcut that can't be pressed is better
+    than another one."""
+    here = {c: k for c, k in keys.items() if len(c) == 1 and c in _PLACES and isinstance(k, int)}
+    letters = {k for c, k in here.items() if c.isalpha()}
+    now = {c: k for c, k in _PLACES.items() if len(c) > 1 or k not in letters} | here
+    KEYCODES.update(now)
+    for c in KEYCODES.keys() - now.keys():
+        del KEYCODES[c]
 
 
 def parse_keys(keys: str) -> list[tuple[int, int]]:

@@ -12,8 +12,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-import certificate
-
 REPO = Path(__file__).resolve().parent.parent
 RELEASE = "--release" in sys.argv
 APP = Path(next((x for x in sys.argv[1:] if x != "--release"), REPO / "app/build/Open Skydive.app")).resolve()
@@ -39,11 +37,14 @@ for _ in range(5):
 out = [m.__file__ for m in sys.modules.values() if getattr(m, "__file__", None) and not os.path.realpath(m.__file__).startswith(app)]
 print(json.dumps({"version": main.version(), "heard": heard, "agent_s": round(a, 2), "voice_s": round(b, 2), "hears_in_s": round(sorted(times)[2], 3),
     "outside": out[:5], "prefix": sys.prefix, "recipes": len(book.Book().files), "certificates": len(__import__("ssl").create_default_context().get_ca_certs()),
-    "sound": sounddevice._libname, "python": sys.version.split()[0], "swoosh": os.path.isfile(mac_actions.SWOOSH)}))
+    "sound": sounddevice._libname, "python": sys.version.split()[0], "swoosh": os.path.isfile(mac_actions.SWOOSH),
+    "keys": {c: k for c, k in mac_actions.KEYCODES.items() if len(c) == 1}}))
 """
+# What macOS keeps with a permission that somebody gave to version 0.0.0. For an app that doesn't fulfil it, they have to give it again
+EVERY = 'identifier "io.github.azizmuminov.open-skydive" and certificate leaf = H"06946bd8c80b571e4fbcac869f57d1ceccfec8ed"'
 # one line out of each text that has to come with what is inside
 LICENCES = ("Aziz Muminov", "OpenAI", "PYTHON SOFTWARE FOUNDATION LICENSE", "Mersenne Twister", "Apache License", "Anthony Green", "Expat maintainers", "Stefan Krah",
-            "Julian R Seward", "Theodore Ts'o", "Ross Bencina", "Ronald Oussoren", "Apple Inc.", "Matthias Geier", "NumPy Developers", "liblzma")
+            "Julian R Seward", "Theodore Ts'o", "Ross Bencina", "Ronald Oussoren", "Apple Inc.", "Matthias Geier", "NumPy Developers", "liblzma", "Wenzel Jakob", "Niels Lohmann", "Max-Planck", "Andrew Gallant", "PyO3")
 
 
 def same(name: str, ok: bool, more: object = "") -> None:
@@ -68,7 +69,7 @@ def main() -> int:
     same("no other program can put its code into it, and it may use the microphone", "runtime" in codesign("-dv").stderr and allowed == {"com.apple.security.device.audio-input": True}, allowed)
     info = plistlib.loads((APP / "Contents/Info.plist").read_bytes())
     same("macOS is told what the microphone is for", len(info.get("NSMicrophoneUsageDescription", "")) > 20, info["CFBundleIdentifier"])
-    known = certificate.rule(info["CFBundleIdentifier"]) in codesign("-d", "-r-").stdout
+    known = codesign("--verify", f"-R={EVERY}").returncode == 0
     same("to macOS it is the same app as every version" if known or RELEASE else "it is signed without the certificate, for trying out only", known or not RELEASE)
     if RELEASE:
         version, commit = info["CFBundleShortVersionString"], info["OpenSkydiveCommit"]
@@ -98,6 +99,10 @@ def main() -> int:
             same("only what is in the app is loaded", not d["outside"] and d["prefix"].startswith(str(APP)) and str(APP) in d["sound"], d["outside"] or "")
             same("its Python is the one that is asked for", d["python"] == PYTHON, d["python"])
             same("it hears", "mission dates" in d["heard"].lower(), f"«{d['heard']}», in {d['hears_in_s']} s")
+            us, fr, ru = (json.loads(subprocess.run([APP / "Contents/MacOS/Open Skydive", "--keys", "com.apple.keylayout." + x], capture_output=True, text=True).stdout)
+                          for x in ("US", "French", "Russian"))
+            same("it knows where the keys are on other keyboards", d["keys"].items() <= us.items() and all(ru.get(c) == k for c, k in d["keys"].items() if c.isalpha())
+                 and (fr["a"], fr["q"], fr["w"]) == (us["q"], us["a"], us["z"]), {c: k for c, k in fr.items() if c.isalpha() and k != us[c]})
             same("recipes, certificates and its sound are there", d["recipes"] > 10 and d["certificates"] > 50 and d["swoosh"], f"{d['recipes']} recipes, {d['certificates']} certificates")
         v = subprocess.run([python, *flags, str(r / "agent/agent.py"), "--version"], capture_output=True, text=True, env=env, cwd=home).stdout.strip()
         same("agent.py runs", v.startswith("Open Skydive"), v)

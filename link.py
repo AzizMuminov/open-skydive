@@ -9,6 +9,7 @@ In, on stdin, one JSON object a line:
     {"stop": true}            stop what it is doing, and forget what was typed before this and still waits. It stays
                               there for the next thing
     {"key": true}             there is another key in the Keychain
+    {"keys": {"a": 12, ...}}  which key gives which character on the keyboard layout that is chosen now
     {"log": true}             keep a log from now on, or no longer
 The end of stdin means that the app has quit, or crashed: then the agent ends, too, so it never works on unseen.
 
@@ -76,6 +77,8 @@ def follow(brain, mic, lines=None) -> threading.Thread:
         if isinstance(what.get("hold"), bool):
             brain.hold("app", what["hold"], 0.0 if words else BACK_S)
             out(held=what["hold"])
+        if isinstance(what.get("keys"), dict):
+            brain.new_layout(what["keys"])
         if isinstance(what.get("listen"), bool):
             mic.listen(what["listen"])
         if what.get("stop") is True:

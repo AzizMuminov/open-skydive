@@ -137,6 +137,7 @@ final class Agent: ObservableObject {
         if d["trouble"] != nil { trouble() }
         if !r.ready, state != .loading {  // ready for the first time
             r.ready = true
+            newKeyboard()
             if !holders.isEmpty { send(["hold": true]) }
             asked.forEach { send(["say": $0]) }
             asked = []
@@ -181,6 +182,7 @@ final class Agent: ObservableObject {
     /// What it does ends, and what was typed before this isn't done any more.
     func stop() { asked = []; send(["stop": true]) }
     func newKey() { send(["key": true]) }
+    func newKeyboard() { if ready { send(["keys": Keyboard.keys()]) } }
     func keepLog(_ on: Bool) { send(["log": on]) }
 
     /// While the person has this app's menu open, or types into its field, the agent keeps its hands off the mouse and the keyboard:

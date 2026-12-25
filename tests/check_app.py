@@ -576,6 +576,31 @@ def still() -> None:
     same("free only once the last one has let go, and a moment after that", (waits, 0.48 < went[-1] < 0.7), (True, True))
 
 
+def keyboard() -> None:
+    """A shortcut goes to its keys on the keyboard layout that is chosen."""
+    b = cg.brain({})
+    b.mac.layout = mac_actions.layout
+    app = App(b, listen=False)
+
+    def press(keys: str):
+        try:
+            return [code for code, _ in mac_actions.parse_keys(keys)]
+        except ValueError:
+            return "no such key"
+    mine = "cmd+a cmd+q cmd+shift+4 return"
+    american = press(mine)
+    app.send(keys={"a": 12, "q": 0, "z": 13, "w": 6, "m": 41, "'": 21, "-": 24, "é": 19})
+    app.until(lambda: mac_actions.KEYCODES["a"] == 12)
+    same("a French keyboard: A and Q have changed places, the numbers haven't", press(mine), [12, 0, 21, 36])
+    app.send(keys={"q": 33, "a": 3})
+    app.until(lambda: mac_actions.KEYCODES["q"] == 33)
+    same("where a sign's place has a letter, the sign isn't pressed", (press("cmd+["), press("cmd+q")), ("no such key", [33]))
+    app.send(keys={})
+    app.until(lambda: mac_actions.KEYCODES["q"] == 12)
+    same("and back", (press(mine), press("cmd+[")), (american, [33]))
+    app.quit()
+
+
 def told() -> None:
     """What the terminal says, the app says on the screen."""
     def run(words: str, opens: int = 1, **more) -> list:
@@ -644,7 +669,7 @@ def line() -> None:
 
 
 def main() -> int:
-    checks = (typing, shown, old_yes, microphone, both, trouble, stopping, meanwhile, still, told, line)
+    checks = (typing, shown, old_yes, microphone, both, trouble, stopping, meanwhile, still, keyboard, told, line)
     for check in [c for c in checks if not sys.argv[1:] or c.__name__ in sys.argv[1:]]:
         with contextlib.redirect_stdout(io.StringIO()):
             check()

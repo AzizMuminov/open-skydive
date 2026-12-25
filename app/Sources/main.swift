@@ -39,6 +39,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             center.addObserver(forName: gone, object: nil, queue: .main) { [weak self] _ in self?.away(why) }
             center.addObserver(forName: back, object: nil, queue: .main) { [weak self] _ in self?.returned(why) }
         }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(otherKeyboard), name: Keyboard.changed, object: nil, suspensionBehavior: .deliverImmediately)
         setup.look { [self] in
             if setup.ready && Settings.started { agent.start(listen: setup.access.microphone && Settings.listen) } else { open() }
         }
@@ -83,6 +84,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         if wasListening, agent.running { agent.listen(true) }
         wasListening = false
     }
+
+    @objc private func otherKeyboard() { agent.newKeyboard() }
 
     /// It couldn't do something. If a permission was taken away, the window shows which.
     private func lost() { setup.look { [self] in if !setup.ready { open() } } }
@@ -227,6 +230,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
 
 if CommandLine.arguments.contains("--access") {  // (Access.now)
     print(String(decoding: try! JSONEncoder().encode(Access.here()), as: UTF8.self))
+    exit(0)
+}
+if let n = CommandLine.arguments.firstIndex(of: "--keys") {  // (app/check.py) with the layout of this name
+    print(String(decoding: try! JSONSerialization.data(withJSONObject: Keyboard.keys(of: CommandLine.arguments.dropFirst(n + 1).first)), as: UTF8.self))
     exit(0)
 }
 let app = App()

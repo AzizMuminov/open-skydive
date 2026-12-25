@@ -63,7 +63,7 @@ enum Control {
     private static let v = ProcessInfo.processInfo.operatingSystemVersion
     static let chosen = v.majorVersion > 27 || v.majorVersion == 27 && v.minorVersion >= 3  // for some apps, or for all
     static let name = chosen ? "System & App Protection Override" : v.majorVersion == 27 ? "Device Control and Data Access" : "Accessibility"
-    static let how = chosen ? "In System Settings press +, choose Open Skydive, then “Override System Protections”." : Access.switchOn
+    static let how = chosen ? "In Privacy & Security > System & App Protection Override press +, choose Open Skydive, then “Override System Protections”." : Access.switchOn
 }
 
 /// Small command-line programs that macOS has.

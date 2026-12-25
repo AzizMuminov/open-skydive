@@ -5375,6 +5375,12 @@ class Brain:
         if hands:
             hands.hold(who, still, back)
 
+    def new_layout(self, keys: dict) -> None:
+        """Another keyboard layout is chosen (mac_actions.layout)."""
+        layout = getattr(self.mac, "layout", None)
+        if layout:
+            layout(keys)
+
     def new_key(self) -> None:
         """There is another key in the Keychain: it goes on with that one."""
         try:

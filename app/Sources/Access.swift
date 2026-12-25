@@ -18,12 +18,8 @@ struct Access: Equatable, Codable {
         Access(microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized, accessibility: AXIsProcessTrusted(), screen: CGPreflightScreenCaptureAccess())
     }
 
-    static func now(_ then: @escaping (Access) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let out = Tool.run(Bundle.main.executablePath!, ["--access"]).out
-            let a = (try? JSONDecoder().decode(Access.self, from: Data(out.utf8))) ?? here()
-            DispatchQueue.main.async { then(a) }
-        }
+    static func now() -> Access {
+        (try? JSONDecoder().decode(Access.self, from: Data(Tool.run(Bundle.main.executablePath!, ["--access"]).out.utf8))) ?? here()
     }
 
     /// Asks macOS to ask the person. macOS asks only once; after that only System Settings helps.

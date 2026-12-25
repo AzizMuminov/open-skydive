@@ -16,6 +16,7 @@ final class Agent: ObservableObject {
     private var input: FileHandle?
     private var errors: [String] = []           // the last lines that are no message to the app
     private var asked: [String] = []            // typed while it was still loading
+    private var awake: NSObjectProtocol?        // macOS slows down apps that show no window
 
     var running: Bool { process?.isRunning ?? false }
     var ready: Bool { running && state != .loading }
@@ -43,6 +44,7 @@ final class Agent: ObservableObject {
         read(err) { [weak self] in self?.hear($0) }
         read(out) { Agent.keep($0) }
         p.terminationHandler = { [weak self] p in DispatchQueue.main.async { self?.ended(p) } }
+        awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "It listens and works for its user")
         do { try p.run() } catch {
             state = .failed("It couldn't be started: \(error.localizedDescription)")
             return
@@ -108,6 +110,7 @@ final class Agent: ObservableObject {
         process = nil
         input = nil
         asked = []
+        if let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
         // it says "quit" with 0. An error has a reason in its last line
         state = p.terminationStatus == 0 || leaving ? .off : .failed(errors.last ?? "It ended with the code \(p.terminationStatus).")
         let done = whenEnded
@@ -155,6 +158,11 @@ final class Agent: ObservableObject {
 }
 
 enum Settings {
+    /// Whether the microphone was on when it was used last.
+    static var listen: Bool {
+        get { UserDefaults.standard.object(forKey: "listen") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "listen") }
+    }
     static var log: Bool {
         get { UserDefaults.standard.bool(forKey: "log") }
         set { UserDefaults.standard.set(newValue, forKey: "log") }

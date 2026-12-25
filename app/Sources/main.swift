@@ -21,14 +21,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         item.menu = menu
         agent.$state.receive(on: RunLoop.main).sink { [weak self] in self?.draw($0) }.store(in: &changes)
         setup.look { [self] in
-            if setup.ready { agent.start(listen: setup.access.microphone) } else { open() }
+            if setup.ready { agent.start(listen: setup.access.microphone && Settings.listen) } else { open() }
         }
     }
 
     /// From the disk image, or from the folder where macOS runs a downloaded app that hasn't been moved, permissions don't last.
     private func misplaced() -> Bool {
-        let path = Bundle.main.bundlePath
-        guard path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/") else { return false }
+        guard (try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true else { return false }
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = "Move Open Skydive to your Applications folder first"
@@ -126,7 +125,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     @objc func stop() { agent.stop() }
     @objc func type() { ask.show() }
     @objc func listen() {
-        if agent.running { agent.listen(!agent.listens) } else if setup.ready { agent.start(listen: setup.access.microphone) } else { open() }
+        guard setup.ready, setup.access.microphone || agent.listens else { open(); return }
+        Settings.listen = !agent.listens
+        if agent.running { agent.listen(Settings.listen) } else { agent.start(listen: true) }
     }
     @objc func help() { NSWorkspace.shared.open(URL(string: page + "/blob/main/docs/commands.md")!) }
     @objc func learned() {

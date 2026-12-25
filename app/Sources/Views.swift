@@ -21,11 +21,13 @@ final class Setup: ObservableObject {
     init(agent: Agent) { self.agent = agent }
 
     func look(_ then: @escaping () -> Void = {}) {
-        Access.now { a in
-            if a != self.access { self.access = a }
-            let k = Key.stored
-            if k != self.hasKey { self.hasKey = k }
-            then()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let a = Access.now(), k = Key.stored
+            DispatchQueue.main.async {
+                if a != self.access { self.access = a }
+                if k != self.hasKey { self.hasKey = k }
+                then()
+            }
         }
     }
 
@@ -165,7 +167,7 @@ struct SetupView: View {
     }
 
     private func begin(_ title: String) -> some View {
-        Button(title) { agent.start(listen: setup.access.microphone) }.buttonStyle(Golden()).disabled(!setup.ready).keyboardShortcut(.defaultAction)
+        Button(title) { Settings.listen = true; agent.start(listen: setup.access.microphone) }.buttonStyle(Golden()).disabled(!setup.ready).keyboardShortcut(.defaultAction)
     }
 }
 

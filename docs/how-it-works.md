@@ -195,6 +195,7 @@ each with a comment.
 | `ways.py` | Why nothing goes in circles: the ways already taken from each state |
 | `notes.py`, `memory/` | Notes on kinds of work, websites and apps, in folders. Learned ones go to `my_memory/` |
 | `overlay.py` | The gold pointer, and the bubble of text by it |
+| `app/`, `link.py` | [The Mac app](../app/README.md), and how it talks to the agent |
 | `steplog.py` | Saves each command's screenshots, answers and seconds in `logs/` |
 | `clock.py` | Times every look at the screen, request, action and pause. `python clock.py` shows where the time of the last run went |
 | `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_outcome.py`, which checks what happens when a step didn't work; `check_recipes.py`, which checks teaching and recipes; `check_goals.py`, `check_atomizer.py` and `check_steps.py`, which check goals, jobs by a recipe and small steps; `check_look.py` and `check_eyes.py`, which check what is seen of a window; `check_files.py`, which checks commands about many files, on `finder_world.py`, a made-up Finder; `check_times.py`, which checks the timing; `check_requests.py`, which checks the requests offline, `--local`'s passes too |

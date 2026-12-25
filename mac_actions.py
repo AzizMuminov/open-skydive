@@ -24,6 +24,8 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 import ApplicationServices as AX
@@ -104,6 +106,25 @@ def front_pid() -> int | None:
         return None
 
 
+def front_app(known: tuple | None = None) -> tuple[str, int | None]:
+    """The app in front: its name and process. known: what it was a moment ago. The list of
+    windows tells within 1 ms that it still is; to ask lsappinfo takes 40 ms or more."""
+    if known and known[1]:
+        try:
+            wins = Quartz.CGWindowListCopyWindowInfo(
+                Quartz.kCGWindowListOptionOnScreenOnly
+                | Quartz.kCGWindowListExcludeDesktopElements, Quartz.kCGNullWindowID) or []
+            top = next((w for w in wins if int(w.get("kCGWindowLayer", 1) or 0) == 0), None)
+            if top is not None and top.get("kCGWindowOwnerPID") == known[1]:
+                return known
+        except (TypeError, ValueError):
+            pass
+    out = _run("lsappinfo", "info", "-only", "name,pid", _run("lsappinfo", "front"))
+    name = re.search(r'"LSDisplayName"="(.*)"', out)
+    pid = re.search(r'"pid"=(\d+)', out)
+    return name.group(1) if name else "?", int(pid.group(1)) if pid else None
+
+
 def running_apps() -> list[str]:
     """Names of apps running with a Dock icon."""
     import AppKit
@@ -131,6 +152,16 @@ def focused_field() -> str:
         return f"not a text field ({role.removeprefix('AX') or 'unknown'}{label})"
     except Exception:
         return "unknown"
+
+
+def field_now() -> tuple[str, str] | None:
+    """The text field with the cursor: its name and what it holds. None if no field has it."""
+    el = _get(AX.AXUIElementCreateApplication(front_pid()), "AXFocusedUIElement")
+    if el is None:
+        return None
+    role, title, desc, hint, value = _attrs(el, ["AXRole", "AXTitle", "AXDescription",
+                                                 "AXPlaceholderValue", "AXValue"])
+    return (str(title or desc or hint or ""), str(value or "")) if role in TYPING_ROLES else None
 
 
 def dialog_text(kind: str, buttons: list[str], default: str = "", cancel: str = "") -> str:
@@ -192,12 +223,12 @@ def windows_behind(pid: int | None, limit: int = 8) -> list[str]:
     return out[:limit]
 
 
-def app_context() -> dict:
+def app_context(pid: int | None = None) -> dict:
     """What the app in front says about itself that a list of names on screen can't: its
     window's title, the selected text or items, and a dialog or sheet in front with what Return
     and Escape press; and which other apps have windows on screen behind it. It goes with every
     request, so the decision model knows these without seeing the screenshot."""
-    pid = front_pid()
+    pid = pid or front_pid()
     if pid is None:
         return {}
     out: dict = {}
@@ -324,6 +355,15 @@ class Shot:
     window: tuple | None = None                # its front window (fractions), from app_context()
     whole: bool = False                        # the walk for `elements` ended by itself
     main: tuple | None = None                  # a web page's main part (fractions), if it has one
+    things: list = field(default_factory=list)  # eyes.Thing list, for a look without a picture,
+    beyond: list = field(default_factory=list)  # and of what comes into view by scrolling
+    page: str = ""                             # the address of the page in front, for such a look
+    job: str = ""                              # and what is to be done there
+    drawn: tuple = ()                          # the parts that were read from a picture (Brain.near),
+    letters: list = field(default_factory=list)  # and all the words there (eyes.alike)
+    pid: int = 0                               # the process of the app in front, for such a look
+    both: bool = False                         # its things are told by names and by a picture (Brain.and_seen)
+    cut: int = 70                              # letters of a name told to the decision model
 
     def to_screen(self, fx: float, fy: float) -> tuple[float, float]:
         x, y, w, h = self.bounds
@@ -376,6 +416,8 @@ class TextLine:
     right: float
     bottom: float
     words: list = field(default_factory=list)  # (word, left, right) for each word
+    sure: float = 1.0  # how legible it is: 1, 0.5 or 0.3
+    state: str = ""  # that it was clicked and nothing came of it (a small step's look)
 
     @property
     def center(self) -> tuple[float, float]:
@@ -394,7 +436,9 @@ def read_text(img) -> list[TextLine]:
     for o in (req.results() or []) if ok else []:
         best = o.topCandidates_(1)
         if best and best[0].string().strip():
-            lines += _split_gaps(best[0], o.boundingBox())
+            for line in _split_gaps(best[0], o.boundingBox()):
+                line.sure = float(best[0].confidence())
+                lines.append(line)
     lines.sort(key=lambda t: (round(t.top, 2), t.left))
     return lines
 
@@ -438,6 +482,13 @@ def screenshot(max_px: int = SHOT_PX) -> Shot:
         return load_shot(path, max_px)
     finally:
         os.remove(path)
+
+
+def no_shot() -> Shot:
+    """A look without a picture: what is there is told by macOS (window_nodes)."""
+    b = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+    return Shot(None, "", int(b.size.width), int(b.size.height),
+                (b.origin.x, b.origin.y, b.size.width, b.size.height))
 
 
 def _in_memory(img):
@@ -496,6 +547,48 @@ def _point(shot: Shot, fx: float, fy: float) -> tuple[float, float]:
     if not (0 <= fx <= 1 and 0 <= fy <= 1):
         raise ValueError(f"({fx:.2f}, {fy:.2f}) is off the screen.")
     return shot.to_screen(fx, fy)
+
+
+def on_top(shot: Shot, fx: float, fy: float) -> Element | None:
+    """What a click there would hit, as macOS tells it: a pop-up can lie over a page's button."""
+    x, y = _point(shot, fx, fy)
+    err, el = AX.AXUIElementCopyElementAtPosition(AX.AXUIElementCreateSystemWide(), x, y, None)
+    if err or el is None:
+        return None
+    role, title, desc, pos, size = _attrs(el, ["AXRole", "AXTitle", "AXDescription", "AXPosition",
+                                               "AXSize"])
+    box = _place(pos, size, 0)
+    return Element(KINDS.get(role, str(role)), str(title or desc or ""), *box) if box else None
+
+
+def moved(el, box: tuple) -> tuple[float, float] | None:
+    """How far a thing has moved since a look: a list can still be sorted, or a banner push all down. (0, 0) if it is
+    where it was, or doesn't tell; None if it isn't there any more."""
+    AX.AXUIElementSetMessagingTimeout(el, MOVED_S)
+    try:
+        err, told = AX.AXUIElementCopyMultipleAttributeValues(el, ["AXPosition", "AXSize"], 0, None)
+    finally:
+        AX.AXUIElementSetMessagingTimeout(el, 0)
+    if err == GONE:
+        return None
+    now = _place(*told, 0) if not err and told and len(told) == 2 else None
+    if not now or any(abs((now[i + 2] - now[i]) - (box[i + 2] - box[i])) > .002 for i in (0, 1)):
+        return 0.0, 0.0  # (only a part of it was in view, so it can't be compared)
+    return now[0] - box[0], now[1] - box[1]
+
+
+def window_over(shot: Shot, fx: float, fy: float) -> str:
+    """The app whose window lies over this place, if it isn't the one that the look was at: a call or an alarm can come
+    up at any moment, also while that app is still the one in front. "" if there is none."""
+    x, y = _point(shot, fx, fy)
+    for w in Quartz.CGWindowListCopyWindowInfo(  # (the one on top comes first)
+            Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements,
+            Quartz.kCGNullWindowID) or []:
+        b = w.get("kCGWindowBounds") or {}
+        if 0 <= int(w.get("kCGWindowLayer", 0) or 0) <= PANELS and float(w.get("kCGWindowAlpha", 1) or 0) > 0 and (
+                0 <= x - b.get("X", 0) < b.get("Width", 0) and 0 <= y - b.get("Y", 0) < b.get("Height", 0)):
+            return "" if w.get("kCGWindowOwnerPID") == shot.pid else str(w.get("kCGWindowOwnerName") or "another app")
+    return ""
 
 
 def click(shot: Shot, fx: float, fy: float, button: str = "left", count: int = 1,
@@ -891,17 +984,61 @@ def _let_go(flags: int) -> None:
             time.sleep(0.003)
 
 
-def type_text(text: str) -> str:
+LONG_TEXT = 300      # letters: fill() types a longer text AT_ONCE letters at a time. One by one, 2,000 of
+AT_ONCE = 8          # them take 15 s
+SLOWLY = (0.02, 0.06)  # s between two keys, when it went wrong before
+
+
+def type_text(text: str, size: int = 1, pause: float = 0.0) -> str:
     """Type into whatever has keyboard focus in the app in front."""
     _need_ax()
-    for ch in text:
-        if ch == "\n":
+    for piece in re.findall(rf"\n|\t|[^\n\t]{{1,{size}}}", text):
+        if piece == "\n":
             _key(KEYCODES["return"])
-        elif ch == "\t":
+        elif piece == "\t":
             _key(KEYCODES["tab"])
         else:
-            _key(0, text=ch)
+            _key(0, text=piece)
+        time.sleep(pause)
     return f"Typed {text!r} into {frontmost_app()}."
+
+
+def fill(text: str, instead: bool = False) -> str:
+    """Type into the field with the cursor, instead of what it holds or where the cursor is, and see that
+    it stands there. A page that is busy can lose letters ("LEG IcnsEifelToer1007") or take two pieces in
+    the wrong order: then again, slower."""
+    size = AT_ONCE if len(text) > LONG_TEXT else 1
+    if instead:
+        press_keys("cmd+a")
+    result = type_text(text, size)
+    for pause in SLOWLY:
+        if not _garbled(text):
+            break
+        press_keys("cmd+a")
+        result = type_text(text, size, pause)
+    return result
+
+
+def _garbled(text: str) -> bool:
+    """Whether the field with the cursor holds the text just typed, and nothing else, but with letters
+    missing or in the wrong order. (A field can take only the beginning, or write it in its own way, and
+    the parts of a date or a code can have a field each, with the cursor in the last one.)"""
+    was, end = None, time.time() + 0.3
+    while time.time() < end:
+        try:
+            el = _get(AX.AXUIElementCreateApplication(front_pid()), "AXFocusedUIElement")
+            now = _get(el, "AXValue") if el is not None else None
+        except Exception:
+            return False
+        if not isinstance(now, str) or text in now:
+            return False
+        if now == was:
+            break
+        was = now
+        time.sleep(0.03)
+    was = was or ""
+    return (len(was) > len(text) / 2 and not text.startswith(was)
+            and not Counter(was) - Counter(text))
 
 
 def press_keys(keys: str) -> str:
@@ -955,8 +1092,22 @@ def _ok(v):
 
 
 def _attrs(el, names: list[str]) -> list:
+    return _told(el, names)[0]
+
+
+BUSY = -25204        # what macOS says when an app didn't answer in time,
+GONE = -25202        # and when a thing isn't there any more
+
+
+def _told(el, names: list[str], secs: float = 0.0) -> tuple[list, int]:
+    """What a thing says about itself, and the error when it says nothing. secs: so long it may take
+    (else the usual time, a quarter of a second)."""
+    if secs:
+        AX.AXUIElementSetMessagingTimeout(el, secs)
     err, vals = AX.AXUIElementCopyMultipleAttributeValues(el, names, 0, None)
-    return [None] * len(names) if err or vals is None else [_ok(v) for v in vals]
+    if secs:
+        AX.AXUIElementSetMessagingTimeout(el, 0)
+    return ([None] * len(names), err or BUSY) if err or vals is None else ([_ok(v) for v in vals], 0)
 
 
 def _get(el, name: str):
@@ -964,20 +1115,26 @@ def _get(el, name: str):
     return None if err else _ok(v)
 
 
-def _frame(pos, size) -> tuple[float, float, float, float] | None:
-    """Screen-point frame -> fractions of the main display (left, top, right, bottom)."""
+def _place(pos, size, least: float = 2) -> tuple[float, float, float, float] | None:
+    """Screen-point frame -> fractions of the main display (left, top, right, bottom), also of what is
+    off it: 1.5 from the top is half a screen further down. least: smaller than that isn't there."""
     if pos is None or size is None:
         return None
     ok1, p = AX.AXValueGetValue(pos, AX.kAXValueCGPointType, None)
     ok2, z = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
-    if not (ok1 and ok2) or z.width < 2 or z.height < 2:
+    if not (ok1 and ok2) or z.width < least or z.height < least:
         return None
     b = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
     l, t = (p.x - b.origin.x) / b.size.width, (p.y - b.origin.y) / b.size.height
-    r, bt = l + z.width / b.size.width, t + z.height / b.size.height
-    if r <= 0 or bt <= 0 or l >= 1 or t >= 1:
+    return l, t, l + z.width / b.size.width, t + z.height / b.size.height
+
+
+def _frame(pos, size) -> tuple[float, float, float, float] | None:
+    """The part of it that is on the main display."""
+    f = _place(pos, size)
+    if f is None or f[2] <= 0 or f[3] <= 0 or f[0] >= 1 or f[1] >= 1:
         return None  # off this display
-    return max(l, 0.0), max(t, 0.0), min(r, 1.0), min(bt, 1.0)
+    return max(f[0], 0.0), max(f[1], 0.0), min(f[2], 1.0), min(f[3], 1.0)
 
 
 @dataclass
@@ -990,6 +1147,7 @@ class Element:
     right: float
     bottom: float
     state: str = ""      # "on" / "off" for checkboxes and switches
+    at: tuple | None = None  # where its name stands in it, if the window tells that (eyes.Thing.at)
 
     @property
     def center(self) -> tuple[float, float]:
@@ -1004,6 +1162,7 @@ ROLES = {"AXButton": "button", "AXLink": "link", "AXTextField": "text field",
          "AXImage": "icon", "AXMenuBarItem": "menu", "AXTab": "tab", "AXDockItem": "dock item"}
 _WANT = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp",
          "AXValue", "AXPosition", "AXSize", "AXChildren"]
+_FACTS = [*_WANT[:-1], "AXParent"]
 # A window's own title-bar buttons, named for what they act on: the app calls the red one
 # "close button", which doesn't say that it closes the whole window with all its tabs
 _WINDOW_BUTTONS = {"AXCloseButton": "close window", "AXMinimizeButton": "minimize window",
@@ -1123,6 +1282,263 @@ def _inked(img, box, contrast: int) -> tuple[int, int, list[bool]] | None:
 
 
 MAIN_PART = "main part"  # the role of the element that says where a web page's own text is
+
+
+KINDS = {"AXButton": "button", "AXLink": "link", "AXTextField": "text field",
+         "AXTextArea": "text area", "AXSearchField": "search field", "AXComboBox": "text field",
+         "AXCheckBox": "checkbox", "AXRadioButton": "option", "AXPopUpButton": "pop-up menu",
+         "AXMenuButton": "menu button", "AXMenuItem": "menu item", "AXTab": "tab",
+         "AXDisclosureTriangle": "disclosure triangle", "AXSlider": "slider",
+         "AXIncrementor": "stepper", "AXRow": "item", "AXCell": "item", "AXImage": "picture",
+         "AXHeading": "heading", "AXStaticText": "text"}
+FIELDS = ("text field", "search field", "text area")
+
+
+@dataclass
+class Node:
+    """An element of the window."""
+    depth: int
+    role: str
+    sub: str
+    name: str            # its title, description, placeholder or help
+    value: str
+    box: tuple | None    # left, top, right, bottom as fractions of the screen
+    typed: bool = True   # a combo box that words can be typed into (else it opens a list)
+    cursor: bool = False  # it has the keyboard focus
+    hint: str = ""       # a field's placeholder
+    far: int = 0         # it comes into view by scrolling: 1 further down, -1 further up. Its box is
+    part: tuple = ()     # where it would be then, and this the part of the window that scrolls
+    span: tuple = ()     # a slider that lies flat: the lowest and the highest it can be set to
+    el: object = field(default=None, compare=False, repr=False)  # what macOS knows it by: it stays the
+    #                                                              same when its name changes
+
+
+BEYOND_S = 0.1       # s: a look may take so much longer for what comes into view by scrolling,
+MOST_BEYOND = 400    # and tell so many elements of it
+SHOWS = 0.002        # at least this much of the screen's width and height, or it isn't in view
+MENU_ROW = 0.026     # a menu that is longer than the screen has an arrow over its first and last row
+DRAWN = {"AXCheckBox", "AXRadioButton", "AXSlider"}  # many pages hide these and draw their own: any
+#                                                      size counts
+ANSWER_S = 0.4       # s: a thing may take so long to say what is in it. What takes longer isn't waited for
+MOST_FOUND = 6       # places where a page has the words of a name,
+FINDS = ["AXLinkSearchKey", "AXButtonSearchKey", "AXHeadingSearchKey", "AXCheckBoxSearchKey",  # among these kinds
+         "AXControlSearchKey", "AXStaticTextSearchKey"]
+MOVED_S = 0.1        # so long it may take to say where it is right before a click
+PANELS = 8           # windows up to this level lie among those of the apps; menus and pointers are above it
+SLOW: dict = {}      # (_look): where that was, by the page and the way to it, and when; and for so many
+SLOW_FOR = 60.0      # seconds it isn't asked again, as such a question holds the page up, too
+READ_S = 6.0         # s: reading a whole page or document may take this long
+MOST_READ = 8000
+
+
+class Nodes(list):
+    """What a look has read by its names. unknown: the parts of the window that didn't tell in time what is
+    in them. That isn't the same as nothing: what stands there is read from a picture (Brain.near)."""
+    unknown: tuple = ()
+
+
+def window_nodes(pid: int | None = None, budget: float = 0.6, most: int = 1500,
+                 beyond: bool = False, letters: int = 0, named: Sequence[str] = ()) -> list[Node]:
+    """The elements of the window in front, words included, in the order the app tells them. Those in
+    view, and with `beyond` also those that come into view by scrolling (Node.far), as far as there is
+    time. The window's own parts come first: a page that is loading answers slowly, and its browser's
+    tabs are needed then, too. letters: read on from the top instead, wherever it is, until so many
+    letters are read. named: where the page has these words, wherever that is on it.
+    budget: a look may take so long. Mostly it takes a tenth of it. If something goes away while it
+    looks, it looks again: that was no look at one and the same page."""
+    pid = pid or front_pid()
+    if pid is None:
+        return []
+    app = AX.AXUIElementCreateApplication(pid)
+    _wake(app, pid)
+    win = _get(app, "AXFocusedWindow") or _get(app, "AXMainWindow")
+    if win is None:
+        return []
+    end = time.time() + (READ_S if letters else budget)
+    while True:
+        out, gone = _look(app, win, end, most, beyond, letters, named)
+        if not gone or time.time() > end:
+            return out
+
+
+def _look_up(area, name: str) -> list:
+    """Where a page has these words: it says so in a few milliseconds, however long it is. If they aren't there, with
+    fewer of them, as a page can call it a little differently."""
+    words = name.split()
+    for some in [words, *(words[:n] for n in (4, 3, 2) if n < len(words)), *(words[-n:] for n in (3, 2) if n < len(words))]:
+        err, found = AX.AXUIElementCopyParameterizedAttributeValue(area, "AXUIElementsForSearchPredicate", {
+            "AXDirection": "AXDirectionNext", "AXImmediateDescendantsOnly": False, "AXVisibleOnly": False,
+            "AXResultsLimit": MOST_FOUND, "AXSearchKey": FINDS, "AXSearchText": " ".join(some)}, None)
+        if err or found:
+            return [] if err else list(found)
+    return []
+
+
+def _look(app, win, end: float, most: int, beyond: bool, letters: int, named: Sequence[str] = ()) -> tuple[Nodes, bool]:
+    """One look (window_nodes), and whether something went away meanwhile."""
+    focus = _get(app, "AXFocusedUIElement")
+    later: list[tuple] = []  # what isn't in view: its place in the row, whether it is down or up, it
+    pages: list[tuple] = []  # a page's place in the row, and what is in it
+    unknown: list[tuple] = []  # where something didn't say in time what is in it
+    errors: list[int] = [0]  # the last thing's, and whether one went away
+    silent: set[int] = set()
+
+    def ask(el, names: list[str], secs: float) -> list | None:
+        values, errors[0] = _told(el, names, max(0.05, secs))
+        silent.add(errors[0])
+        return None if errors[0] else values
+
+    def place_of(told: list, part: tuple) -> tuple | None:
+        """Its role, its place, whether that is further down or up, and whether the page hides it; None if
+        there is nothing to see of it."""
+        role, pos, size = str(told[0] or ""), *told[7:9]
+        place, far, hidden = _place(pos, size, 0 if role in DRAWN else 2), 0, False
+        if role in ("AXMenuBar", "AXColumn"):  # (a table's cells come with its rows)
+            return None
+        if pos is not None and role != "AXWindow":
+            if place is None or place[0] >= 1 or place[2] <= 0:
+                return None  # nothing to see, or beside the screen
+            hidden = role in DRAWN and place[3] - place[1] < 3 * SHOWS
+            if (min(place[3], part[3]) - max(place[1], part[1]) <= SHOWS * (not hidden)):
+                far = 1 if place[1] + place[3] > part[1] + part[3] else -1
+        return role, place, far, hidden
+
+    def node(el, depth: int, part: tuple, told: list, at: tuple, end: float) -> Node:
+        role, place, far, hidden = at
+        _, sub, title, desc, hint, help_, value, pos, size = told[:9]
+        if role == "AXWebArea":
+            value = str((ask(el, ["AXURL"], end - time.time()) or [""])[0] or "")  # its address
+        secret = str(sub or "") == "AXSecureTextField"
+        return Node(depth, role, str(sub or ""), str(title or desc or hint or help_ or ""),
+                    str(value) if isinstance(value, (str, int, float)) and not secret else "",
+                    place if far or hidden else _shown(_frame(pos, size), part),
+                    role != "AXComboBox" or _typed(el),
+                    KINDS.get(role) in FIELDS and focus is not None and el == focus,
+                    str(hint or ""), far, part, _span(el) if role == "AXSlider" else (), el)
+
+    def walk(stack: list, end: float, most: int, view: bool, page: str = "", busy: bool = False
+             ) -> list[Node]:
+        """What is in these, and in that, and so on. view: leaves what isn't in view for later, with all
+        that is inside of it. page: the address of the page it is in; without one it is the window's own
+        parts, and what is in a page is left for later, too. busy: that page is still loading.
+        A page that is at work on one answer gives no other meanwhile, so it ends at the first that takes
+        too long: the rest of what it was to read is unknown."""
+        out, read = [], 0
+        while stack and len(out) < most and read < (letters or math.inf):
+            if time.time() >= end:
+                unknown.extend(x[4] for x in stack)
+                break
+            # part: what of the window shows what is inside of it. way: how it is reached. around: the box
+            el, depth, part, way, around = stack.pop()  # of what it is in, as its own isn't known yet
+            slow = bool(page) and time.time() - SLOW.get((page, way), 0.0) < SLOW_FOR
+            told = ask(el, _FACTS if slow else _WANT, ANSWER_S)
+            if told is None:
+                if errors[0] == BUSY:
+                    unknown.append(around)
+                    if page:
+                        if not busy:
+                            SLOW[page, way] = time.time()
+                        unknown.extend(x[4] for x in stack)
+                        break
+                continue
+            told = [*told[:-1], ()] if slow else told
+            at = place_of(told, part)
+            if at is None:
+                continue  # (with all that is inside of it)
+            role, place, far, _ = at
+            if role in ("AXRow", "AXCell") and place and (place[0] >= around[2] or place[2] <= around[0]):
+                continue  # beside its table, which cuts it off, such as the next month of a calendar
+            if far and view:
+                later.append((len(out), far, (el, depth, part, way, around), role == "AXMenuItem"))
+                continue
+            out.append(node(el, depth, part, told, at, end))
+            box, kids = out[-1].box, told[9]
+            if slow and box:
+                unknown.append(box)
+            read += len(out[-1].value or out[-1].name) if role != "AXWebArea" else 0
+            if box and not far and role in ("AXScrollArea", "AXWebArea"):
+                part = box
+            elif box and kids and role == "AXMenu":
+                first, last = (_place(*_attrs(k, ["AXPosition", "AXSize"])) for k in (kids[0], kids[-1]))
+                part = (box[0], box[1] + MENU_ROW * bool(first and first[1] < box[1] - SHOWS),
+                        box[2], box[3] - MENU_ROW * bool(last and last[3] > box[3] + SHOWS))
+            inside = [(k, depth + 1, part, (*way, n), box or around) for n, k in enumerate(kids or ())][::-1]
+            if not page and role == "AXWebArea":
+                pages.append((len(out), inside, out[-1].value.split("?")[0] or "a page"))
+            elif depth < 60:
+                stack.extend(inside)
+        return out
+
+    top = [(win, 0, (0.0, 0.0, 1.0, 1.0), (), (0.0, 0.0, 1.0, 1.0))]
+    most = MOST_READ if letters else most
+    out = walk(top, end, most, not letters)
+    busy = any(n.role == "AXButton" and n.name.lower().startswith("stop") for n in out)
+    for at, inside, page in reversed(pages):
+        outside, later[:] = list(later), []
+        got = walk(inside, end, most - len(out), not letters, page, busy)
+        later[:] = sorted([(n + len(got) * (n >= at), *x) for n, *x in outside]
+                          + [(n + at, *x) for n, *x in later], key=lambda x: x[0])
+        out[at:at] = got
+    asked: list[Node] = []  # what the job calls by its name
+    for area in [n for n in out if n.role == "AXWebArea" and n.box] if named and not unknown else ():
+        AX.AXUIElementSetMessagingTimeout(area.el, ANSWER_S)
+        for el in [el for name in named if time.time() < end for el in _look_up(area.el, name)]:
+            if any(el == n.el for n in (*out, *asked)):
+                continue
+            told = ask(el, _WANT, ANSWER_S)
+            at = place_of(told, area.box) if told else None
+            if at and at[2]:
+                asked.append(node(el, area.depth + 1, area.box, told, at, end))
+        AX.AXUIElementSetMessagingTimeout(area.el, 0)
+    out = Nodes(out)
+    out.unknown = tuple(dict.fromkeys(unknown))
+    gone = GONE in silent
+    if asked and (letters or not beyond or not later):
+        out.extend(asked)
+    if letters or not beyond or not later:
+        return out, gone
+    begun, more = time.time(), {}
+
+    def read(rows: list[int], part: float) -> None:
+        """Up to so much of the time and of the room there is."""
+        for i in rows:
+            end, room = begun + BEYOND_S * part, int(MOST_BEYOND * part) - sum(map(len, more.values()))
+            if i not in more and room > 0 and time.time() < end:
+                more[i] = walk([later[i][2]], end, room, False, "what isn't in view")
+    read([i for i, x in enumerate(later) if x[3]], 1.0)  # an open menu
+    down, up = ([i for i, x in enumerate(later) if x[1] == way and not x[3]] for way in (1, -1))
+    # further up, from both ends: a long page below would leave no room for the search field at its top
+    read([i for two in zip(up, reversed(up)) for i in two], 0.25)
+    read(down + up[::-1], 1.0)
+    whole, begin = [], 0
+    for i, (at, *_) in enumerate(later):
+        whole += out[begin:at] + more.get(i, [])
+        begin = at
+    whole = Nodes(whole + out[begin:])
+    whole.unknown = out.unknown  # (what comes by scrolling may be known in part only)
+    whole.extend(a for a in asked if not any(a.el == n.el for n in whole))
+    return whole, gone
+
+
+def _shown(box: tuple | None, part: tuple) -> tuple | None:
+    """What of an element shows in the part of the window that it is in (a page that is scrolled
+    lies under the browser's toolbar); None if nothing does."""
+    if not box:
+        return None
+    l, t, r, b = max(box[0], part[0]), max(box[1], part[1]), min(box[2], part[2]), min(box[3], part[3])
+    return (l, t, r, b) if r - l > SHOWS and b - t > SHOWS else None
+
+
+def _span(el) -> tuple:
+    lo, hi, way = _attrs(el, ["AXMinValue", "AXMaxValue", "AXOrientation"])
+    flat = isinstance(lo, (int, float)) and isinstance(hi, (int, float)) and "Vertical" not in str(way)
+    return (float(lo), float(hi)) if flat and hi > lo else ()
+
+
+def _typed(el) -> bool:
+    """Words can be typed into this combo box."""
+    err, can = AX.AXUIElementIsAttributeSettable(el, "AXValue", None)
+    return bool(can) and not err
 
 
 def ui_elements(budget: float = 0.15, limit: int = 150) -> list[Element]:
@@ -1551,11 +1967,11 @@ def _page_list_commands(items: list) -> list:
     return kept
 
 
-def menu_items(max_age: float = 15.0) -> list[MenuItem]:
+def menu_items(max_age: float = 15.0, pid: int | None = None) -> list[MenuItem]:
     """Menu commands of the app in front, dimmed ones marked (cached for each app for
     `max_age` s): Move to Trash is dimmed until a file is selected, and a request asked before
     that click still needs to name it."""
-    pid = front_pid()
+    pid = pid or front_pid()
     if pid is None:
         return []
     cached = _menu_cache.get(pid)

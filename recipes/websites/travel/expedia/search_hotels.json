@@ -1,0 +1,9 @@
+{"at": "expedia.com",
+ "context": ["The calendar shows two months at once.", "None of the places that come up while typing has to be picked."],
+ "options": {
+   "open":  {"when": "another page is in front", "do": ["open {at}"]},
+   "fill":  {"when": "more than one of these is still missing or wrong", "do": ["place", "dates"]},
+   "place": {"when": "{place} isn't in yet", "do": ["click «Where to?» (text field)", "type {place}"]},
+   "dates": {"when": "the days aren't set yet", "do": ["click «Dates» (button) unless «Next month» (button)", "day {from}", "day {to}"]},
+   "month": {"when": "the calendar is open and doesn't show the day: go on by a month", "do": ["click «Next month» (button)"], "times": true},
+   "start": {"when": "all of it is filled in", "needs": "right", "do": ["click «Search» (button)"], "ends": true}}}

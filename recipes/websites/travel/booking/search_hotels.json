@@ -1,0 +1,10 @@
+{"at": "booking.com",
+ "context": ["The calendar opens by itself once a place is picked."],
+ "options": {
+   "open":    {"when": "another page is in front", "do": ["open {at}"]},
+   "dismiss": {"when": "a window about signing in is in the way", "do": ["click «Dismiss sign-in info.» (button)"]},
+   "fill":    {"when": "more than one of these is still missing or wrong", "do": ["place", "dates"]},
+   "place":   {"when": "{place} isn't in yet", "do": ["click «Search in your own words|Where are you going?» in «Search properties» (text field)", "type {place}", "pick «{place}*» (entry)"]},
+   "dates":   {"when": "the days aren't set yet", "do": ["click «Select dates» in «Search properties» (button) unless «Next month» (button)", "day {from}", "day {to}"]},
+   "month":   {"when": "the calendar is open and doesn't show the day: go on by a month", "do": ["click «Next month» (button)"], "times": true},
+   "start":   {"when": "all of it is filled in", "needs": "right", "do": ["click «Search» in «Search properties» (button)"], "ends": true}}}

@@ -35,8 +35,8 @@
 - **Accurate:** passes 96 to 97% of its 345 tests, in Safari, Finder, Mail, TextEdit and more.
 - **Cheap:** about US$0.003 a command with Jev 1.14 on OpenRouter, or free with a local model.
   No subscription.
-- **Takes on goals:** say "my desktop is a mess, sort it out" and it works out the steps, does
-  them and remembers them.
+- **Takes on goals:** say "find the cheapest tickets to Miami on January 2nd" and it searches the
+  sites, compares the offers and shows you the best one.
 - **Learns from you:** show it a task once, by voice, and it does it again with other details.
 - **Private speech:** local ASR (Whisper); your voice never leaves the Mac.
 - **Any decision model:** we recommend Jev 1.14; [others work too](#decision-models).
@@ -95,24 +95,26 @@ Seconds after you stop talking.
 
 Say what should come out of it, not how:
 
+> "Find the cheapest tickets to Miami on January 2nd."<br>
+> "Find the cheapest hotel in Denver for two, March 12 to 14."<br>
+> "My desktop is a mess, sort it out."<br>
+> "Make me a note with when Apollo 11 launched and who was on board."
+
+A language model (DeepSeek V4.1 Flash) says which jobs that takes. The decision model makes every
+click, in front of you. The Miami search goes through three flight sites, fills in their forms, sorts
+and compares hundreds of offers and ends on the page with the cheapest one: 50 seconds, about one US
+cent.
+
 <p align="center">
   <img src="docs/goal.png" alt="Before: a Finder window with 25 loose files. After: only folders. In between, five jobs, such as 'Put all the screenshots into a folder called Screenshots'" width="100%">
 </p>
 
-A language model (DeepSeek V4.1 Flash) looks at the screen and says the next jobs in plain words;
-the decision model does them, in front of you, and checks each result. The jobs that worked are
-remembered: next time it does them without the language model.
+**It learns websites by itself.** What worked on a site becomes a recipe, a short text file you can
+read and change. Next time, one pick fills in the whole form. Recipes for flights and hotels come with
+it.
 
-It works on the web, too:
-
-> "Find the cheapest tickets to Miami on January 2nd."<br>
-> "Make me a note with when Apollo 11 launched and who was on board."
-
-For the first one it asks where you fly from and picks the sites itself. It fills in the form on one,
-notes the best price, goes on to the next one, and ends on the page with the cheapest ticket.
-
-"Stop" stops it. It asks before it deletes, sends or buys anything. A goal costs about a US cent, a
-search through several sites about six, and needs OpenRouter. [More](docs/how-it-works.md#goals)
+"Stop" stops it. It asks before it deletes, sends or buys anything, and never signs in for you. Goals
+need OpenRouter. [How goals work](docs/how-it-works.md#goals)
 
 ## Teach it
 
@@ -189,8 +191,9 @@ clicked.
 - Speech is transcribed on the Mac. With `--local`, nothing leaves it.
 - With a model on OpenRouter, each step sends what you said, your last few commands and the
   names of what is on screen and of what you taught it, plus a screenshot when a step needs one.
-- While it works on a goal, the language model gets a screenshot after each job, only at hosts
-  that store nothing. [What is sent](docs/how-it-works.md#privacy)
+- While it works on a goal, the language model gets the words of the page or window in front, or a
+  screenshot where they say too little, only at hosts that store nothing.
+  [What is sent](docs/how-it-works.md#privacy)
 - Screenshots and decisions are logged in `logs/` on the Mac; `AGENT_LOG=0` turns this off.
 
 ## Limitations
@@ -205,6 +208,7 @@ clicked.
 
 - [docs/commands.md](docs/commands.md): every supported command
 - [docs/how-it-works.md](docs/how-it-works.md): the questions, settings, local models and tests
+- [docs/goals-plan.md](docs/goals-plan.md): the design of goals, and how to write a recipe
 - [docs/comparison.md](docs/comparison.md): similar projects, with sources
 
 ## License

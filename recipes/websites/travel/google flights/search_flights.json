@@ -1,0 +1,15 @@
+{"at": "google.com/travel/flights",
+ "words": {"trip": {"one-way": "One way", "round trip": "Round trip"}},
+ "context": ["The origin may hold a city already: it is replaced.", "A click on a city field opens a box with a field of its own."],
+ "done": "the page with the results is there without an error, also while it is still loading them",
+ "options": {
+   "open":  {"when": "another page is in front", "do": ["open {at}"]},
+   "fill":  {"when": "more than one of these is still missing or wrong", "do": ["trip", "from", "to", "date"]},
+   "trip":  {"when": "another ticket type is set", "do": ["click «Change ticket type» (text field)", "pick «{trip}» in «Select your ticket type.» (entry)"]},
+   "from":  {"when": "{from} isn't the origin yet", "do": ["click «Where from?» (text field)", "type {from}", "pick «{from}|{from}, *» in «Where from?» (entry)"]},
+   "to":    {"when": "{to} isn't the destination yet", "do": ["click «Where to?» (text field)", "type {to}", "pick «{to}|{to}, *» in «Where to?» (entry)"]},
+   "date":  {"when": "{date} isn't set yet", "do": ["click «Departure» (text field) unless «Done» (button)", "day {date}", "click «Done» (button)"]},
+   "month": {"when": "the calendar is open and doesn't show {date}: go on by a month", "do": ["click «Next» (button)"], "times": true},
+   "close": {"when": "{date} is set, and the calendar is still open", "do": ["click «Done» (button)"]},
+   "start": {"when": "all of it is filled in", "needs": "right", "do": ["click «Search» (button)"], "then": "«Reload|Cheapest*»"},
+   "reload": {"when": "the page says that something went wrong", "do": ["click «Reload this page» (browser button)"], "then": "loading", "ends": true}}}

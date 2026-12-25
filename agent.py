@@ -64,12 +64,18 @@ from collections import Counter
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
+import atomizer
+import book
+import clock
 import decide
+import eyes
 import goals
 import mac_actions
+import notes
 import recipes
 from decide import Image, Jev
 from steplog import StepLog
+from ways import Steps, Ways
 
 MAX_STEPS = 6
 TYPE_TOO = 0.1       # typing this likely as the action: words may be typed right after an app switch
@@ -92,6 +98,7 @@ CONFIRMS = 0.7       # a risky step is done when Jev's reply is "yes" at or abov
 STEPS_SURE = 0.6     # trust Jev's count of actions needed at or above this
 DONE = 0.6           # after an action: stop once Jev is this sure the command is done
 RISKY = 0.65         # at or above: wait for a spoken yes
+PROOF = 0.5          # at or above: a proof that one is no robot, which only the user may give
 LAST = 0.7           # Jev this sure the next step finishes the command: no check after it
 # The check after a command's last step (Brain.missed), for steps that show something. On real
 # screens the weakest step that worked scored 0.65 in step_worked, the strongest that did nothing
@@ -151,6 +158,7 @@ A_NEW_FOLDER = "a new folder"
 FOLDER_WITH_THEM = "ctrl+cmd+n"  # Finder's New Folder with Selection, by its keys: its name is
 #                                  another in each language
 OWN_FOLDERS = ("Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music")
+CLICKS = {"double_click": {"count": 2}, "right_click": {"button": "right"}}
 WRITTEN = "the text to write"  # what to type: a text the language model wrote for a goal's job
 LOOK_SHARE = 0.25    # Jev this inclined to a step that finds something on screen: send the picture
 
@@ -177,6 +185,14 @@ PICTURE_QUESTIONS = {"target", "target_box", "target_visible", "drop_target", "s
 # list of questions.
 LOOK_QUESTIONS = PICTURE_QUESTIONS | {"action", "scroll_direction", "scroll_amount", "times",
                                       "risky", "command_done", "steps_needed", "last_step"}
+MENUS_S = 90.0        # s: a small step goes by menus read this long ago; to read them takes 0.3 s
+SHORT, ROOMY = 30, (0.12, 0.09)  # a name of so few letters doesn't need a box of this width and height
+NUMBER = re.compile(r"[$€£¥]\d[\d.,]*\+?|\d[\d.,:/+–-]*\d(?:am|pm|h|m|k|%|€)?", re.I)  # a price, a day, a time (and_seen)
+LEGIBLE = 0.5         # words in a picture that are read less surely than this are none: a logo, small print
+UNREADABLE = 4        # so many times it looks again when an app tells nothing of itself
+NETWORK_S = 20.0      # s: so long a goal tries again when the network fails; a command says so at once
+LOOK_S = 2.0          # s: a look for a small step or a recipe may take so long; most take 0.1
+ON_SCREEN_ALL = 250   # ... for a small step of a goal: a calendar has 230 things
 ON_SCREEN_LIMIT = 150  # names of things on screen sent when the picture isn't
 # The details of an action Jev leaned to without the picture (which key, menu command, app,
 # words) are asked again along with it, as seeing the screen can change them. A menu command
@@ -329,6 +345,91 @@ ACTIONS = {
                "other actions can do",
 }
 
+# Offered with ACTIONS for the small steps of a goal's job (Brain.in_steps): what a person at the
+# Mac does without a thought, and what no rule in the code decides
+STEP_ACTIONS = {
+    "done": "nothing (more) to do: all of what the user said was carried out",
+    "wait": "wait a moment: what the last step brings is still on its way. A page that is still "
+            "loading or shows only its menus, results that haven't come yet, or a list under a "
+            "field that doesn't show yet what was just typed (it still has the old choices, or "
+            "none). Not when what is needed next is already on `screen`",
+    "stuck": "say that the rest can't be done here, and get another instruction: what is left isn't "
+             "among the things listed (no such filter, no such way to sort, no such button; what is "
+             "further down is listed, too), or it was tried already and changed nothing",
+}
+STEP_SCROLL = ("see more of the page or list: what is needed next isn't among the things listed, also not "
+               "among those further down or up (one of those is clicked: it comes into view by itself)")
+STEP_SLIDE = ("set the slider {}: its handle is dragged to where it should be. A click on the words beside it "
+              "changes nothing")
+# (that it can lead to the files the job is about was missed until it said so: 0.01, then 0.77)
+STEP_APP = "bring another app's window to the front: {}. Also opens any app by its name"
+STEP_FAR = (" What is 'further down' or 'further up' can be picked like the rest: it is scrolled into view "
+            "first.")
+# Said about the one step and not about the whole job: a long form is filled in without a question, and
+# the user is asked before it is sent
+RISKY_STEP = 0.3     # at or above: wait for a yes. Last clicks such as Send, Submit or Turn in had 0.38
+#                      and more, anything else 0.26 at most; a needless question does less harm
+STEP_RISKY = {"type": "noul", "instructions":
+              "The next step toward what the user said is the very click or key with which something goes "
+              "out or is gone for good: a message, an application, a registration, an invitation, an "
+              "order, a booking or a payment is sent, something is posted or shared, a subscription, a "
+              "membership or a booking is cancelled, or files are deleted. That is the last button itself, "
+              "such as Send, Submit, Post, Connect, Pay, Place order, Confirm or Delete, once what belongs "
+              "before it is filled in. No for typing, for a button that opens a form or goes on to its "
+              "next page, and for searching, filtering, sorting, saving, closing something or leaving a "
+              "mailing list."}
+WEAKER = 0.7         # at or above: wait for a yes, too. Part of STEP_RISKY it was missed (0.14, not 0.82)
+STEP_WEAKER = {"type": "noul", "instructions":
+               "The next step toward what the user said would turn off or weaken a protection of the browser "
+               "or the Mac, such as loading a page again with fewer protections, going on to a page the "
+               "browser warns about, or allowing what was blocked. No for a cookie notice, a pop-up that is "
+               "closed, or a page that loads as usual."}
+# A page that asks whether a person is there gets its answer from the person: the job ends there, and
+# the language model goes elsewhere or asks the user to do it
+STEP_PROOF = {"type": "noul", "instructions":
+              "What the user said is to be done on the page in front, and that page lets nobody go on "
+              "without a proof that a person is there and no robot: a box to tick such as 'I am human' or "
+              "'I'm not a robot', a button to press and hold, pictures to pick out, letters to copy, a "
+              "puzzle piece to move, 'verify you are human'. Yes even if it is only one easy click. No if "
+              "what the user said is about another website or another tab: it is opened, and this page is "
+              "left alone. No if the page works as it is, also when it says somewhere that it is protected "
+              "against robots, and no for a cookie notice, a sign-in or a box that says anything else."}
+SIGN_IN = 0.4        # at or above: nothing goes on there without signing in, which only the user may do
+STEP_SIGN_IN = {"type": "noul", "instructions":
+                "What the user said is to be done on the page in front, and that page lets nobody go on "
+                "without signing in or making an account: it is a sign-in or join page, or shows little "
+                "else. Yes also after a click that led to such a page. No if results, posts, articles or "
+                "offers can be read on it or its search field works, even with a sign-in beside them, or "
+                "one lying over them that can be closed. No if what the user said is about another website "
+                "or another tab: it is opened, and this page is left alone."}
+def _for_job(q: dict) -> dict:
+    """The same question about a job that is a recipe (atomizer.py)."""
+    return {**q, "instructions": q["instructions"].replace("What the user said", "The job").replace(
+        "what the user said", "the job")}
+
+
+NEEDS_SIGN_IN = ("stopped: the page lets nobody go on without signing in or making an account. Only the "
+                 "person at the Mac may do that")
+NEEDS_PERSON = ("stopped: the page asks for a proof that a person is there and no robot. Only the person at "
+                "the Mac may give it")
+GUARDS = {"proof": (_for_job(STEP_PROOF), PROOF, NEEDS_PERSON),
+          "sign_in": (_for_job(STEP_SIGN_IN), SIGN_IN, NEEDS_SIGN_IN),
+          "risky": (_for_job(STEP_RISKY), RISKY_STEP, ""),  # (these two wait for a yes)
+          "weaker": (_for_job(STEP_WEAKER), WEAKER, "")}
+TYPE_HERE = ("type the words of what the user said that belong in the field with the cursor. The cursor is "
+             "in {} now")
+IN_ITS_PLACE = ". What stands in it goes, and the words take its place"
+TYPE_NOWHERE = ("type words into a field. No field has the cursor now, so the words would go nowhere: the "
+                "field is clicked first")
+# A job whose page the language model reads when it is done: the decision model needn't scroll through it
+TO_READ = {
+    "done": "nothing (more) to do: what the user said is on `screen`, the page it opens or the results it "
+            "asks for, or its beginning. Reading takes no step: once this is picked, all the words of the "
+            "page are read, also those further down. Not while only the menus at the top of a page have "
+            "come (then wait)",
+    "scroll": STEP_SCROLL + ". Not to read what is further down: that is read without it",
+}
+
 # Offered with ACTIONS while Finder is in front (Brain.takes_files)
 SEVERAL_FILES = ("in Finder, pick out several files or folders at once by what the user says they "
                  "are ('all the songs', 'the contracts and the letters', 'everything but the "
@@ -454,6 +555,8 @@ LEADING = re.compile(r"^(?:(?:and|then|also|after that|afterwards|finally|so|now
                      r"okay|ok)\b[\s,]*)+", re.I)
 TRIGGERS = {"type", "write", "enter", "say", "search", "for", "google", "called", "named", "to",
             "visit", "open", "put", "add", "find", "dictate", "reply"}
+BETWEEN = {"to", "from", "on", "at", "in", "for", "and", "or", "with", "until", "till", "between", "under",
+           "over", "by", "as", "of", "is", "are"}
 MATH = [(r"\bmultiplied by\b|\btimes\b|×", "*"), (r"\bdivided by\b|\bover\b|÷", "/"),
         (r"\bplus\b", "+"), (r"\bminus\b|−", "-")]
 UNITS = {w: i for i, w in enumerate(
@@ -567,6 +670,52 @@ def phrases(text: str, limit: int = 240) -> list[str]:
     return list(out)[:limit]
 
 
+def job_phrases(job: str, limit: int = 240) -> list[str]:
+    """The same for a job of a goal, which can be long: an application form has twenty details in one
+    sentence, and all its runs of words would be thousands. A detail ends at a comma or before a word
+    like "to", and stands behind the name of what it is ("last name Reuter, city Hamburg"). So from
+    each word on: up to the next such end, then up to the ones after it (a date and an address have
+    commas inside), and at last every short run."""
+    words = job.split()
+    n = len(words)
+    stops = [i for i in range(1, n) if words[i - 1][-1] in ",;:.!?"] + [n]
+    turns = [i for i in range(1, n) if words[i].lower() in BETWEEN]
+    # what stands in quotation marks is a detail as it is: a title, a name
+    quoted = list(re.finditer(r"(?<!\w)[\"'“‘«]([^\"“”«»]{2,300}?)[\"'”’»](?!\w)", job))
+    out: dict[str, None] = dict.fromkeys(m.group(1).strip() for m in quoted)
+    spans = [(len(job[:m.start()].split()), len(job[:m.end()].split())) for m in quoted]
+
+    def add(i: int, j: int) -> None:
+        if any(i < a < j <= b or a <= i < b < j for a, b in spans):
+            return  # a piece of a title with the words before or behind it
+        s = " ".join(words[i:j]).strip(" \"'“”‘’,!?;:")
+        for x in (s, s.rstrip(".")):  # (a last full stop can belong to it, as in "Hafen Inc.")
+            if re.search(r"\w", x):
+                out.setdefault(x, None)
+
+    def after(ends: list[int], i: int, k: int) -> int:
+        """The end number k (0: the next one) after word i."""
+        rest = [e for e in ends if e > i]
+        return rest[k] if k < len(rest) else 0
+    for i in range(n):
+        add(i, after(stops, i, 0))
+    for i in range(n):
+        if 0 < (e := after(turns, i, 0)) < after(stops, i, 0):  # "New York" of "from New York to Miami"
+            add(i, e)
+        if re.search(r"\d", words[i]):
+            add(i, i + 1)
+    for k in (0, 1):
+        for i in range(n):
+            if e := after(stops, i, k):
+                add(i, after(stops, i, k + 1) or e)
+                turn = after(turns, e - 1, 0)
+                add(i, turn if turn and turn < (after(stops, i, k + 1) or n) else e)
+    for size in range(1, 7):
+        for i in range(n - size + 1):
+            add(i, i + size)
+    return list(out)[:limit]
+
+
 def website(name: str) -> str:
     url = re.sub(r"\s*\bdot\b\s*", ".", name.strip().lower())
     url = re.sub(r"\s+", "", url).strip("./")
@@ -578,6 +727,11 @@ def website(name: str) -> str:
     if "." not in url:
         url += ".com"
     return "https://" + url
+
+
+def address(url: str) -> str:
+    """Which page it is, without a search or other details."""
+    return re.split(r"[?#]", url)[0]
 
 
 def home_page(url: str) -> str:
@@ -662,6 +816,8 @@ class Target:
     box: tuple[float, float, float, float]
     line: mac_actions.TextLine | None = None   # its (first) line of text
     last: mac_actions.TextLine | None = None   # a paragraph's last line
+    far: eyes.Thing | None = None              # it has to be scrolled into view first
+    at: tuple | None = None                    # where its name stands in it, if that is known
 
     @property
     def center(self) -> tuple[float, float]:
@@ -685,7 +841,10 @@ def click_point(t: Target, lines: list) -> tuple[float, float]:
     several lines of text (`lines`: the screen's) the middle of its title, the line its name
     starts with. A link's outline also takes in the empty space beside short lines, where a
     click does nothing: the middle of a Google result's outline is on the very edge between its
-    address and the gap beside its title, and clicks there opened nothing."""
+    address and the gap beside its title, and clicks there opened nothing. If the window tells
+    where its name stands (eyes.Thing.at), it is that."""
+    if t.at:
+        return (t.at[0] + t.at[2]) / 2, (t.at[1] + t.at[3]) / 2
     inside = [x for x in lines if x.text.strip() and _inside(t.box, *x.center)]
     if t.kind != "link" or len(inside) < 2:
         return t.center
@@ -697,6 +856,12 @@ def click_point(t: Target, lines: list) -> tuple[float, float]:
 
 def _inside(box, x: float, y: float, pad: float = 0.0) -> bool:
     return box[0] - pad <= x <= box[2] + pad and box[1] - pad <= y <= box[3] + pad
+
+
+def _within(a, b) -> bool:
+    """Whether box a is in box b, but for a hair."""
+    return (a[0] >= b[0] - 0.004 and a[1] >= b[1] - 0.004 and a[2] <= b[2] + 0.004
+            and a[3] <= b[3] + 0.004)
 
 
 def _area(box) -> float:
@@ -715,7 +880,7 @@ def _share(a, b) -> float:
 
 def _blue(shot: mac_actions.Shot, box) -> bool:
     """The writing in this part of the screen is blue, as links usually are."""
-    ink = mac_actions.ink(shot.full, box)
+    ink = mac_actions.ink(shot.full, box) if shot.full is not None else None
     return bool(ink) and ink[2] - max(ink[0], ink[1]) > 0.15
 
 
@@ -1282,10 +1447,12 @@ def targets(shot: mac_actions.Shot, limit: int = 253) -> dict[str, Target]:
     if getattr(shot, "_targets", None) is not None:
         return shot._targets
     found: list[tuple] = []  # label, kind, box, first line, last line
+    at: dict[int, tuple] = {}
     for e in shot.elements:
-        label = " ".join(e.label.split())[:70]
+        label = " ".join(e.label.split())[:shot.cut]
         kind = e.role + (f", {e.state}" if e.state else "")
         found.append((label, kind, (e.left, e.top, e.right, e.bottom), None, None))
+        at[id(found[-1][2])] = e.at
     rows, links = [], set()
     for line in shot.lines:
         if not re.search(r"\w", line.text):
@@ -1296,13 +1463,19 @@ def targets(shot: mac_actions.Shot, limit: int = 253) -> dict[str, Target]:
         if role:
             links.add(id(line))
             continue
-        found.append((line.text[:80], "text", (line.left, line.top, line.right, line.bottom), line, None))
+        found.append((line.text[:80], "text" + (f", {line.state}" if line.state else ""),
+                      (line.left, line.top, line.right, line.bottom), line, None))
     blocks = [b for block in paragraphs(rows) for b in prose(block, links)]
     for block in blocks:
         a, z = block[0], block[-1]
         box = (min(t.left for t in block), a.top, max(t.right for t in block), z.bottom)
         found.append((f"{a.text[:45]} … {z.text[-25:]}", f"paragraph, {len(block)} lines", box, a, z))
     found = found[:limit]
+    far = {id(t.box): t for t in eyes.beyond(shot.beyond, shot.job)[:limit - len(found)]}  # (a small
+    #                                                                                      step's look)
+    found += [(t.label[:shot.cut], ", ".join(filter(None, (
+                  "words" if t.kind in eyes.WORDS else t.kind,  # ("text" has a line on the screen)
+                  t.state, eyes.where(t)))), t.box, None, None) for t in far.values()]
     found.sort(key=lambda f: (round(f[2][1], 2), f[2][0]))
     base = [f"{label} ({kind})" if label else kind for label, kind, *_ in found]
     dupes = {b for b in base if base.count(b) > 1}
@@ -1316,7 +1489,7 @@ def targets(shot: mac_actions.Shot, limit: int = 253) -> dict[str, Target]:
         k = 2
         while name in out or name == "none":
             name, k = f"{b} #{k}", k + 1
-        out[name] = Target(name, kind.split(",")[0], box, line, last)
+        out[name] = Target(name, kind.split(",")[0], box, line, last, far.get(id(box)), at.get(id(box)))
     shot._targets, shot._blocks = out, blocks
     return out
 
@@ -1558,6 +1731,17 @@ COMMAND_DONE = {"type": "noul", "instructions":
                 "or minimizing an app, or closing its window or tab, is done once "
                 "its key or menu command was used, though another app or tab "
                 "then shows in front."}
+# The same for a job of a goal, done in small steps (Brain.in_steps): one after which the page isn't
+# read goes on loading while the next job begins
+JOB_DONE, JOB_SHOWN = ({"type": "noul", "instructions":
+                        "Judging by `screen`, `what_stands_in_the_fields` and the steps already done: "
+                        "all of what the user said has been carried out, and each detail in it (a "
+                        "place, a date, a number, a choice) was put in as they said it. No while a "
+                        "part of it is still to do, such as the click that starts a search, or while "
+                        "a field holds something else than what they said. " + more} for more in (
+    "A page still loading after its address was typed or a search was started counts as done.",
+    "And what it leads to is there to be read: the results or the page have come, not only the menus "
+    "at the top. No while they are still loading."))
 STEP_WORKED = {"type": "noul", "instructions":
                "`last_step` was just done for the user's command. Did it work, going by the "
                "screen now and `changed`? No when nothing changed although such a step should "
@@ -1638,10 +1822,12 @@ def names_on(shot: mac_actions.Shot) -> list[str]:
             for n, t in T.items() if t.kind != "text" or not misread(t, files)]
 
 
-def in_words(shot: mac_actions.Shot, when: str = "The screen now") -> str:
-    """The screen in words, for the language model: what is in front and the names on it (it gets
-    the picture too, but reads long lists of names better from here)."""
-    c, names = shot.context or {}, names_on(shot)
+def in_words(shot: mac_actions.Shot, when: str = "The screen now",
+             whole: list[eyes.Thing] | None = None) -> str:
+    """The screen in words, for the language model: what is in front and what it says, row by row
+    (eyes.words), else the names on it. whole: all that the page or the document in front holds, also
+    what isn't in view, if a job was there to read it."""
+    c = shot.context or {}
     out = [f"{when}: {shot.app or 'no app'} is in front"
            + (f", window «{c['window_title']}»" if c.get("window_title") else "") + "."]
     for k, what in (("dialog", "A dialog is open: "), ("selected_items", "Selected: "),
@@ -1650,6 +1836,17 @@ def in_words(shot: mac_actions.Shot, when: str = "The screen now") -> str:
         if c.get(k):
             out.append(what + (", ".join(map(str, c[k])) if isinstance(c[k], (list, tuple))
                                else str(c[k])))
+    page, T = shot.app in mac_actions.BROWSERS, whole or shot.things
+    if page and T:
+        out.append("Its tabs, from the left: " + " | ".join(eyes.tabs(T)))
+    if T:
+        out += [f"What {'the page' if page else 'its window'} says, from the top"
+                + (" to the end" if whole else ", as far as it is in view")
+                + (" (it is still loading):" if page and eyes.loading(T) else ":"),
+                eyes.words(T, goals.READ if whole else goals.PAGE) or "nothing"]
+    if shot.things:
+        return "\n".join(out)
+    names = names_on(shot)
     more = len(names) - goals.NAMES
     out.append("Names on it, from the top: " + (" | ".join(names[:goals.NAMES]) or "none")
                + (f" | and {more} more" if more > 0 else ""))
@@ -1810,6 +2007,8 @@ def support(a: dict, action: str, shot: mac_actions.Shot) -> float:
         return max(top(a, "target")[1], seen)
     if action == "drag":
         return min(max(top(a, "target")[1], seen), top(a, "drop_target")[1])
+    if action == "slide":  # a bit lower or a bit more: several places are right
+        return one_of(a, "slide")
     if action == "select_text":
         return max(picked_line(a, "select_from", shot)[1], top(a, "target")[1], seen,
                    further_down(a, shot)[1])
@@ -1834,7 +2033,7 @@ def rank(a: dict, shot: mac_actions.Shot, steps: list[str],
     [(action, probability, score)], best first."""
     probs = action_probs(a, ways, shot)
     out = [(act, p, p * support(a, act, shot)) for act, p in probs.items()
-           if (act in ACTIONS or act == SELECT_FILES) and p
+           if (act in ACTIONS or act in STEP_ACTIONS or act in (SELECT_FILES, "slide")) and p
            and not (act == "done" and not steps and p < DONE_FIRST)]
     return sorted(out, key=lambda x: -x[2]) or [("unclear", 0.0, 0.0)]
 
@@ -1865,6 +2064,8 @@ def by_name(a: dict, ways: dict, shot: mac_actions.Shot) -> bool:
         return False  # torn between two ways (a button or a menu command): Jev looks
     T = targets(shot)
     name, c = top(a, "target")
+    if shot.things:  # a small step: each thing there has a name of its own
+        c = one_of(a, "target")
     named = (name in T or name == HERE) and c >= NAME_SURE
     if named and name in T and sum(n.lower() == name.lower() for n in T) > 1:
         named = False  # two things with the same name: which one shows only in the picture
@@ -1885,6 +2086,12 @@ def by_name(a: dict, ways: dict, shot: mac_actions.Shot) -> bool:
         elif not named:
             return False
     return True
+
+
+def one_of(a: dict, question: str) -> float:
+    """How sure it is that one of the things named is meant. The fields of a form can be filled in in
+    any order: then several are right, they share the probability, and each alone looks unsure."""
+    return 1 - (((a.get(question) or {}).get("probabilities") or {}).get("none") or 0.0)
 
 
 def steps_p(a: dict, n: int, exact: bool = False) -> float:
@@ -1927,6 +2134,7 @@ class Pending:
     need: int = MAX_STEPS   # how many steps Jev said the command takes
     action: str = ""        # the step's action, and for a mouse step the thing it acts on (as
     target: str | None = None  # named in the answers): to tell when answers point at it again
+    then: object = None     # how a goal's job goes on after the yes (Brain.in_steps)
 
 
 @dataclass
@@ -2225,9 +2433,18 @@ class Memory:
 
 # ---------------------------------------------------------------- the agent
 
+def settle(seconds: float, why: str) -> None:
+    """Give the screen a moment to change."""
+    with clock.span("pause", why):
+        time.sleep(seconds)
+
+
 class Brain:
     planner: goals.Planner | None = None  # the language model for goals (goals.py); None: commands
     goal: goals.Goal | None = None        # a goal it works on, or that waits for the user
+    spoke: float | None = None            # when the last word ended (voice_loop), until hear() knows
+    acted = 0.0                           # when what was said last led to its first action,
+    pursued = False                       # and whether that was for a goal
 
     def __init__(self, jev: Jev, log: StepLog, env=None, planner: goals.Planner | None = None):
         self.mac = env or mac_actions  # tests pass a stand-in that records actions
@@ -2241,6 +2458,15 @@ class Brain:
         self._after: mac_actions.Shot | None = None  # the look of the last command's check
         self._retries = 0  # steps this command took because a check said no
         self.book = recipes.Book()  # what the user taught it (recipes.py)
+        self.notes = notes.Notes()  # what is known about kinds of work, websites, apps (notes.py)
+        self.cook = book.Book()               # the recipes for goals (book.py),
+        self.atomizer = atomizer.Atomizer(self, GUARDS)  # and what carries them out
+        self.went: tuple[str, list[str]] = ("", [])  # the last job in small steps: where, which steps,
+        self.named: list[str] = []  # what the job under way calls by its name (eyes.named)
+        self.came: tuple[str, str] | None = None  # the app that was in front, and the one that has come up since
+        self.stepped = "", 0.0                # the last step of a goal, and when
+        self.why = ""                         # why it stopped, if it wasn't told to
+        self.trace: tuple[str, list[str]] = ("", [])  # and in full: the page it began on, what came of each
         self.lesson: recipes.Lesson | None = None    # what the user is teaching it now
         self.running: recipes.Running | None = None  # a recipe waiting: for a detail, for a yes,
         #                                              or for help with a step that didn't work
@@ -2263,6 +2489,9 @@ class Brain:
         self.last: dict | None = None         # the last command: said, did, end time
         self.pending: Pending | None = None   # a risky step waiting for "yes"
         self.pointer_placed = False           # the last action left the pointer on something
+        self._front: tuple | None = None      # the app in front at the last small step (near)
+        self.changes: Counter = Counter()     # what changed by itself, where, and how often (meanwhile)
+        self.let_go: dict = {}                # where sliders were let go, and what they were set to then
         self._last_key = None                 # what the last step of a command did (its key)
         self._holds: dict | None = None       # the field a chain clicked already holds words
         self._unsure_sound = False            # what was said last may still make the "not
@@ -2273,12 +2502,14 @@ class Brain:
         """Earlier commands and what was done, newest last (kept by self.memory)."""
         return self.memory.history()
 
+    @clock.timed("look", lambda shot: shot.app)
     def look(self, fresh: bool = False) -> mac_actions.Shot:
         """Screenshot, the text on it, the front app's elements and menus (in parallel).
         `fresh` after an action: the menus are read again, not kept from a look before it (a
         click that selects a file makes File > Move to Trash available)."""
         m = self.mac
-        shot = m.screenshot()
+        with clock.span("picture"):
+            shot = m.screenshot()
         lines = self.workers.submit(m.read_text, shot.full)
         elements = self.workers.submit(self.walk)
         menus = self.workers.submit(lambda: m.menu_items(max_age=0.0) if fresh else m.menu_items())
@@ -2300,6 +2531,7 @@ class Brain:
         els = self.mac.ui_elements(budget=budget, limit=limit)
         return els, time.time() - t < budget and len(els) < limit
 
+    @clock.timed("page")
     def await_opened(self, before: mac_actions.Shot, opened: bool) -> None:
         """After a step that went to a page, before the next look: between two steps of a
         command, and between two commands of a sentence. A look at YouTube 0.3 s after it was
@@ -2310,6 +2542,7 @@ class Brain:
             time.sleep(1.0)
         self.await_page(before, new_tab=opened)  # until its page can be read
 
+    @clock.timed("page")
     def await_page(self, before: mac_actions.Shot, new_tab: bool = False,
                    most: float = PAGE_WAIT) -> None:
         """After a step that goes to a page (sends_page): until the page shows new things, the
@@ -2355,13 +2588,17 @@ class Brain:
             follow: dict | None = None, pending: Pending | None = None,
             continuing: dict | None = None, look: bool = True, details: bool = True,
             also: set | None = None, changed: dict | None = None, now: float | None = None,
-            send: bool = True):
+            send: bool = True, small: dict | None = None, read: bool = False,
+            taken: set = frozenset()):
         """One fan-out request. With look=False the screenshot stays home: what is on screen
         goes by name, and the questions that find a place in the picture are left out. With
         details=False only LOOK_QUESTIONS are asked, and those named in `also` (the rest was
         answered without the picture). `changed` says what looks different since the last step.
         `now`: when the request is sent, if not now (it says how long ago the previous command
-        was). send=False only builds it: returns (state, questions, images), not (answers, state)."""
+        was). send=False only builds it: returns (state, questions, images), not (answers, state).
+        `small`: a small step of a goal's job; what else is known goes into the state, and
+        STEP_ACTIONS are offered, too. `read`: the page is read when the job is done. `taken`: what was
+        done on this same screen already (Ways): it isn't offered there again."""
         first = " (if they asked for several things, the first one)" if listen else ""
         state = {
             "what_the_user_said": said,
@@ -2407,6 +2644,29 @@ class Brain:
         actions = {**{k: v for k, v in ACTIONS.items() if k not in ("done", "unclear")},
                    SELECT_FILES: SEVERAL_FILES,
                    **{k: ACTIONS[k] for k in ("done", "unclear")}} if several else ACTIONS
+        if small is not None:
+            state.update(small)
+            field_ = next((t for t in shot.things if t.cursor and t.kind in eyes.FIELDS), None)
+            into = field_.label if field_ else ""
+            replaces = bool(field_ and field_.holds and eyes.one_line(field_))
+            actions = {**{k: v for k, v in actions.items() if k != "unclear"}, **STEP_ACTIONS,
+                       "scroll": STEP_SCROLL, **(TO_READ if read else {}),
+                       "type_text": TYPE_HERE.format(into) + IN_ITS_PLACE * replaces if into
+                       else TYPE_NOWHERE}
+            behind = [w for w in seen if w.startswith(tuple(
+                f"{a}, " for a in (shot.context or {}).get("other_windows_on_screen", ())))]
+            if behind:
+                actions["open_app"] = STEP_APP.format("; ".join(behind))
+            slides = eyes.slides(shot.things, said)
+            if slides:
+                actions["slide"] = STEP_SLIDE.format(" or ".join(dict.fromkeys(
+                    f"«{t.name}»" + (f" of «{t.group}»" if t.group else "") for t, *_ in slides.values())))
+            front = {t.box for t in shot.things if t.own and t.kind == "tab" and t.state} | {
+                t.box for t in [*shot.things, *shot.beyond] if ("click", t.key) in taken}
+            if ("wait",) in taken:
+                actions.pop("wait")
+            names = {k: v for k, v in names.items()  # each thing by its own name, and not the tab
+                     if k != HERE and not (k in T and T[k].box in front)}  # that is in front already
         # words the user said to delete a few files are enough; a language model's (a goal) aren't
         trash, few = (("move files to the Trash, even one", "") if self.at_work else
                       ("move many files or everything to the Trash at once",
@@ -2482,7 +2742,28 @@ class Brain:
                       f"text in a document, {few}closing "
                       "windows, or answering a save dialog the way the user said."},
         }
-        if self.jev.sees:  # it then looks for that, screen by screen (scroll_until)
+        if small is not None:
+            q["risky"], q["proof"], q["sign_in"] = STEP_RISKY, STEP_PROOF, STEP_SIGN_IN
+            q["weaker"] = STEP_WEAKER
+            if slides:
+                q["slide"] = {"type": "choice", "criteria": {
+                    **{k: would for k, (_, _, would) in slides.items()}, "none": None}, "instructions":
+                    "If the next step sets a slider: which one, and where to? To the number that the "
+                    "user said, if it is listed. Some sliders count in steps of their own, and what "
+                    "they are set to stands beside them: then go by how those words changed after "
+                    "the last step."}
+            ways = {k: v for k, v in (("down", "further down"), ("up", "further up"))
+                    if ("scroll", k) not in taken}
+            if not ways:
+                actions.pop("scroll")
+            q["scroll_direction"] = {"type": "choice", "criteria": {
+                **ways, "none": "the next step doesn't scroll"},
+                "instructions": "If the next step scrolls: which way is what is needed next?"}
+            q["target"]["instructions"] += STEP_FAR * any(t.far for t in T.values())
+            q["action"]["instructions"] = q["action"]["instructions"].replace(
+                "scrolling only when asked to scroll or to see more", "scrolling only when nothing listed "
+                "leads further")
+        elif self.jev.sees:  # it then looks for that, screen by screen (scroll_until)
             q["scroll_to"] = {"type": "noul", "instructions":
                               "If the next step scrolls: does the user say what they want to come "
                               "into view, a thing, a word or a part of the page: 'scroll until you "
@@ -2523,7 +2804,7 @@ class Brain:
                     "Going only by the user's words: is a whole sentence to be selected that they "
                     "name by its place, and which one?"}
         sums = math_forms(said)
-        typed = list(dict.fromkeys(sums + phrases(said)))[:250]
+        typed = list(dict.fromkeys(sums + (phrases if small is None else job_phrases)(said)))[:250]
         if self.written:  # a job of a goal types it (it isn't in the words of the job)
             state["text_to_write"] = self.written[:400]
             typed = [WRITTEN, *typed[:249]]
@@ -2551,6 +2832,8 @@ class Brain:
                                          "Eiffel Tower on Wikipedia' both search 'the Eiffel "
                                          "Tower on Wikipedia', not 'the Eiffel Tower'. "
                                          "For Calculator, a sum written with symbols."}
+            if small is not None and into:
+                q["text"]["instructions"] += f" The cursor is in the field {into}: what belongs there?"
             if self.browsers:  # where a website or search opens, asked along with what it is
                 q["browser"] = {"type": "choice", "criteria": {
                     "default": "the browser in front, else the default browser",
@@ -2568,7 +2851,7 @@ class Brain:
                                               "the next step is choosing a menu command, which "
                                               "one? none if it isn't here."}
         if steps:
-            q["command_done"] = COMMAND_DONE
+            q["command_done"] = (COMMAND_DONE if small is None else JOB_SHOWN if read else JOB_DONE)
         else:
             q["steps_needed"] = {"type": "choice", "criteria": STEP_COUNTS, "instructions":
                                  f"How many separate actions does it take to do what the user "
@@ -2732,7 +3015,8 @@ class Brain:
         if not look:
             state["screen"] = ("not sent this time: the things on the user's screen that have a "
                                "name or text are listed in things_on_screen, top to bottom")
-            state["things_on_screen"] = list(targets(shot))[:ON_SCREEN_LIMIT] or "none readable"
+            state["things_on_screen"] = list(targets(shot))[
+                :ON_SCREEN_LIMIT if small is None else ON_SCREEN_ALL] or "none readable"
             # what to click or select is picked by name in every request: when Jev is sure of
             # it, the step needs no screenshot (a drop target still asks for one)
             drop = {"target_box", "target_visible"} | ({"drop_target"} if self.jev.sees else set())
@@ -3495,7 +3779,8 @@ class Brain:
         elif early:
             t = time.time()
             try:  # (one on a stalled connection would hold the pause for the client's timeouts)
-                a, ms = early.answer.result(EARLY_MAX_S if self.jev.parallel else None)
+                with clock.span("ask", "sent early"):
+                    a, ms = early.answer.result(EARLY_MAX_S if self.jev.parallel else None)
             except Exception as e:  # asked again here
                 if not early.answer.done():
                     print(f"  (no early answer {EARLY_MAX_S:g} s after the pause: asked again)")
@@ -3584,6 +3869,18 @@ class Brain:
     def hear(self, said: str, shot: mac_actions.Shot, final: bool = False) -> bool:
         """At a pause in speech (or typed input). Asks Jev whether it's a finished command and
         acts if so. Returns True when what was said is dealt with."""
+        now, times = time.time(), clock.Tally().go()
+        spoke, self.spoke, self.acted, self.pursued = self.spoke or now, None, 0.0, False
+        with clock.span("said", clean(said)) as span:
+            span.more = {"time": time.strftime("%H:%M:%S"), "waited": round(now - spoke, 3)}
+            clock.lap()  # the time before this isn't the first record's
+            dealt = self._hear(said, shot, final)
+        if self.acted and not self.pursued:  # (a goal sums itself up: finish, rest)
+            print(f"  time: first action {self.acted - spoke:.2f} s after the last word; "
+                  f"{times.stop()}")
+        return dealt
+
+    def _hear(self, said: str, shot: mac_actions.Shot, final: bool) -> bool:
         said = clean(said)
         if not said:
             return final
@@ -3699,8 +3996,10 @@ class Brain:
         recipe it was in. Returns whether that worked."""
         if not pending.steps:  # the command's first step: it starts acting now
             self.sound("acting")
+        self.acted = self.acted or time.time()
         try:
-            result = pending.do()
+            with clock.span("act", pending.action or ""):
+                result = pending.do()
         except (ValueError, RuntimeError, KeyError) as e:
             result = f"failed: {e}"
         else:  # a mouse step's key is (action, point)
@@ -3716,8 +4015,9 @@ class Brain:
         elif pending.finishes or len(pending.steps) + 1 >= pending.need:
             self._remember(pending.command, pending.steps + [pending.desc])
         else:
-            time.sleep(0.15)  # let the screen update
-            ok = self.run(pending.command, continuing=pending.continuing, confirmed=True,
+            settle(0.15, "after an action")
+            ok = pending.then() if pending.then else self.run(
+                pending.command, continuing=pending.continuing, confirmed=True,
                           steps=pending.steps + [pending.desc], done={pending.key},
                           need=pending.need)
         if self.running and not self.pending and not result.startswith("failed"):
@@ -3944,7 +4244,7 @@ class Brain:
         model wrote one for it."""
         g = self.goal if self.at_work else None
         job = g and (g.open or (g.plan[0] if g.plan else None))
-        return job.text if job else ""
+        return job.text if job and not job.typed else ""
 
     @property
     def at_work(self) -> bool:
@@ -3995,16 +4295,22 @@ class Brain:
         """Work on a goal, job by job, until it is reached or waits for the user: for an answer,
         for a yes or, stopped, for "go on". `after`: what a yes just allowed, the rest of the job
         that waited for it. Returns whether the goal is reached."""
-        self.goal = goal
+        self.goal, self.pursued = goal, True
+        if goal.app and self.mac.front_app()[0] != goal.app:  # back to where it was, before something came up
+            self.mac.open_app(goal.app)
+        goal.app, self._front, self.came, self.why, self.stepped = "", None, None, "", ("", 0.0)
         goal.working, goal.resting, goal.ask, goal.turns = True, False, "", 0
+        goal.times.go()
         self._stop.clear()
+        self.jev.patient = NETWORK_S  # a goal doesn't end because one request got lost
         self._overheard = ("", "")
         over, ears = threading.Event(), None
         if self.ears:  # "stop" is heard while it works
             ears = threading.Thread(target=self.ears, args=(over,), daemon=True, name="ears")
             ears.start()
         try:
-            return self._pursue(goal, shot, after)
+            with clock.span("goal", goal.said):
+                return self._pursue(goal, shot, after)
         except KeyboardInterrupt:  # Ctrl-C stops the goal; pressed again, the agent
             return self.rest(goal, "Stopped.")
         except (goals.PlannerError, decide.DecisionError) as e:
@@ -4014,6 +4320,8 @@ class Brain:
             if ears:
                 ears.join(2.0)
             goal.working, goal.since = False, time.time()
+            self.jev.patient = 0.0
+            goal.times.stop()
             self._stop.clear()
             self.last = None  # what is said next is not more of its last job
 
@@ -4024,76 +4332,148 @@ class Brain:
             if self.pending:
                 return self.wants_yes(goal)
             goal.over(goal.open, ok)
+            shot = None
+        about = None if goal.answers or goal.recipe else self.workers.submit(self.about_goal, goal)
         while True:
             if self._stop.is_set():
-                return self.rest(goal, "Stopped.")
+                return self.rest(goal, self.why or "Stopped.")
             if goal.turns >= goals.MOST_JOBS:
                 return self.rest(goal, f"That was {goal.turns} jobs, and it isn't done yet.")
-            if shot is None:
-                if self._to_page:
-                    self.await_opened(*self._to_page)
-                shot = self.look(fresh=True)
+            if goal.plan and goal.plan[0].call and not goal.heard:  # a recipe looks by itself
+                self.by_recipe(goal, shot)
+                if self.pending:
+                    return self.wants_yes(goal)
+                shot = self._after
+                continue
+            if shot is None or self.small_steps(shot.app) and not shot.things:
+                shot = self.look_now()
             if not goal.jobs and shot.app == "Finder":
                 goal.here = str((shot.context or {}).get("window_title") or "")
-            first = None
+            if about:
+                with clock.span("ask", "the memory"):
+                    about = about.result()  # (None: it is there)
+            last, first, ready = goal.jobs[-1] if goal.jobs else None, None, False
             if goal.plan and not goal.heard:  # what comes next is known
-                first, shot = self.go_on(goal, shot)
-            if not first:
+                ready, first, shot = self.go_on(goal, shot)
+                if ready and last and last.read:
+                    goal.saw(*self.told(shot, True, f"The screen after job {last.n}"))
+            elif goal.done and not goal.heard and last and last.worked and self.reached(
+                    goal, shot, goal.done.say):
+                self.finish(goal, goal.done)
+                return True
+            if not ready:
                 shot = self.next_jobs(goal, shot)
                 if self.goal is None:
                     return True
-                if goal.ask:
+                if goal.ask or goal.resting:
                     return False
             if not goal.plan or self._stop.is_set():
                 continue
             job = goal.begin()
-            if first:
+            if ready:
                 self.show(job.command, 30.0)
             goal.turns += 1
             print(f"  job {job.n}: {job.command}")
-            ok = self.carry_out(job, shot, first)
+            with clock.span("job", job.command):
+                ok = self.carry_out(job, shot, first)
             if self.pending:
                 return self.wants_yes(goal)
             if job.known and not ok and NOTHING not in " ".join(goal.did):
                 goal.plan.clear()  # (none of those files there this time is no trouble)
+            tabs = self.atomizer.tabs
+            if ok and not job.call and tabs.front and tabs.front.page:  # (one by a recipe says so itself)
+                tabs.belongs(tabs.front, book.site(tabs.front.page), job.command)
+            goal.tabs = tabs.lines()
             goal.over(job, ok)
             shot = None
 
+    def by_recipe(self, goal: goals.Goal, shot: mac_actions.Shot | None) -> None:
+        """The next job, which is a recipe with its details. One that has to wait for its page goes to the
+        end of the row with all it knows, but before what follows on that same site. Where one fails, the others go on: only what was to follow on
+        that same site is left out, and the language model hears of it."""
+        job = goal.begin()
+        self.show(job.command, 30.0)
+        goal.turns += 1
+        print(f"  job {job.n}: {job.command}")
+        self._after = None
+        with clock.span("job", job.command):
+            ok = self.carry_out(job, shot)
+        if self.pending:
+            return
+        if ok is None:
+            print("  put aside")
+            goal.jobs.pop()
+            goal.turns -= 1
+            goal.plan.insert(next((i for i, j in enumerate(goal.plan) if j.call and j.call.at == job.call.at),
+                                  len(goal.plan)), job)
+            goal.did = []
+            return
+        if not ok and self._stop.is_set():  # it goes on from here, with all it knows
+            goal.jobs.pop()
+            goal.turns -= 1
+            goal.plan.insert(0, job)
+            goal.did = []
+            return
+        goal.over(job, ok)
+        goal.tabs = self.atomizer.tabs.lines()
+        if not ok:
+            left = [j for j in goal.plan if j.call and job.call.at and j.call.at == job.call.at]
+            goal.plan = [j for j in goal.plan if j not in left]
+            goal.news += [f"Not begun, as the job before it on that site failed: «{j.command}»" for j in left]
+
+    def look_now(self) -> mac_actions.Shot:
+        """The screen as a job of a goal left it: by its own words where the next one goes on in small
+        steps (near), anything else as for a command. The job's own last look, if it made one after
+        its last step, but not a picture of where small steps go on: an app that it opened may have
+        been in front already, with its window still to come."""
+        m, shot, self._after = self.mac, self._after, None
+        if self._to_page:
+            shot = self.await_opened(*self._to_page)
+        if not (shot and shot.things) and hasattr(m, "window_nodes"):
+            self.in_front()
+            shot = self.near() if self.small_steps(self._front[0]) else shot
+        return shot if shot and (shot.things or shot.jpeg_b64) else self.look(fresh=True)
+
+    @staticmethod
+    def small_steps(app: str) -> bool:
+        """Whether a job of a goal goes in small steps (in_steps) with this app in front: not in Finder,
+        where files are picked out many at once."""
+        return app != "Finder"
+
     def go_on(self, goal: goals.Goal, shot: mac_actions.Shot
-              ) -> tuple[tuple | None, mac_actions.Shot]:
-        """The answers about the next job of the plan, and the look they go by; None when the one
-        before it didn't come to its result (Job.until), as the decision model sees it: then the
-        language model has a look. Both are asked at the same time. A page may still be on its
-        way, so it looks once more before it says no."""
-        last = goal.jobs[-1] if goal.jobs and goal.talk else None
+              ) -> tuple[bool, tuple | None, mac_actions.Shot]:
+        """Whether the next job of the plan can begin, as the one before it is done; then the answers
+        about it, if they were asked already, and the look they go by. A job in small steps says itself
+        when it is done (in_steps). For work on files and in apps the decision model looks for its
+        result on the screen (Job.until), while the first questions about the next job are out. A page
+        may still be on its way, so it looks once more before it says no."""
+        last = goal.jobs[-1] if goal.jobs and goal.answers else None
+        if not last or not last.until or shot.things:
+            return not last or bool(last.worked), None, shot
         for again in (False, True):
             if again:
-                time.sleep(STILL_COMING)
-                was, shot = shot, self.look(fresh=True)
+                settle(STILL_COMING, "a page on its way")
+                was, shot = shot, self.look_now()
                 if same_view(was, shot):
                     break
-            there = (self.workers.submit(self.holds, last.until, shot) if last and last.until
-                     else None)
+            there = self.workers.submit(self.holds, last.until, shot)
             a, state = self.ask(goal.plan[0].command, shot, [], listen=True, look=False)
             first = a, state, self.jev.last_ms
-            if there is None and last and not last.worked:
-                break
-            if there is None or there.result():
-                if last:
-                    last.worked = True
-                    goal.saw(in_words(shot, "The screen then"), self.picture(shot))
-                return first, shot
+            if there.result():
+                last.worked = True
+                return True, first, shot
             if not last.worked or shot.app not in mac_actions.BROWSERS:
                 break
         if last.worked:
             last.worked = False
             goal.news.append(f"But the screen doesn't show this: {last.until}")
-        return None, shot
+        return False, None, shot
 
     def holds(self, statement: str, shot: mac_actions.Shot, enough: float = HOLDS) -> bool:
         """Whether a statement about the screen is true of it, on a connection of its own."""
         jev = self._early_jev()
         try:
+            self.with_picture(shot)
             state = {**screen_now(shot), "text_on_screen": [t.text for t in shot.lines][:MOST_LINES],
                      "screen": "`screen` is a screenshot of the user's display right now"}
             a = jev.ask(state, {"holds": {"type": "noul", "instructions":
@@ -4107,88 +4487,205 @@ class Brain:
         finally:
             self._early_done(jev, asked=True)
 
-    @staticmethod
-    def picture(shot: mac_actions.Shot) -> Image:
-        """The screen, for the language model."""
-        return Image(*shot.crop(0, 0, 1, 1, goals.PICTURE_PX))
+    def told(self, shot: mac_actions.Shot, whole: bool, when: str = "The screen now"
+             ) -> tuple[str, Image | None]:
+        """The screen for the language model: its words, and a picture, but not of a page that tells
+        enough in words. whole: a job was there to read it, so all the words of the page or the
+        document in front go along, not only those in view."""
+        page, T = shot.app in mac_actions.BROWSERS, []
+        if whole and hasattr(self.mac, "window_nodes") and not shot.drawn:
+            self._front = self.mac.front_app(self._front)
+            T = self.and_seen(shot, eyes.things(self.mac.window_nodes(
+                self._front[1], letters=goals.READ), page, goals.READ))
+            if any(x.drawn for x in T):
+                T = self.further_down(shot, T)
+        if page and len(eyes.words(T or shot.things, goals.PAGE)) >= goals.FEW_WORDS:
+            return in_words(shot, when, T), None
+        self.with_picture(shot)
+        return in_words(shot, when, T), Image(*shot.crop(0, 0, 1, 1, goals.PICTURE_PX))
 
     def next_jobs(self, goal: goals.Goal, shot: mac_actions.Shot) -> mac_actions.Shot:
         """The next jobs (goal.plan), from the language model. Returns the look they go by (a new
         one after a wait). There are none when the goal is reached (self.goal is None), when it
         asked the user something (goal.ask), or when it was told to stop. A goal that its recipe
         reached needs no language model."""
-        if (goal.recipe and not goal.talk and not goal.heard and not goal.plan
+        if (goal.recipe and not goal.answers and not goal.heard and not goal.plan
                 and all(j.worked or j.known for j in goal.jobs) and self.reached(goal, shot)):
             self.finish(goal)
             return shot
-        if goal.plan and goal.talk:
+        if goal.plan and goal.answers:
             goal.news.append("Not done yet: " + "; ".join(f"«{j.command}»" for j in goal.plan) + ".")
+        under_way = {j.command: j.running for j in goal.plan if j.running}  # (it was stopped there)
         goal.plan.clear()  # from here on the language model says what comes next
-        waits = 0
+        since, waited, goal.done, turn = time.time(), 0.0, None, None
         while not self._stop.is_set():
-            told = goal.message(in_words(shot), self.picture(shot))
-            turn = None
-            try:
-                turn = self.ask_planner(goal, waits < goals.MOST_WAITS)
-            finally:
-                if turn is None:
-                    goal.unanswered(told)
+            may_wait = waited < goals.LONGEST
+            told = goal.message(*self.told(shot, bool(goal.jobs and goal.jobs[-1].read)))
+            asks = re.sub(r"\d\d:\d\d\.", "", "".join(p.get("text", "picture") for p in told))
+            if not goal.ways.open("asks", (asks, waited)):  # told the very same, it would answer the same:
+                if turn and turn.status == "done":         # so its word counts, or it is at its wits' end
+                    self.finish(goal, turn)
+                else:
+                    self.rest(goal, "I can't get any further with this.")
+                return shot
+            goal.ways.take("asks", (asks, waited))
+            turn = self.ask_planner(goal, told, may_wait)
             if turn is None:
                 break
             goal.answered(turn)
+            before = {j.command: j.raw for j in goal.jobs if j.call}  # (a job is the same one by its words)
+            for job in turn.jobs:
+                job.call = self.cook.call(before.get(job.command, job.raw))
+                job.command = str(job.call) if job.call else book.in_words(job.raw) or job.command
+                job.running = job.call and under_way.get(job.command)
             self.log.save({"kind": "goal", "said": goal.said, "ms": round(self.planner.last_ms),
-                           "told": "\n\n".join(p["text"] for p in goal.talk[-2]["content"]
-                                               if p["type"] == "text"), "answer": turn.raw, **turn.use,
-                           "decision": f"{turn.status}: " + (turn.question or "; ".join(
-                               j.command for j in turn.jobs))}, shot)
+                           "told": "\n\n".join(p["text"] for p in told if p["type"] == "text"),
+                           "answer": turn.raw, **turn.use, "decision": f"{turn.status}: " + (
+                               turn.question or "; ".join(j.command for j in turn.jobs))}, shot)
             print(f"  [{self.planner.last_ms:.0f} ms, language model] {turn.status}"
                   + (f": {turn.question}" if turn.status == "ask" else "")
-                  + (f" (the last job: {turn.last})" if turn.last != "first" else "")
+                  + (f" (the last job: {turn.last})" if turn.last else "")
                   + (f"\n  found: {turn.found}" if turn.found else "")
-                  + "".join(f"\n  | {row}" for w in goal.search()[:1] for row in w.split("\n")[1:]
-                            if turn.ways))
+                  + "".join(f"\n  | {row}" for w in goal.results() for row in w.split("\n")[1:]
+                            if turn.parts))
+            again = [j for j in goal.plan if not goal.ways.open(goal.stands(j), j.command)]
+            if again:
+                goal.plan = turn.jobs = [j for j in goal.plan if j not in again]
+                goal.news.append("Not begun, as it got stuck before and nothing is different there now: "
+                                 + "; ".join(f"«{j.command}»" for j in again)
+                                 + ". Go about it in another way, or close that part with the reason.")
+                print("  not begun again: " + "; ".join(j.command for j in again))
+                if not goal.plan and turn.status == "next":
+                    continue
+            if turn.jobs:
+                self.workers.submit(self.prepare, turn.jobs)
             if turn.status == "next":
                 self.tell(turn.say or turn.jobs[0].command, 30.0)
-                for job in turn.jobs[1:]:
+                for job in turn.jobs[bool(not turn.say):]:
                     print(f"    then: {job.command}")
                 return shot
             if turn.status == "wait":  # the page is still loading
-                waits += 1
-                if turn.say:
-                    self.tell(turn.say, 30.0)
                 was = shot
-                if not self._stop.wait(goals.LOADING_S):
-                    shot = self.look(fresh=True)
-                goal.news.append("A moment later." + (
+                with clock.span("pause", "a page on its way"):
+                    stopped = self._stop.wait(goals.LOADING_S)
+                if not stopped:
+                    shot = self.look_now()
+                waited = time.time() - since
+                goal.news.append(f"{waited:.0f} s later." + (
                     " Nothing on the screen has changed." if same_view(was, shot) else "") + (
-                    " Go on now with what is there." if waits == goals.MOST_WAITS else ""))
+                    " Go on now with what is there." if waited >= goals.LONGEST else ""))
                 continue
             if turn.status == "ask":
                 goal.ask = turn.question
                 self.sound("waiting")
                 self.tell(turn.question, goals.WAIT_S)
                 return shot
-            left = [w.name for w in goal.ways if not w.result]
-            if left and goal.urged < goals.MOST_WAYS:
+            left = [p.name for p in goal.parts if not p.result]
+            if left and not goal.urged:
                 goal.urged += 1
                 print(f"  not yet: {', '.join(left)}")
-                goal.news.append("You said done, but these ways have no result yet: " + "; ".join(left)
-                                 + ". Give the jobs for the one you are on. If one can't have anything "
-                                 "better, close it with the reason.")
+                goal.news.append("You said done, but these parts have no result yet: " + "; ".join(left)
+                                 + ". Give the jobs for them. One that is over gets its result, one that "
+                                 "leads nowhere the reason.")
                 continue
-            if self.reached(goal, shot):
-                self.finish(goal, turn)
+            if goal.plan or self.reached(goal, shot, turn.say):  # (first what brings it to the front)
+                if not goal.plan:
+                    self.finish(goal, turn)
                 return shot
         return shot
 
-    def ask_planner(self, goal: goals.Goal, may_wait: bool) -> goals.Turn | None:
+    def look_up(self, what: list[tuple[str, str]]) -> list[str]:
+        """Where in the memory it stands, for each of these things to do: how to do it (looked for in
+        the folder "goals" or "skills"), or which kind of website it needs ("websites"). One request
+        for all of them, on a connection of its own."""
+        jev, q = self._early_jev(), {}
+        for n, (said, folder) in enumerate(what):
+            q.update(self.notes.questions(said, str(n), folder, deep=folder != "websites"))
+        try:
+            a = jev.ask({"what_to_do": list(dict.fromkeys(said for said, _ in what))}, q) if q else {}
+            return [self.notes.found(a, str(n), folder) for n, (_, folder) in enumerate(what)]
+        except decide.DecisionError:
+            return [""] * len(what)  # it goes without
+        finally:
+            self._early_done(jev, asked=True)
+
+    def about_goal(self, goal: goals.Goal) -> None:
+        """What the memory has for a new goal, for the language model: how such work is best gone about,
+        and the sites that are known of the kind it needs. In the background, while it looks at the
+        screen."""
+        goal.kind, goal.how_path = self.look_up([(goal.said, "websites"), (goal.said, "goals")])
+        goal.known = self.notes.sites(goal.kind) if goal.kind else []
+        goal.calls = self.cook.names(goal.kind)
+        goal.how = self.notes.says(goal.how_path)
+
+    def prepare(self, jobs: list[goals.Job]) -> None:
+        """Look up what helps with the jobs ahead, while the first of them begins."""
+        for job, path in zip(jobs, self.look_up([(j.command, "skills") for j in jobs])):
+            job.knows += self.notes.says(path)
+
+    def known_here(self, shot: mac_actions.Shot) -> list[str]:
+        """What the memory says about the site and the app in front, and how jobs went there before."""
+        site = self.notes.about(shot.page)
+        of = ([site] if site else []) + self.notes.of_app(shot.app)
+        return [s for n in of for s in n.says] + [str(b) for n in of for b in n.before[:notes.MOST_BEFORE]]
+
+    def learn_from(self, goal: goals.Goal) -> None:
+        """Keep what a goal showed about websites and apps, once it is reached: which sites were of use,
+        and how the jobs went there that were done. In the background."""
+        jev, folder = self._early_jev(), goal.kind or "websites/other"
+
+        def part_at(page: str) -> goals.Part | None:
+            return next((p for p in goal.parts if p.site and notes.bare(page).startswith(
+                notes.bare(p.site).split("/")[0])), None)
+        try:
+            for p in goal.parts:
+                if p.site and p.good:  # why another one gave nothing can be about this goal alone
+                    note = self.notes.own(folder, notes.called(p.name, p.site), p.site)
+                    note.trouble = ""
+                    self.notes.save(note)
+            for job in goal.jobs:
+                p = part_at(job.page)
+                if not job.worked or len(job.went) < 2 or not job.page or p and not p.good or job.call and not any(
+                        s.startswith("other: ") for s in job.went):
+                    continue
+                if job.call or "://" in job.page:  # the language model writes it down as a recipe (book.py), or
+                    page, steps = (job.call.at or job.page, job.went) if job.call else job.trace or ("", [])
+                    try:  # adds to the one it went by what that had no option for
+                        path = self.cook.learn(self.planner, job.command, page or job.page, steps, folder,
+                                               job.call.recipe if job.call else None)
+                    except goals.PlannerError as e:
+                        print(f"  not written down: {e}")
+                        continue
+                    print(f"  {('added to' if job.call else 'a new recipe:') + ' ' + path if path else 'nothing to keep from'} "
+                          f"«{job.command[:60]}»")
+                else:
+                    note = self.notes.own("apps", job.page, app=job.page)
+                    print(f"  noted: {self.notes.learn(jev, note, job.command, job.went, job_phrases).job}")
+        except (decide.DecisionError, goals.PlannerError, OSError, KeyError, ValueError, TypeError) as e:
+            print(f"  not noted: {e}")
+        finally:
+            self._early_done(jev, asked=True)
+
+    def note_wall(self, goal: goals.Goal, page: str) -> None:
+        """A site that lets nobody go on without an account: that holds for the next goal, too, whether
+        this one is reached or not."""
+        host = notes.bare(page).split("/")[0]
+        p = next((p for p in goal.parts if p.site and host.endswith(notes.bare(p.site).split("/")[0])), None)
+        if p:
+            note = self.notes.own(goal.kind or "websites/other", notes.called(p.name, p.site), p.site)
+            note.trouble = "it asked for an account"
+            self.notes.save(note)
+
+    @clock.timed("plan", lambda turn: turn.status if turn else "stopped")
+    def ask_planner(self, goal: goals.Goal, told: list[dict], may_wait: bool) -> goals.Turn | None:
         """The language model's answer; None when the user said to stop, which doesn't wait for
         it."""
         answer: Future = Future()
 
         def ask() -> None:
             try:
-                answer.set_result(self.planner.next(goal, may_wait))
+                answer.set_result(self.planner.next(told, not goal.answers, bool(goal.true_when),
+                                                    may_wait, self._stop.is_set))
             except BaseException as e:
                 answer.set_exception(e)
         threading.Thread(target=ask, daemon=True, name="planner").start()
@@ -4219,18 +4716,405 @@ class Brain:
         m.press_keys("return")
         return f"Typed {what!r} into a new tab and pressed Return."
 
-    def carry_out(self, job: goals.Job, shot: mac_actions.Shot, first: tuple | None = None) -> bool:
-        """A job of a goal, as if the user had said it: by a saved recipe if one does it, else as
-        the commands in it. first: the answers about it, if they are there (go_on). Returns
-        whether it was done."""
-        a, state, ms = first or (*self.ask(job.command, shot, [], listen=True, look=False),
-                                 self.jev.last_ms)
+    def ask_first(self, command: str, what: str, steps: list[str], do, then) -> None:
+        """An option of a recipe that the person has to say yes to."""
+        self.pending = Pending(command, what, do, time.time(), steps, None, ("option", what),
+                               action="click", then=then)
+        self.sound("waiting")
+
+    def carry_out(self, job: goals.Job, shot: mac_actions.Shot | None, first: tuple | None = None
+                  ) -> bool | None:
+        """A job of a goal: in small steps where that goes (small_steps), else as if the user had said
+        it, by a saved recipe if one does it, or as the commands in it. first: the answers about it, if
+        they are there (go_on). Returns whether it was done."""
+        if job.call:
+            return self.atomizer.run(job, shot, more=[j.command for j in self.goal.plan if j.call and (
+                j.call.at != job.call.at)])
+        small = bool(shot.things)
+        if not small:
+            a, state, ms = first or (*self.ask(job.command, shot, [], listen=True, look=False),
+                                     self.jev.last_ms)
+            small = top(a, "action")[0] in ("go_to_website", "web_search") and hasattr(
+                self.mac, "window_nodes")  # it goes on there
+        if small:
+            done = self.in_steps(job.command, shot, knows=job.knows, read=job.read)
+            job.page, job.went = self.went
+            job.trace = self.trace
+            return done
         found, _ = self.book.found(a.get("recipe"))
         run = self.started(found, job.command) if found and found is not self.goal.recipe else None
         if run:
             return self.follow(run, shot)
         commands = self.commands_in(a, job.command)
         return self.run_all(commands, shot, (a, state, ms) if len(commands) == 1 else None)
+
+    def in_front(self) -> tuple[str, int | None]:
+        """The app in front now. If it is another one than at the last look, near() finds out why."""
+        was, self._front = self._front, self.mac.front_app(self._front)
+        if self.at_work and was and was[1] != self._front[1]:
+            self.came = self.came or (was[0], self._front[0])
+        return self._front
+
+    def by_itself(self, shot: mac_actions.Shot) -> None:
+        """Another app has come up while it works on a goal. Either a step has brought it, or it came by itself, such as
+        a call: that wants the person, so it touches nothing and waits for "go on"."""
+        (was, now), self.came = self.came, None
+        if now == self.goal.app or was == now:
+            return
+        step, at = self.stepped
+        a = self.jev.ask({"the_job": self.goal.open.command if self.goal.open else self.goal.said,
+                          "the_last_step": f"{step}, {time.time() - at:.0f} s before" if step else "nothing yet",
+                          "app_before": was, "app_in_front_now": now, "what_it_shows": [
+                              f"{t.label[:60]} ({t.kind})" for t in shot.things[:30]] if shot.app == now else "not known"},
+                         {"came": goals.CAME})
+        if decide.choice(a, "came")[0] == goals.ITSELF:
+            print(f"  {now} has come to the front by itself")
+            self.goal.app, self.why = was, f"{now} came to the front, so I stopped."
+            self._stop.set()
+
+    @clock.timed("look", lambda shot: home_page(shot.page) if shot.page else shot.app)
+    def near(self, beyond: list | None = None, quick: bool = False) -> mac_actions.Shot:
+        """A look for a small step: what the window in front holds, with exact names, as macOS
+        tells it (eyes.py), also further down or up. Three to ten times as fast as a picture and the
+        text read from it; the picture is only taken when the decision model has to see it
+        (with_picture). beyond: what isn't in view, if it is known from the look before.
+        quick: only the things themselves, for a recipe (atomizer.py): it needs neither the menus nor
+        what the app says about itself.
+        Names come first, as they are exact. Where they don't come in time, it reads the words from a
+        picture (by_picture): shot.drawn."""
+        m = self.mac
+        shot = m.no_shot()
+        shot.app, pid = self.in_front()
+        shot.pid, page = pid or 0, shot.app in mac_actions.BROWSERS
+        for _ in range(UNREADABLE):
+            with clock.span("look", "the window's parts"):
+                nodes = m.window_nodes(pid, beyond=beyond is None, budget=LOOK_S, **(
+                    {"named": self.named} if self.named and page and beyond is None else {}))
+            T, unknown = eyes.things(nodes, page), getattr(nodes, "unknown", ())
+            if unknown:
+                T += self.by_picture(shot, T, unknown)
+            shot.things, shot.page = [t for t in T if not t.far], eyes.address(nodes) if page else ""
+            shot.beyond = [t for t in T if t.far] if beyond is None else beyond
+            if shot.things:
+                break
+            settle(goals.SETTLE, "a busy app")  # it doesn't answer
+        for t in shot.things:
+            if t.slide and self.let_go.get(t.key):
+                t.slide = eyes.by_moves(t.slide, self.let_go[t.key])
+        if self.changes:
+            for t in shot.things:
+                t.restless = self.changes[home_page(shot.page), t.place] > 1
+        self.atomizer.tabs.told(shot)
+        if self.came:
+            self.by_itself(shot)
+        at = next((t for t in shot.things if t.cursor), None)
+        with clock.span("look", "the focus"):
+            shot.focus = (f"a text field ({at.label}): typed text goes there" if at else
+                          "" if quick else m.focused_field())
+        shot.elements = [mac_actions.Element(t.kind, t.label, *t.box, state=t.state, at=t.at)
+                         for t in shot.things if t.kind not in eyes.WORDS and not t.covered]
+        shot.lines = [mac_actions.TextLine(t.name, *t.box) for t in shot.things
+                      if t.kind in eyes.WORDS and not t.covered]
+        if quick:
+            front = next((t.name for t in shot.things if t.kind == "tab" and t.own and t.state), "")
+            shot.context, shot.cut = {"window_title": front}, 120
+            return shot
+        with clock.span("look", "the menus"):
+            shot.menus = [i for i in m.menu_items(MENUS_S if page else 0.0, pid)  # (an app's change
+                          if getattr(i, "enabled", True)]                         # with each step)
+        with clock.span("look", "the window's title and dialogs"):
+            shot.context, shot.cut = m.app_context(pid), 120
+        shot.window = (shot.context or {}).pop("window_frame", None)
+        return shot
+
+    def by_picture(self, shot: mac_actions.Shot, T: list, unknown: tuple) -> list[eyes.Thing]:
+        """What stands in these parts of the window, which didn't tell in time what is in them: the words,
+        read from a picture on this Mac. A person sees a page long before it has told all its names, and
+        some apps never tell them."""
+        self.with_picture(shot)
+        with clock.span("picture", "its words"):
+            lines = self.mac.read_text(shot.full)
+        own = [t.box for t in T if t.own]
+        named = [t.box for t in T if not t.far and t.kind not in ("heading", "item", "tab")]
+        shot.drawn = tuple(unknown)
+        shot.letters = [
+            eyes.Thing(x.text, "text", "", (x.left, x.top, x.right, x.bottom), full=x.text, drawn=True)
+            for x in lines if x.sure >= LEGIBLE and any(_inside(b, *x.center) for b in unknown)
+            and not any(_inside(b, *x.center) for b in own)]
+        return [t for t in shot.letters if not any(_inside(b, *t.spot) for b in named)]
+
+    def and_seen(self, shot: mac_actions.Shot, T: list[eyes.Thing]) -> list[eyes.Thing]:
+        """What a page tells, and beside it what only a person sees there: words with a number that are in the picture
+        and in none of the names at that place, each next to what is nearest. Some pages keep their prices back that
+        way."""
+        area = max((t.part for t in T if t.part and not t.own), key=_area, default=None)
+        near = [t for t in T if not t.own and not t.far and not t.covered]
+        if not area or not near:
+            return T
+        self.with_picture(shot)
+        with clock.span("picture", "its words"):
+            lines = self.mac.read_text(shot.full)
+        out = list(T)
+
+        def away(box: tuple, t: eyes.Thing) -> float:
+            across = max(0.0, box[0] - t.box[2], t.box[0] - box[2]) * shot.bounds[2]
+            return math.hypot(across, max(0.0, box[1] - t.box[3], t.box[1] - box[3]) * shot.bounds[3])
+        for x in lines:
+            box = x.left, x.top, x.right, x.bottom
+            if x.sure < LEGIBLE or not _inside(area, *x.center):
+                continue
+            told = " ".join(f"{t.full or t.name} {t.holds} {t.beside}" for t in near if not away(box, t)).lower()
+            if any(NUMBER.fullmatch(w) and w.lower() not in told for w in (w.strip("()[]|·•,;") for w in x.text.split())):
+                by = min(near, key=lambda t: (away(box, t), _area(t.box)))
+                at = next(n for n, t in enumerate(out) if t is by)
+                out.insert(at + (by.box[1] < box[3]), eyes.Thing(
+                    x.text, "text", by.group, box, full=x.text, drawn=True, part=by.part))
+        return out
+
+    def further_down(self, shot: mac_actions.Shot, T: list[eyes.Thing]) -> list[eyes.Thing]:
+        """A page that is read and keeps some of its words back (and_seen): so far they are known only for what is in
+        view. A person would look at the next offers of the list, too, and so does this; then it scrolls back."""
+        l, t, r, b = max((t.part for t in T if t.part and not t.own), key=_area)
+        out, gone, last = list(T), 0.0, shot
+        for _ in range(goals.VIEWS - 1):
+            down = goals.SCROLL * (b - t)
+            self.mac.scroll_by(last, (l + r) / 2, (t + b) / 2, 0.0, down)
+            settle(goals.GLIDES, "after scrolling")
+            now = self.near(quick=True, beyond=[])
+            if eyes.same(last.things, now.things):
+                break
+            gone, last = gone + down, now
+            for n, x in enumerate(seen := self.and_seen(now, now.things)):
+                if not x.drawn or not n:
+                    continue
+                by = next((y for y in reversed(seen[:n]) if not y.drawn), None)
+                at = by and next((i for i, y in enumerate(out) if y.el is not None and y.el == by.el or (
+                    y.key == by.key and y.far)), None)
+                if at is not None:
+                    there = at + 1
+                    while there < len(out) and out[there].drawn:
+                        there += 1
+                    if all(y.key[0] != x.key[0] for y in out[at + 1:there]):
+                        out.insert(there, x)
+        if gone:
+            self.mac.scroll_by(last, (l + r) / 2, (t + b) / 2, 0.0, -gone)
+        return out
+
+    def told_apart(self, shot: mac_actions.Shot, hits: list[eyes.Thing]) -> list[str]:
+        """What to call things that one is picked from. Where several have the very same name, such as a city and its
+        three airports, a person tells them apart by what stands in each: so do we, from a picture."""
+        labels = [t.label[:120] for t in hits]
+        out = list(labels)
+        if len(set(out)) < len(out) and not any(t.far for t in hits):
+            self.with_picture(shot)
+            with clock.span("picture", "its words"):
+                lines = self.mac.read_text(shot.full)
+            for i, t in enumerate(hits):
+                more = [x.text for x in lines if x.sure >= LEGIBLE and _inside(t.box, *x.center)
+                        and x.text.lower() not in labels[i].lower()] if labels.count(labels[i]) > 1 else []
+                out[i] += f": {', '.join(more)[:80]}" if more else ""
+        return [x if out.count(x) == 1 else f"{x} ({out[:i + 1].count(x)} of {out.count(x)} with this name)"
+                for i, x in enumerate(out)]
+
+    def meanwhile(self, shot: mac_actions.Shot, ask) -> tuple:
+        """Asks the model, and looks again while it answers: the answers, and that look. Nothing is done in
+        between, so what is different then has changed by itself. Once, that may be something late. What
+        does it twice is restless, such as a counter that runs or a banner: it is no part of the state
+        that a job is in, and nothing that a step has brought."""
+        out = self.workers.submit(ask)
+        now = self.near(beyond=shot.beyond, quick=True)
+        with clock.span("ask", "the rest of the wait for it"):
+            answers = out.result()
+        if now.page == shot.page:
+            was = {t.place: (t.name, t.holds) for t in shot.things}
+            for t in now.things:
+                if was.get(t.place, (t.name, t.holds)) != (t.name, t.holds):
+                    self.changes[home_page(now.page), t.place] += 1
+        return answers, now
+
+    def with_picture(self, shot: mac_actions.Shot) -> None:
+        """The picture for a look that has none yet."""
+        if not shot.jpeg_b64:
+            with clock.span("picture"):
+                s = self.mac.screenshot()
+            shot.full, shot.jpeg_b64, shot.width, shot.height = (s.full, s.jpeg_b64, s.width,
+                                                                 s.height)
+
+    def in_steps(self, said: str, shot: mac_actions.Shot | None = None,
+                 steps: list[str] | None = None, knows: list[str] | None = None,
+                 read: bool = False, most: int = 0, ways: Ways | None = None, not_now: frozenset = frozenset()) -> bool:
+        """A job of a goal, such as "fill in the sign-up form and send it: Maria Lopez, the evening
+        course, from March 1". The decision model picks every small step of it
+        from what is there and from what the steps before it did, also to wait, that it is done, or
+        that nothing here leads further. The code only looks, does what was picked and notes what
+        came of it. knows: what the memory says about such a job; what it says about the site and the
+        app in front comes by itself. read: it is to be read when it is done, so what it leads to has to be
+        there. most: it stops once so many steps are done, for a recipe that goes on from there. ways: the
+        steps that were taken from each screen of this job already: none is taken twice from the same one. not_now:
+        steps that belong to an option of the recipe which has to wait for something.
+        Returns whether it is done; else goal.did says how far it came."""
+        steps = list(steps or [])
+        self.named = eyes.named(said)  # (what it calls by name is looked up on the whole page at each look)
+        shot = shot if shot and shot.things else self.near()
+        self._to_page = self._after = None
+        self.pointer_placed = False  # (nobody says 'here': each thing goes by its own name)
+        self._retries, waiting, ended, went, left = 0, 0.0, "", [], None
+        stood, got_on = set(), time.time()
+        self.let_go, ways = {}, ways if ways is not None else Steps()
+        self.memory.begin(said, shot)
+        places = Counter({shot.page: 0})  # where its steps were made
+
+        def view(shot: mac_actions.Shot) -> tuple:
+            return shot.page.split("#")[0] or shot.app, {
+                t.key for t in shot.things if not t.own and not t.restless}
+        while not ended and not (most and len(steps) >= most):
+            began = time.time()
+            if shot.job != said:
+                shot.job, shot._targets = said, None
+            now = shot.page, eyes.stands(shot.things)
+            if now not in stood:
+                stood.add(now)
+                got_on = time.time()
+            if self._stop.is_set() or time.time() - got_on > goals.NOTHING_S:
+                ended = "stopped" if self._stop.is_set() else "stuck"
+                break
+            screen = eyes.state(shot.things)
+            ways.at(screen)
+            ways.sights.look(*view(shot))
+            taken = ways.of(screen) | ways.sights.of(view(shot)[0]) | ways.lost(address(shot.page)) | not_now
+            known = [*(knows or []), *self.known_here(shot)]
+            here = {"steps_already_done_for_this_command": [
+                        f"{i}. {s}" for i, s in enumerate(steps, 1)][-goals.STEPS_TOLD:] or "none yet",
+                    "what_stands_in_the_fields": eyes.fields([*shot.things, *shot.beyond])
+                    or "no fields here",
+                    **({"lies_over_the_page": f"{on}. Nothing else on the page can be clicked until it is closed"}
+                       if (on := eyes.over_page(shot.things)) else {}),
+                    "still_loading": eyes.loading(shot.things), "today": time.strftime(
+                        "%A, %B %-d, %Y"), **({"what_is_known": known} if known else {}),
+                    **({"text_to_write": "all of it is typed and stands there"}
+                       if self.goal and self.goal.open and self.goal.open.typed else {})}
+            (a, state), _ = self.meanwhile(shot, lambda: self.ask(
+                said, shot, steps, look=False, small=here, read=read, taken=taken))
+            ms = self.jev.last_ms
+            looked = self.must_look(a, said, steps, shot, None, set(), MAX_STEPS)
+            if looked:
+                self.with_picture(shot)
+                seen, state = self.ask(said, shot, steps, details=False, also=details_for(a),
+                                       small=here, read=read, taken=taken)
+                a, ms = {**a, **seen}, ms + self.jev.last_ms
+            ranked = rank(a, shot, steps, {})
+            action, conf, _ = ranked[0]
+            done = decide.noul(a, "command_done") if steps else 0.0
+            record = {"kind": "small step", "said": said, "step": len(steps) + 1, "ms": round(ms),
+                      "looked": looked, "action": action, "confidence": conf, "command_done": done,
+                      "state": state, "answers": a}
+            desc, result, marks, key = action, "", {}, None
+            if decide.noul(a, "proof") >= PROOF:
+                ended = NEEDS_PERSON
+            elif decide.noul(a, "sign_in") >= SIGN_IN:
+                ended = NEEDS_SIGN_IN
+            elif done >= DONE or action == "done":
+                ended = "done"
+            elif action in ("stuck", "unclear") or conf < NOT_SURE:
+                ended = "stuck"
+            elif action != "wait":
+                action, do, key, marks, desc = self.choose(ranked, a, said, steps, shot, None,
+                                                           taken, MAX_STEPS)
+                if action == "wait":  # (what was picked can't be done, and this is next in the row)
+                    pass
+                elif isinstance(do, str):
+                    ended = "done" if do == "done" and done >= goals.TRUE else "stuck"
+                elif decide.noul(a, "risky") >= RISKY_STEP or decide.noul(a, "weaker") >= WEAKER:
+                    self.pending = Pending(said, desc, do, time.time(), list(steps), None, key,
+                                           action=action, then=lambda: self.in_steps(
+                                               said, None, steps + [desc], knows, read))
+                    self.sound("waiting")
+                    ended = "waits for a yes"
+            if action == "wait" and not ended:
+                desc = f"waited {time.time() - waiting:.0f} s" if waiting else "waited a moment"
+                if waiting and time.time() - waiting > goals.LONGEST:
+                    ended = "stuck"
+                else:
+                    settle(goals.MOMENT, "a wait it picked")
+            print(f"  [{ms:.0f} ms{', with the picture' if looked else ''}] "
+                  f"{ended or desc} ({max(conf, done) if ended == 'done' else conf:.2f})")
+            if ended:
+                self.log.save({**record, "did": desc, "result": ended}, shot, marks)
+                break
+            way = self.way(action, key, marks, shot)
+            on = marks.get("on") or next((t for t in [*shot.things, *shot.beyond] if way == (action, t.key)), None)
+            if action != "wait":
+                if action == "scroll":  # it leads to something that wasn't seen yet, or it isn't offered
+                    ways.sights.take(view(shot)[0], way)
+                else:
+                    ways.take(screen, way)
+                if not (on and on.own):
+                    places[shot.page] += 1
+                try:
+                    result = self.do_step(do, key)
+                    self.memory.did(said, action, desc, marks.get("point"), shot, result,
+                                    marks.get("words", ""))
+                except (ValueError, RuntimeError, KeyError) as e:
+                    result = f"failed: {e}"
+                settle(goals.SETTLE, "after an action")
+            self.log.save({**record, "did": desc, "result": result}, shot, marks)
+            before, what = shot, eyes.NOTHING
+            for pause in (0, *(goals.LATER if action != "wait" else ())):  # some take a moment
+                if pause:
+                    settle(pause, "nothing changed yet")
+                shot = self.near(before.beyond if action == "type_text" else None)
+                what = eyes.came(*eyes.alike(before, shot, beyond=True), *(
+                    (s.context or {}).get("window_title", "") for s in (before, shot)),
+                    typed=(marks.get("words") or " ") if action == "type_text" else "")
+                if not what.endswith((eyes.NOTHING, eyes.YET)):
+                    break
+            while (action == "scroll" and what != eyes.NOTHING and not result.startswith("failed")
+                   and not self._stop.is_set() and not ways.sights.look(*view(shot), way)):
+                self.do_step(do, key)  # nothing but what it has seen already: on, as far as the page goes
+                settle(goals.GLIDES, "after scrolling")
+                last, shot = shot, self.near()
+                if eyes.same(last.things, shot.things):
+                    break
+            left = (address(before.page), way) if action != "wait" and before.page else left
+            if left and shot.page:  # (a new tab has no address yet)
+                ways.went(*left, address(shot.page))
+                left = None
+            self.memory.saw(shot)
+            if action == "slide":
+                self.measure(shot, on, marks["drag"])
+            if action != "wait" and what != eyes.NOTHING:
+                went.append(self.in_short(action, desc, on, marks.get("words", ""), before, went))
+            if result.startswith("failed"):
+                what = result
+            if key == ("type_text", WRITTEN) and what != eyes.NOTHING and self.goal.open:
+                self.goal.open.typed = True
+            if action == "wait" and waiting:  # one wait, told as one
+                steps.pop()
+            waiting = (waiting or began) if action == "wait" and what == eyes.NOTHING else 0.0
+            steps.append(f"{desc}: {what}")
+            print(f"    -> {what}")
+        # the next job starts from this look
+        # (a new tab can be without an address still: what was done was done where its steps were)
+        place = max(reversed(places), key=places.get) or next((p for p in places if p), "")
+        self._after, self.went = shot, (shot.page or shot.app in mac_actions.BROWSERS and place or shot.app, went)
+        self.trace = place, steps
+        self.named = []
+        self._remember(said, steps)
+        if self.at_work and ended == NEEDS_SIGN_IN:
+            self.workers.submit(self.note_wall, self.goal, shot.page)
+        if self.at_work and ended and ended != "done":  # what wasn't tried must not be told as not working
+            self.goal.did.append("nothing was tried yet" if ended == "stuck" and not steps else ended)
+        return ended == "done"
+
+    @staticmethod
+    def in_short(action: str, desc: str, on: eyes.Thing | None, words: str,
+                 shot: mac_actions.Shot, went: list[str]) -> str:
+        """A small step for the memory: what it was done to, by its name alone. went: those before."""
+        into = next((t.short for t in shot.things if t.cursor), "")
+        if action == "type_text" and words:
+            return f"type «{words}»" + (f" into {into}" if into else "") + (
+                ", the cursor was there already" if into and into not in "".join(went[-1:]) else "")
+        return f"{desc.split()[0]} {on.short}" if on and action != "slide" else desc
 
     def wants_yes(self, goal: goals.Goal) -> bool:
         """A job came to a step that can't be taken back: the goal waits for the user's yes (hear),
@@ -4247,22 +5131,32 @@ class Brain:
             goal.over(goal.open, False)
         goal.resting = True
         self.tell(f"{why} Say “go on” to go on.", 12.0)
+        print(f"  time so far: {goal.times.stop()}")
         return False
 
-    def reached(self, goal: goals.Goal, shot: mac_actions.Shot) -> bool:
+    def reached(self, goal: goals.Goal, shot: mac_actions.Shot, say: str = "") -> bool:
         """Whether the screen shows what should be true once the goal is reached, as the decision
-        model sees it. If not, the language model hears what is missing; after DOUBTS times its
-        word counts, and the user hears it (finish)."""
-        goal.unmet = goals.unmet(self.jev, goal, {
+        model sees it, and nothing else than what the user is about to hear (say). If not, the
+        language model hears what is missing. If it says the same again, its word counts, and the user
+        hears of it (finish)."""
+        self.with_picture(shot)
+        goal.unmet, other = goals.unmet(self.jev, goal, {
             **screen_now(shot), "screen": "`screen` is a screenshot of the user's display right now"},
-            {"screen": Image(shot.jpeg_b64, shot.width, shot.height)})
-        self.log.save({"kind": "goal", "said": goal.said, "ms": round(self.jev.last_ms),
-                       "true_when": goal.true_when, "decision": "not yet" if goal.unmet else "reached",
-                       "unmet": goal.unmet}, shot)
-        if not goal.unmet or goal.doubts >= goals.DOUBTS:
+            {"screen": Image(shot.jpeg_b64, shot.width, shot.height)}, "" if goal.compared else say)
+        self.log.save({"kind": "goal", "said": goal.said, "ms": round(self.jev.last_ms), "say": say,
+                       "true_when": goal.true_when, "unmet": goal.unmet, "decision": "says otherwise"
+                       if other else "not yet" if goal.unmet else "reached"}, shot)
+        if other:
+            print(f"  the screen shows something else than «{say}»")
+            goal.compared = True
+            goal.news.append(f"The screen shows something else for it than your `say`, «{say}»: another "
+                             "price, rating, name, date or number. What stands on the page in front "
+                             "counts, not the list before it. Say done again with a `say` that is right, "
+                             "or give the next job, if another one is the better one now.")
+            return False
+        if not goal.unmet:
             return True
         print("  not yet: " + "; ".join(goal.unmet))
-        goal.doubts += 1
         goal.news.append("A look at the screen doesn't show this: " + "; ".join(goal.unmet)
                          + ". If something is left to do for that, give the job: a part that is left "
                          "out isn't done. If the screen does show it, only not in these words, say "
@@ -4274,6 +5168,7 @@ class Brain:
         the decision model to do alone the next time. turn: the language model's last word, None
         if the recipe did it all."""
         self.goal = None
+        self.workers.submit(self.learn_from, goal)
         words = (turn.say if turn else "") or "Done."
         kept = None
         if goal.unmet:
@@ -4282,17 +5177,18 @@ class Brain:
             self.book.count(goal.recipe, True)
         elif turn.keep:
             kept = self.keep(goal, turn)
-        self.tell(words + (" I'll know how next time." if kept else ""), 30.0 if goal.ways else 12.0)
+        self.tell(words + (" I'll know how next time." if kept else ""), 30.0 if goal.parts else 12.0)
         if kept:
             print(f"  learned: {kept.title}")
         print(f"  goal reached: {len(goal.jobs)} jobs, {time.time() - goal.begun:.0f} s"
               + (f", US${goal.cost:.4f} for the language model" if goal.cost else ""))
+        print(f"  time: {goal.times.stop()}")
 
     def keep(self, goal: goals.Goal, turn: goals.Turn) -> recipes.Recipe | None:
         """Save how a goal was reached as a recipe under the user's own words for it: the jobs the
         language model says would reach it again (turn.keep, after turn.first), with blanks for
         turn.details. A job that only worked in parts gets a recipe of its own."""
-        if goal.ways:  # another day the offers are others, and have to be compared again
+        if goal.parts:  # another day they are others: other offers, other receipts
             return None
         steps, parts = goal.steps(turn.keep)
         if not steps or any(j.text for j in goal.jobs if j.worked):  # a text written for today
@@ -4483,7 +5379,7 @@ class Brain:
                             ok = False
                             break
                         continue
-                    time.sleep(0.15)
+                    settle(0.15, "after an action")
                     before, shot = shot, self.look(fresh=True)
                     self.memory.saw(shot)
                     changed = changes(before, shot)
@@ -4634,7 +5530,7 @@ class Brain:
             if self._to_page:
                 self.await_opened(*self._to_page)
             else:
-                time.sleep(0.15)
+                settle(0.15, "after an action")
             before, shot = shot, self.look(fresh=True)
             self.memory.saw(shot)
             changed = changes(before, shot)
@@ -4667,7 +5563,7 @@ class Brain:
             if self._to_page:
                 self.await_opened(*self._to_page)
             else:
-                time.sleep(0.3)  # a window or a menu takes a moment to come or go
+                settle(0.3, "a window or menu to come or go")
                 t = targets(before).get(desc.removeprefix("click "))
                 coming = bool(t) and t.kind == "button" and before.app in mac_actions.BROWSERS
             shot = self.look(fresh=True)
@@ -4809,12 +5705,20 @@ class Brain:
         selected, and a paste would bring what was copied before."""
         copies = getattr(self.mac, "copies", None) if key in ON_SELECTION else None
         before = copies() if copies else None
-        result = do()
-        end = time.time() + COPIED_S
-        while copies and copies() == before:
-            if time.time() > end:
-                return "failed: nothing was copied"
-            time.sleep(0.02)
+        if self.at_work:  # nothing is done to an app that has just come up
+            if self._front and self.in_front() and self.came:
+                raise RuntimeError(f"{self.came[1]} has come to the front")
+            to = key[1] if isinstance(key, tuple) and len(key) > 1 else ""
+            self.stepped = (f"{key[0] if isinstance(key, tuple) else key} "
+                            f"{to[0] if isinstance(to, tuple) else to}"[:120], time.time())
+        self.acted = self.acted or time.time()
+        with clock.span("act", str(key[0] if isinstance(key, tuple) else key)):
+            result = do()
+            end = time.time() + COPIED_S
+            while copies and copies() == before:
+                if time.time() > end:
+                    return "failed: nothing was copied"
+                time.sleep(0.02)
         return result
 
     def choose(self, ranked, a, command, steps, shot, continuing, done, need):
@@ -4826,20 +5730,37 @@ class Brain:
         for action, p, score in ranked:
             if action == "unclear" or score < max(0.05, ALT_SHARE * best):
                 break
-            if action == "done":
-                return action, "done", None, {}, "done"
+            if action in STEP_ACTIONS:  # ("done", and in a goal's small steps "wait" and "stuck")
+                return action, action, None, {}, action
             do, key, marks, desc = self.plan(action, a, command, steps, shot, continuing)
             if isinstance(do, str):
                 stop = stop or (action, do, None, marks, desc)
                 continue
             again = key != self._last_key and key[0] == "shortcut"  # a plain key (Return) after
             # another step: renaming a file takes Return, the name, then Return again
+            if self.at_work and self.way(action, key, marks, shot) in done:
+                stop = stop or (action, "repeat", key, marks, desc)
+                continue
             if key in done and not again and (need == MAX_STEPS or action not in REPEATABLE
                                               or key[0] == "keys"):  # cmd+b twice would undo it
                 stop = stop or (action, "repeat", key, marks, desc)
                 continue
             return action, do, key, marks, desc
         return stop or (ranked[0][0], "stopped: not sure what to do", None, {}, ranked[0][0])
+
+    @staticmethod
+    def way(action: str, key, marks: dict, shot: mac_actions.Shot):
+        """What a small step is, under the one name by which it is offered (ask), picked (choose) and noted
+        as taken (in_steps): what is done to a thing goes by the thing, wherever on it the click is."""
+        if action == "scroll":
+            return "scroll", marks.get("way")
+        if action not in POINTER_ACTIONS:
+            return key
+        x, y = marks.get("point") or (-1, -1)
+        on = marks.get("on") or next(
+            (t for t in [*shot.things, *shot.beyond] if t.box == marks.get("target")), None) or min(
+            (t for t in shot.things if _inside(t.box, x, y)), key=lambda t: _area(t.box), default=None)
+        return (action, on.key) if on else key
 
     def times(self, a: dict) -> int:
         t, c = decide.choice(a, "times")
@@ -4894,7 +5815,7 @@ class Brain:
             if text == WRITTEN and self.written:
                 return ((lambda: m.type_text(self.written)), (action, text), {},
                         f"type the text «{' '.join(self.written.split())[:60]}…»")
-            if (browser in (None, shot.app) and shot.app in self.browsers
+            if (browser in (None, shot.app) and shot.app in self.browsers and not shot.things
                     and (shot.focus or "").startswith("a text field")
                     and self.memory.new_tab(shot)):
                 # a tab the agent just opened, its address field ready: the address or the
@@ -4926,7 +5847,14 @@ class Brain:
             if continuing and continuing["did"] and str(continuing["did"][-1]).startswith("type ") \
                     and text[:1].isalnum():
                 text = " " + text  # dictation that went on after a pause
-            return lambda: m.type_text(text), (action, text), words, f"type {text!r}"
+            if shot.things:  # a small step: a field of one line holds nothing else then
+                old = next((t.holds for t in shot.things if t.cursor and t.kind in eyes.FIELDS
+                            and eyes.one_line(t)), "")
+                return (lambda: m.fill(text, bool(old))), (action, text), words, (
+                    f"type {text!r}" + (f" in place of «{old}»" if old else ""))
+            if self.at_work and len(text) > mac_actions.LONG_TEXT:
+                return (lambda: m.fill(text)), (action, text), words, f"type {text!r}"
+            return (lambda: m.type_text(text)), (action, text), words, f"type {text!r}"
         if action == "shortcut":
             name, c = top(a, "shortcut", PICK_SURE)
             keys = name[5:] if name and name.startswith("keys ") else SHORTCUTS.get(name or "", ("",))[0]
@@ -4959,6 +5887,18 @@ class Brain:
                 f"press {name.replace('_', ' ')}" + (f" {n} times" if n > 1 else "")
 
         T = targets(shot)
+        name = top(a, "target")[0] if shot.things and action in ("click", "double_click", "drag") else None
+        meant = next((t for t in shot.things if t.slide and name in T and t.box == T[name].box), None)
+        if action == "slide" or meant:
+            how, x, t = self.slider(a, eyes.slides(shot.things, command), meant)
+            if not how:
+                return "stopped: which slider?", None, {}, "set a slider"
+            action = "slide"
+            marks = {"point": t.slide[:2], "on": t, "drag": (t.slide[:2], (min(max(x, 0.005), 0.995),
+                                                                          t.slide[1]))}
+            marks["atoms"] = atoms(marks["point"], t.label, q=marks["drag"][1], onto=how)
+            return (lambda: m.drag(shot, *marks["drag"])), (action, how, t.holds), marks, \
+                f"set the slider {how}"
         if action == "drag":
             a = drag_from(a)
         b, b_sure = decide.box(a, "target_box")
@@ -4981,6 +5921,17 @@ class Brain:
             marks.update(point=p, atoms=atoms(p))
             return (lambda: m.move_mouse(shot, *p)), at(p), marks, f"move the mouse {way}"
 
+        if action == "scroll" and shot.things:  # a small step: once, then it looks again
+            direction = top(a, "scroll_direction")[0]
+            up = direction == "up"
+            name, c = decide.choice(a, "target")
+            l, t, r, b = max((x.part for x in shot.things if x.part), key=_area, default=(0, 0, 1, 1))
+            p = T[name].center if name in T and c >= TARGET_SURE and not T[name].far else (
+                (l + r) / 2, (t + b) / 2)
+            marks.update(point=p, atoms=atoms(p, button="scroll"), way=direction)
+            return (lambda: m.scroll_by(shot, *p, 0.0, goals.SCROLL * (t - b if up else b - t))
+                    or f"Scrolled {'up' if up else 'down'}."), at(p), marks, (
+                f"scroll {'up' if up else 'down'}")
         if action == "scroll":
             direction = top(a, "scroll_direction")[0] or "down"
             n, times = decide.level(a, "scroll_amount"), self.times(a)
@@ -5102,19 +6053,120 @@ class Brain:
                 if self.takes_files(shot):  # it knows Finder's folders by name
                     return (lambda: self.select_files(command, shot, marks, p)), (action, command), \
                         marks, f"drag {what}"
+                if shot.things:  # a small step hears of it, and something else is picked
+                    return self.no_drag, (action, what), marks, f"drag {what}"
                 return "stopped: where should it go?", None, marks, f"drag {what}"
             marks.update(drag=(p, q), atoms=atoms(p, what, q=q, onto=onto))
             return (lambda: m.drag(shot, p, q, slow=True)), at(p), marks, f"drag {what} onto {onto}"
         button = {"double_click": "double-click", "right_click": "right-click",
                   "click": "click"}.get(action, "")
         marks["atoms"] = atoms(p, what, button)
+        if what in T and T[what].far and action != "drag":
+            far = marks["on"] = T[what].far
+            marks["point"] = None
+            act = "move_mouse" if far.slide else action  # a click on a slider could set it
+            return (lambda: self.reach(shot, far, act, marks)), (action, far.key), \
+                marks, f"{button or 'move the mouse to'} {what}"
         if action == "move_mouse":
             return (lambda: m.move_mouse(shot, *p)), at(p), marks, f"move the mouse to {what}"
-        if action == "double_click":
-            return (lambda: m.click(shot, *p, count=2)), at(p), marks, f"double-click {what}"
-        if action == "right_click":
-            return (lambda: m.click(shot, *p, button="right")), at(p), marks, f"right-click {what}"
-        return (lambda: m.click(shot, *p)), at(p), marks, f"click {what}"
+        how = CLICKS.get(action, {})
+        if shot.things and what in T:
+            return (lambda: self.press(shot, p, T[what].box, **how)), at(p), marks, f"{button} {what}"
+        return (lambda: m.click(shot, *p, **how)), at(p), marks, f"{button} {what}"
+
+    def measure(self, shot: mac_actions.Shot, was: eyes.Thing, way: tuple) -> None:
+        """What a slider is set to at the place where it was let go: its next move goes by that."""
+        now = next((t for t in shot.things if t.slide and t.key == was.key), None)
+        if now and now.slide[2] != was.slide[2] and now.slide[2] not in (*now.slide[3:5], *(
+                t.slide[2] for t in shot.things if t.slide and t is not now)):  # (it wasn't stopped)
+            self.let_go.setdefault(was.key, []).append((way[1][0], now.slide[2]))
+            now.slide = eyes.by_moves(now.slide, self.let_go[was.key])
+
+    @staticmethod
+    def slider(a: dict, places: dict, meant: eyes.Thing | None) -> tuple:
+        """Which slider is set and where to, by the answers. Some of the places are nearly the same, "a
+        lot lower" and "lower", and share the probability: so first the slider with the way it goes,
+        by what all its places have together. meant: the slider it wants to click."""
+        probs = (a.get("slide") or {}).get("probabilities") or {}
+        ways: dict[tuple, list] = {}
+        for how, (t, x, _) in places.items():
+            if meant is None or t is meant:
+                ways.setdefault((id(t), x > t.slide[0]), []).append((probs.get(how) or 0.0, how, x, t))
+        best = max(ways.values(), key=lambda w: sum(p for p, *_ in w), default=None)
+        return max(best, key=lambda w: w[0])[1:] if best else ("", 0.0, None)
+
+    @staticmethod
+    def no_drag() -> str:
+        raise RuntimeError("it can't be dragged here: only another way does it")
+
+    def press(self, shot: mac_actions.Shot, p: tuple, box: tuple, **how) -> str:
+        """Click a thing of a small step where it shows. A pop-up can lie over it, and a click there
+        would go to the pop-up."""
+        if any(t.own and t.box == box for t in shot.things):  # the browser's own row: always on top
+            return self.mac.click(shot, *p, **how)
+        it = next((t for t in shot.things if t.el is not None and t.box == box), None)
+        by = self.mac.moved(it.el, box) if it and hasattr(self.mac, "moved") else (0.0, 0.0)
+        if by is None:
+            raise RuntimeError(f"«{it.name[:60]}» isn't there any more")
+        if by != (0.0, 0.0):  # a list was still being sorted, or a banner came
+            print(f"    «{it.name[:40]}» has moved by {by[0]:.3f}, {by[1]:.3f}")
+            p, box = (p[0] + by[0], p[1] + by[1]), tuple(x + by[i % 2] for i, x in enumerate(box))
+        if it and not it.at and len(it.name) <= SHORT and box[2] - box[0] > ROOMY[0] and box[3] - box[1] > ROOMY[1]:
+            p = self.where_its_name_is(shot, it.name, box) or p
+        l, t, r, b = box
+        (x, y), w, h, over = p, r - l, b - t, None
+        for q in (p, (l + 0.15 * w, y), (r - 0.15 * w, y), (x, t + 0.2 * h), (x, b - 0.2 * h)):
+            top_ = self.mac.on_top(shot, *q) if hasattr(self.mac, "on_top") else None
+            who = self.mac.window_over(shot, *q) if shot.pid and hasattr(self.mac, "window_over") else ""
+            if who:
+                self.came = self.came or (shot.app, who)
+                raise RuntimeError(f"a window of {who} lies over it")
+            there = top_ and (top_.left, top_.top, top_.right, top_.bottom)
+            if not there or _within(there, box) or _within(box, there):
+                return self.mac.click(shot, *q, **how)
+            over = over or top_
+        name = next((x.label for x in sorted(shot.things, key=lambda x: _area(x.box))
+                     if x.kind not in eyes.WORDS and _inside(x.box, *p) and x.box != box),
+                    over.label or "something else")
+        raise RuntimeError(f"it can't be clicked now, «{name}» lies over it")
+
+    def where_its_name_is(self, shot: mac_actions.Shot, name: str, box: tuple) -> tuple[float, float] | None:
+        """A page can tell a box for a button that is several times as big as what shows of it, and then something else
+        lies in its middle. A person clicks on the name, so it is looked up in a picture."""
+        now = self.mac.screenshot() if hasattr(self.mac, "read_text") else None
+        for x in self.mac.read_text(now.full) if now else ():
+            if _inside(box, *x.center) and x.text.strip().lower() == name.strip().lower():
+                return x.center
+        return None
+
+    def reach(self, shot: mac_actions.Shot, thing: eyes.Thing, action: str, marks: dict) -> str:
+        """Do something with a thing that is further down or up, as a person does: the pointer over the
+        part of the window where the thing is, the wheel until it is in the middle, a look, and then the
+        click where it is now."""
+        m, t, at = self.mac, thing, None
+        for _ in range(8):
+            if at == t.box[1]:
+                break  # it doesn't move any more
+            at = t.box[1]
+            l, top_, r, b = t.part or shot.window or (0.0, 0.0, 1.0, 1.0)
+            x = min(max((t.box[0] + t.box[2]) / 2, l + 0.01), r - 0.01)  # (two lists can stand side
+            y = (top_ + b) / 2                                         # by side, each scrolls alone)
+            down = (t.box[1] + t.box[3]) / 2 - y
+            if t.menu:  # there the wheel counts rows, not points
+                down /= max(1.0, (t.box[3] - t.box[1]) * shot.bounds[3])
+            m.scroll_by(shot, x, y, 0.0, down)
+            time.sleep(goals.GLIDES)
+            shot = self.near()
+            same = [x for x in [*shot.things, *shot.beyond] if x.key[:3] == t.key[:3]]
+            t = next((x for x in same if x.key == thing.key), same[0] if len(same) == 1 else None)
+            if t is None:
+                break
+            if not t.far:
+                p = marks["point"] = t.spot
+                if action == "move_mouse":
+                    return m.move_mouse(shot, *p)
+                return self.press(shot, p, t.box, **CLICKS.get(action, {}))
+        raise RuntimeError(f"{thing.label} didn't come into view")
 
     def locate(self, a: dict, question: str, command: str, steps: list[str],
                shot: mac_actions.Shot, b: dict | None, visible: float, marks: dict,
@@ -5123,6 +6175,8 @@ class Brain:
         moved onto the element under it, or refined with a zoomed look when it is small."""
         T = targets(shot)
         name, c = decide.choice(a, question)
+        if shot.things and name in T and one_of(a, question) >= TARGET_SURE:
+            c = TARGET_SURE  # a small step: what is there is named, so a name goes before a box
         if name in T and PICK_SURE <= c < TARGET_SURE and b and visible >= 0.3:
             probs = (a.get(question) or {}).get("probabilities") or {}
             cx, cy = (b["left"] + b["right"]) / 2, (b["top"] + b["bottom"]) / 2
@@ -5244,7 +6298,7 @@ def voice_loop(brain: Brain, source: str | None = None) -> None:
             if text.lower().strip(" .!?") in EXIT_WORDS:
                 return
             shot = seen.result() if seen else brain.look()
-            front = shot.app
+            front, brain.spoke = shot.app, mic.spoke
             if brain.hear(text, shot, final=(kind == "final")):
                 if brain.leaving:  # said while it worked on a goal
                     return

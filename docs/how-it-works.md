@@ -189,9 +189,15 @@ each with a comment.
 | `mac_actions.py` | The actions (open an app, folder or website, click, drag, type, keys, menu commands, media keys, scroll), screenshots, on-screen text (Vision) and Accessibility. No AI. |
 | `recipes.py` | What you teach it ([Recipes](#recipes)), kept in `my_recipes/` |
 | `goals.py` | [Goals](#goals): what the language model is told and answers |
+| `atomizer.py` | A job of a goal by its recipe: which options can be done now, and the moves of the one that was picked |
+| `book.py`, `recipes/` | The recipes for goals, in folders by kind of site, and how new ones are written. Learned ones go to `my_recipes/` |
+| `eyes.py` | What is on the screen, by the names macOS tells: buttons, fields, lists, what lies over a page |
+| `ways.py` | Why nothing goes in circles: the ways already taken from each state |
+| `notes.py`, `memory/` | Notes on kinds of work, websites and apps, in folders. Learned ones go to `my_memory/` |
 | `overlay.py` | The gold pointer, and the bubble of text by it |
-| `steplog.py` | Saves each command's screenshots and answers in `logs/` |
-| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_outcome.py`, which checks what happens when a step didn't work; `check_recipes.py`, which checks teaching and recipes; `check_goals.py`, which checks goals; `check_files.py`, which checks commands about many files, on `finder_world.py`, a made-up Finder; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
+| `steplog.py` | Saves each command's screenshots, answers and seconds in `logs/` |
+| `clock.py` | Times every look at the screen, request, action and pause. `python clock.py` shows where the time of the last run went |
+| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_outcome.py`, which checks what happens when a step didn't work; `check_recipes.py`, which checks teaching and recipes; `check_goals.py`, `check_atomizer.py` and `check_steps.py`, which check goals, jobs by a recipe and small steps; `check_look.py` and `check_eyes.py`, which check what is seen of a window; `check_files.py`, which checks commands about many files, on `finder_world.py`, a made-up Finder; `check_times.py`, which checks the timing; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
 | `tools/record_demo.py` | Records the demo on a real Mac: feeds the spoken lines to the agent as microphone audio, records the screen, checks each scene, adds the captions, can put music under it, and with `--tighten` shortens the still pauses between commands ([more](#the-demo-video)) |
 | `tools/make_music.py`, `tools/add_music.py` | Music for the demo, written from scratch, and its mix under the voice (the demo in `docs/` has none) |
 | `tools/make_sounds.py`, `sounds/swoosh.wav` | The soft swoosh a command makes when it starts acting, made from filtered noise (nothing recorded) |
@@ -330,85 +336,45 @@ question about them adds about 2,300 tokens to a command with 100 recipes (US$0.
 
 ## Goals
 
-A goal is work that takes many commands and some thought: "my desktop is a mess, sort it out". The
-decision model picks among the things that are there; it doesn't make plans. So for a goal, and
-only then, a language model says what to do next.
+A goal is work that takes many steps and some thought: "find the cheapest hotel in Chicago, January 15
+to 17", "my desktop is a mess, sort it out". The decision model picks among the things that are there;
+it doesn't make plans. So for a goal, and only then, a language model says which jobs it takes. Every
+click is still a pick of the decision model.
 
-```mermaid
-flowchart TD
-    A(["“My desktop is a mess, sort it out”"]) --> B{"Decision model:<br/>a goal or a command?"}
-    B -->|"a command"| C(["Done the usual way"])
-    B -->|"a goal"| D["Language model: the next jobs, each with its result,<br/>“put all the screenshots into a folder called Screenshots”"]
-    D --> E["Decision model and mouse: do one whole job"]
-    E --> F{"Decision model:<br/>is its result on the screen?"}
-    F -->|"yes: the next job"| E
-    F -->|"no, or all of them are done"| D
-    D -->|"the goal looks reached"| G{"Decision model:<br/>is that true on the screen?"}
-    G -->|"not yet"| D
-    G -->|"yes"| H(["Remembers the jobs that worked"])
-```
+![How a goal runs](goals-1-how.png)
 
 - **Goal or command.** That is one more question in the request every command sends anyway, so
   commands take no longer.
-- **Jobs.** A job is a whole piece of work with a result you can see, said as you would say it: "put
-  all the invoices into a folder called Invoices", not "click File". The agent does it like a
-  command of yours, with the same checks.
-- **The list of jobs.** The language model gives as many jobs at once as it can, each with the
-  result it should have ("the opening hours can be read"). The agent keeps that list and works
-  through it. The decision model checks each result while it already decides on the next job, so
-  that takes no extra time. The language model is only asked again when a result is missing or the
-  list is done.
-- **Done.** At the start the language model says what will be true on the screen at the end, such as
-  "no loose files are left in the Desktop window". The decision model checks that.
-- **Next time.** The jobs that worked become a [recipe](#recipes) under your words for the goal, so
-  the decision model does them by itself; "this folder" is then the one in front that day. If a job
-  doesn't work, the language model takes over from there. A search isn't kept: another day the offers
-  are different.
-- **You stay in charge.** It listens while it works: "stop" stops it, and anything else you say about
-  the goal is passed on. It asks when it can't tell what you want, waits for a yes before it moves
-  something to the Trash, sends or buys, and stops after 20 jobs (in a search, 20 on one site) until
-  you say "go on".
-
-**Looking in several places.** "Find the cheapest tickets to Miami" is a search, and the agent goes
-through it depth first:
-
-```mermaid
-flowchart TD
-    A(["“Find the cheapest tickets to Miami on January 2nd”"]) --> S1["1. Google Flights"]
-    A --> S2["4. Kayak"]
-    A --> S3["5. Skyscanner"]
-    S1 --> F1["2. Set the cities, the date, one way.<br/>Search, sort by price"]
-    F1 --> R1(["Its best offer"])
-    S1 --> S4["3. An airport close by"]
-    S2 --> R2(["Its best offer"])
-    S3 --> R3(["Nothing: it wants a sign-in"])
-```
-
-- The language model names two or three sites that are made for such a search, unless you named
-  them. The agent keeps the list and says which one it is on.
-- It goes through one site to its end before the next one: it fills in the form, sorts the offers and
-  notes the best one with its price and conditions. A site that leads nowhere is closed with the
-  reason.
-- A choice that comes up on the way, such as an airport close by, is tried next, before the other sites.
-- Only when no way is open any more are the results compared. The page with the best one comes to the
-  front, and the agent says what the others had. An offer that isn't quite what you asked for, such as
-  a flight to another airport or an apartment instead of a hotel, doesn't win, but it tells you.
-- A website is opened the way you would do it: a new tab, its address typed in, Return. Everything on
-  it is done with the mouse and the keyboard on its pages. The agent doesn't build addresses with a
+- **Jobs.** The language model names as many jobs at once as it can, each a whole piece of work: a
+  search on one site, "put all the invoices into a folder called Invoices". It never says what to click.
+- **Recipes for sites.** Work that comes up again has a recipe in `recipes/`: options for the decision
+  model, such as "fill: place and dates". One pick does all the moves of an option. Without a recipe the
+  model picks one small step after another from what is on the screen.
+- **Several sites.** The language model names two or three that are made for such a search, unless you
+  named them. Each gets a tab of its own, and while one is loading, the next one is searched. The best
+  offer comes to the front, and the agent says what the others had. An offer that isn't quite what you
+  asked for, such as a flight to another airport, doesn't win, but it tells you.
+- **By hand.** A website is opened the way you would do it: a new tab, its home page typed in, Return.
+  Everything on it is done with the mouse and the keyboard. The agent doesn't build addresses with a
   search in them.
-- It doesn't sign in, and it leaves "I'm not a robot" checks alone: it closes such a site with that
-  reason and goes on to the next one.
+- **It learns.** After a goal the language model writes down what worked on a website as a recipe, in
+  `my_recipes/`. The code checks that it uses only moves that exist and things that were on the page.
+  Work on files and in apps is kept as the jobs that reached the goal, under your words: next time they
+  are done without the language model. A search isn't kept: another day the offers are different.
+- **Done.** At the start the language model says what will be true on the screen at the end. The decision
+  model checks that, and the last sentence against the page.
+- **You stay in charge.** It listens while it works: "stop" stops it, and anything else you say about the
+  goal is passed on. It asks when it can't tell what you want, waits for a yes before it moves something
+  to the Trash, sends or buys, and stops after 20 jobs until you say "go on". It never signs in and
+  leaves "I'm not a robot" checks to you. When something else comes to the front by itself, such as a
+  call, it touches nothing and waits for "go on".
 
-**What it remembers.** With every request go what was done so far, the names and the text of every
-screen it saw, and its own notes of what it found there, such as a price. Pictures are heavy, so
-only those since its last answer go along (five at most), and the one before them. The words are
-only ever added to, so that the host's prompt cache can serve them.
+The language model is DeepSeek V4.1 Flash with little thinking (1 to 2 s an answer), on OpenRouter. A
+goal costs one to five US cents in all. `GOAL_MODEL` picks another model that reads pictures;
+`SKYDIVE_GOALS=off` leaves commands only. With `--local`, or a decision model that isn't on OpenRouter,
+there are no goals.
 
-The language model is DeepSeek V4.1 Flash with little thinking (about 2 s an answer), on OpenRouter.
-A goal costs about US$0.01, half of it for the decision model; a search through three sites takes
-two to three minutes and costs about US$0.06. `GOAL_MODEL` picks another model that reads pictures;
-`SKYDIVE_GOALS=off` leaves commands only. With `--local`, or a decision model that isn't on
-OpenRouter, there are no goals.
+The whole design, the format of a recipe and the rules it goes by: [goals-plan.md](goals-plan.md).
 
 ## Run
 
@@ -733,7 +699,8 @@ Looked at on 18 December 2026:
 | `DECISIONS_URL` (or `JEV_URL`) | `https://openrouter.ai/api/v1/decisions`; `http://127.0.0.1:8080/v1/systemone` with `--local` | Another server with the same API (with `--local`, one on this Mac). OpenRouter is always reached over HTTPS |
 | `DECISIONS_KEY` | not set | A key for a server other than OpenRouter, if it wants one |
 | `DECISIONS_PICTURES` | `1` on OpenRouter, `0` elsewhere | Whether the model gets screenshots; of the models on OpenRouter, only Jev also gets box questions |
-| `SKYDIVE_RECIPES` | `my_recipes` in the app's folder | The folder of the recipes you taught it |
+| `SKYDIVE_RECIPES` | `my_recipes` in the app's folder | The folder of the recipes you taught it and those it learned |
+| `SKYDIVE_MEMORY` | `my_memory` in the app's folder | The folder of its own notes on websites and apps |
 | `GOAL_MODEL` | `deepseek/deepseek-v4.1-flash-1214` | The language model for [goals](#goals), on OpenRouter; it has to read pictures |
 | `SKYDIVE_GOALS` | on | `off`: commands only, and nothing goes to a language model |
 | `SKYDIVE_LOCAL_REQUESTS` | `staged` | How `--local` asks: `staged` in passes, as the agent reads the answers ([Local models in detail](#local-models-in-detail)); `packed` every question at once, in as few passes as fit; `one` each step in one request, as without `--local` |
@@ -748,7 +715,7 @@ Looked at on 18 December 2026:
 | `PAUSE_S` | `0.5` | Seconds of quiet before it acts |
 | `SKYDIVE_POINTER` | on | `off` hides the gold pointer |
 | `SKYDIVE_SOUNDS` | on | `off` plays no sounds (the same as `--no-sounds`); `silent` prints the `(sound: …)` lines without playing them |
-| `AGENT_LOG` | on | `0` saves nothing to `logs/` |
+| `AGENT_LOG` | on | `0` saves nothing to `logs/`, the times included |
 
 The `SKYDIVE_LOCAL_*` settings apply only with `--local`, and the last five only when it asks
 in passes (not with `SKYDIVE_LOCAL_REQUESTS=one` or `DECISIONS_PICTURES=1`). They are read once,
@@ -782,6 +749,10 @@ Jev they need the API key but no permissions.
 .venv/bin/python tests/check_outcome.py        # what didn't work is tried again; risky steps never are
 .venv/bin/python tests/check_recipes.py        # teaching it, finding a recipe, filling in the details (--jev: with the model)
 .venv/bin/python tests/check_goals.py          # goals: job by job, stopped on a word, known the next time (--jev: with the models)
+.venv/bin/python tests/check_atomizer.py       # a job by its recipe, and what is learned from one (no model)
+.venv/bin/python tests/check_steps.py          # a job in small steps (no model)
+.venv/bin/python tests/check_look.py           # what a look at a window tells (no model)
+.venv/bin/python tests/check_eyes.py           # lists, sliders, pop-ups and names on real pages (no model)
 .venv/bin/python tests/check_files.py          # many files at once, on a made-up Finder (--jev: with the model)
 .venv/bin/python -B tests/check_requests.py local .   # the main suite as --local asks (no model)
 .venv/bin/python tools/record_demo.py --selftest   # the demo recorder, on a stand-in screen
@@ -900,10 +871,13 @@ command. TypeSafe says Jev's image
 and box features aren't ready for production yet.
 
 While it works on a [goal](#goals), and at no other time, the language model gets, through
-OpenRouter and after each job: a screenshot of the main display (1280 px), up to 150 names and lines
-of text on it, what was done for the job, what you said about the goal, the date, and the country and
-currency the Mac is set to. Only hosts that store nothing and don't train on it are used. A goal it
-reached is kept in `my_recipes/`, in your words.
+OpenRouter and between jobs: the words of the page or window in front (all of a page that a job was to
+read, also what is further down), a screenshot of the main display (1280 px) where they say too little,
+the names of the browser's tabs, what was done for the jobs, what you said about the goal, the date, and
+the country and currency the Mac is set to. After a goal on websites it gets the steps that were made
+there, to write a recipe from. Only hosts that store nothing and don't train on it are used. A goal it
+reached is kept in `my_recipes/`, in your words, and what it learned about websites and apps in
+`my_recipes/` and `my_memory/`: names of buttons, fields and menus, not what you typed.
 
 With a local model (`--local`), requests go only to the server on this Mac, and none of this
 leaves it. The speech model is downloaded from Hugging Face on the first run, and llama-server

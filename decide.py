@@ -28,9 +28,12 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass
+
+import clock
 
 OPENROUTER = "https://openrouter.ai/api/v1/decisions"
 LOCAL = "http://127.0.0.1:8080/v1/systemone"  # llama.cpp's llama-server, as the README starts it
@@ -191,6 +194,7 @@ def named(question: dict, refs: dict[str, str]) -> dict:
 
 class Jev:
     """Jev, or another model behind the same decisions API (`url`, `model`)."""
+    patient = 0.0  # s: so long a request is sent again when the network fails (a goal's: agent.py)
 
     def __init__(self, key: str, url: str = URL, model: str = MODEL):
         self.key, self.url, self.model = key, url, model
@@ -222,6 +226,7 @@ class Jev:
         # this Mac, may answer one at a time, so a request sent ahead waits for those before it
         self.parallel = openrouter
         self.conn: http.client.HTTPConnection | None = None
+        self.turn = threading.Lock()
         self.last_ms = 0.0
         self.last_model = model
 
@@ -231,6 +236,7 @@ class Jev:
         in last_ms), so a request sent from another thread needs its own."""
         twin = copy.copy(self)
         twin.conn, twin.last_ms, twin.last_model = None, 0.0, self.model
+        twin.turn = threading.Lock()
         return twin
 
     def connect(self) -> None:
@@ -255,21 +261,26 @@ class Jev:
             headers["Authorization"] = f"Bearer {self.key}"
         if self.sees:
             headers["TypeSafe-Danger-Zone-Images"] = "true"  # needed for images and box answers
-        for attempt in range(2):  # reuse one connection: saves a TLS handshake on every call
+        begun, attempt = time.time(), -1
+        while True:  # reuse one connection: saves a TLS handshake on every call
+            attempt += 1
             try:
-                self._connection().request("POST", self.path, body, headers)
-                r = self.conn.getresponse()
-                return r.status, r.read()
+                with self.turn:  # two requests at once would get in each other's way on it
+                    conn = self._connection()
+                    conn.request("POST", self.path, body, headers)
+                    r = conn.getresponse()
+                    return r.status, r.read()
             except (http.client.HTTPException, OSError):
                 self._drop()
-                if attempt:
+                if attempt and time.time() - begun < self.patient:  # a goal goes on once the
+                    time.sleep(min(2.0, 0.3 * attempt))             # network is back
+                elif attempt:
                     raise DecisionError(f"Could not reach {self.host}." + (
                         "" if self.https else " Is the decision server (llama-server) running?"))
             except ValueError:  # http.client refused a header or the URL; its message holds the key
                 self._drop()
                 raise DecisionError("The request could not be sent: check the API key and "
                                     "DECISIONS_URL.") from None
-        raise AssertionError
 
     def _drop(self) -> None:
         if self.conn is not None:
@@ -308,15 +319,18 @@ class Jev:
                 body["questions"] = {k: named(q, refs) for k, q in questions.items()}
             body["assets"] = {refs[n]: {"format": "jpeg", "data_base64": i.jpeg_b64}
                               for n, i in images.items()}
-        t = time.time()
-        status, raw = self._post(json.dumps(body).encode())
-        self.last_ms = (time.time() - t) * 1000
-        try:
-            data = json.loads(raw)
-        except ValueError:
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
+        with clock.span("ask", "with a picture" if images else "") as span:
+            sent, t = json.dumps(body).encode(), time.time()
+            status, raw = self._post(sent)
+            self.last_ms = (time.time() - t) * 1000
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            span.more = {"questions": len(questions), "kb": round(len(sent) / 1000),
+                         "tokens": (data.get("usage") or {}).get("input_tokens")}
         if status != 200:
             err = data.get("error")  # {"message": ...}, or just text on some servers
             msg = err.get("message") if isinstance(err, dict) else err

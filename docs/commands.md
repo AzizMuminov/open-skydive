@@ -214,12 +214,13 @@ and says on screen what it is doing.
 | "archive everything old" | Asks on screen what counts as old, and goes on with your answer |
 | "make me a note with when Apollo 11 launched and who was on board" | Looks it up in the browser and writes the note in TextEdit |
 | "find the cheapest tickets to Miami on January 2nd" | Asks where you fly from, looks on several flight sites one after another, and brings the page with the cheapest one to the front |
-| "check hotel prices in Lisbon for next weekend on a few sites" | The same for hotels. You can name the sites, but don't have to |
+| "find the cheapest hotel in Denver for two from March 12 to 14" | The same for hotels. You can name the sites, but don't have to |
 | "stop" | Stops. "Go on" continues, "never mind" drops the goal |
 | "leave the zip file alone", while it works | Minds that from the next job on |
 
 A goal it reached is kept like something you taught it: the next time it does the same jobs
-straight away, and "forget how to …" forgets it. A search for the best offer starts anew each time.
+straight away, and "forget how to …" forgets it. A search for the best offer starts anew each time, but
+it knows its way around the sites by then.
 Goals need a model on OpenRouter; with `--local` it does commands only.
 [How goals work](how-it-works.md#goals)
 

@@ -518,6 +518,9 @@ class FakeMac:
         # a case with `world` (group demo4) runs on the demo world instead of fixed screens
         self.world = World(self, case) if getattr(case, "world", None) is not None else None
 
+    def region(self) -> str:  # (asked for only once something is taken for a goal)
+        return "United States, USD"
+
     def go(self, screen: str) -> None:
         old, new = self.screens.get(self.screen), self.screens.get(screen)
         if old and old.front:  # back on that tab later, it shows this page again
@@ -2326,8 +2329,8 @@ class NoPlanner:
     fails."""
     model, last_ms = "none", 0.0
 
-    def next(self, goal, may_wait=True):
-        raise Mismatch(f"took «{goal.said}» for a goal", "goal")
+    def next(self, *_, **__):
+        raise Mismatch("took it for a goal", "goal")
 
 
 def run_case(case: Case, screens: dict, folder: str | None, key: str) -> dict:

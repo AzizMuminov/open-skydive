@@ -31,6 +31,7 @@ import threading
 import time
 from collections.abc import Iterable, Mapping
 
+import clock
 import decide
 
 EPSILON, QFIX, WRAP = 0.05, 18, 25  # side-key share floor; tokens per question; per pass
@@ -468,6 +469,7 @@ class LocalServer:
     def _unreachable(self) -> str:
         return f"Could not reach {self.base.host}. Is llama-server running?"
 
+    @clock.timed("ask", lambda got: "a pass")
     def post(self, body: bytes) -> tuple[int, bytes]:
         """(status, body) of one POST of a pass. Sent again only if a kept-alive connection
         that has already carried a request breaks before any reply; never after a timeout."""

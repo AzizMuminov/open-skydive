@@ -1,0 +1,10 @@
+{"at": "kayak.com",
+ "context": ["Its home page has the search for flights in front, and the one for hotels under Stays.", "The search opens in a new tab."],
+ "options": {
+   "open":  {"when": "another page is in front", "do": ["open {at}"]},
+   "show":  {"when": "the search for flights shows, not the one for hotels", "do": ["click «Open main navigation» (button)", "click «Search for stays» in «Navigation menu» (link)"]},
+   "fill":  {"when": "the search for hotels shows, and more than one of these is still missing or wrong", "do": ["place", "dates"]},
+   "place": {"when": "{place} isn't in yet", "do": ["click «Destination|Search places» (text field)", "type {place}", "pick «{place}, *|{place}» (entry)"]},
+   "dates": {"when": "the days aren't set yet", "do": ["click «Select start date» in «hotel» (button) unless «Next Month» (button)", "day {from}", "day {to}"]},
+   "month": {"when": "the calendar is open and doesn't show the day: go on by a month", "do": ["click «Next Month» (button)"], "times": true},
+   "start": {"when": "all of it is filled in", "needs": "right", "do": ["click «Search» in «hotel» (button)"], "ends": true}}}

@@ -1,0 +1,4 @@
+{"says": "go to the tab of {at}",
+ "for": "brings the tab with that site to the front",
+ "done": "the tab with {at} that the goal needs is in front already",
+ "options": {"go": {"when": "it isn't in front yet", "do": ["go to {at}"], "ends": true}}}

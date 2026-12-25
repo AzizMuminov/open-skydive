@@ -60,6 +60,8 @@ if _downloaded(WHISPER_MODEL):  # Hugging Face is asked only for the first downl
 import mlx_whisper  # noqa: E402
 import numpy as np  # noqa: E402
 
+import clock  # noqa: E402
+
 RATE = 16_000
 BLOCK_S = 0.05          # 50 ms audio blocks
 BLOCK = int(RATE * BLOCK_S)
@@ -134,6 +136,7 @@ def warm_up() -> None:
     transcribe(np.zeros(RATE // 2, np.float32))
 
 
+@clock.timed("speech")
 def transcribe(audio: np.ndarray) -> str:
     result = mlx_whisper.transcribe(audio.astype(np.float32), path_or_hf_repo=WHISPER_MODEL,
                                     condition_on_previous_text=False, language=LANGUAGE,
@@ -157,6 +160,7 @@ class Mic:
         self.blocks: queue.Queue[np.ndarray | None] = queue.Queue()  # None: the audio ended
         self.stream = None
         self.t0: float | None = None  # when the audio of a file began playing (wall clock)
+        self.spoke: float | None = None  # when the last word ended, as events() last saw it
         self._pull: Iterator[np.ndarray] | None = None
         if source is None:
             import sounddevice as sd  # only for the microphone
@@ -265,6 +269,7 @@ class Mic:
                 quiet = max(quiet, END_S)
             if not frames or not self.blocks.empty():
                 continue
+            self.spoke = time.time() - quiet
             too_long = len(frames) * BLOCK_S >= MAX_S
             if loud_s < MIN_SPEECH_S:  # a click or bump, not speech
                 if quiet >= END_S or too_long:

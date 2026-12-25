@@ -1,0 +1,13 @@
+{"at": "skyscanner.com",
+ "words": {"trip": {"one-way": "One way", "round trip": "Roundtrip"}},
+ "context": ["The origin may hold a city that the site guessed: it is replaced.", "The search opens in a new tab.", "While the calendar is open, a click on Search only closes it."],
+ "options": {
+   "open":  {"when": "another page is in front", "do": ["open {at}"]},
+   "fill":  {"when": "more than one of these is still missing or wrong", "do": ["trip", "from", "to", "date"]},
+   "trip":  {"when": "another trip type is selected", "do": ["click «Select trip type» (button)", "click «{trip}» (text)"]},
+   "from":  {"when": "{from} isn't the origin yet", "do": ["click «Country, city or airport» in «origin» (text field)", "type {from}", "pick «{from}*(Any)*» (entry)"]},
+   "to":    {"when": "{to} isn't the destination yet", "do": ["type {to} into «Country, city or airport» in «destination» (text field)", "pick «{to}*(Any)*» (entry)"]},
+   "date":  {"when": "{date} isn't set yet", "do": ["click «Please select your departure date|Depart» (button) unless «Next month» (button)", "day {date}", "click «Search» (button) if «Next month» (button)"]},
+   "month": {"when": "the calendar is open and doesn't show {date}: go on by a month", "do": ["click «Next month» (button)"], "times": true},
+   "close": {"when": "{date} is set, and the calendar is still open", "do": ["click «Search» (button)"]},
+   "start": {"when": "all of it is filled in, and no calendar is open", "needs": "right", "do": ["click «Search» (button)"], "ends": true}}}

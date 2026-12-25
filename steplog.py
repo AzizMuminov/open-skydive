@@ -1,10 +1,13 @@
 """Saves what the agent heard, saw and decided, so it can be tuned from real runs.
 
 Each run gets a folder logs/<date-time>/ with, for every Jev request:
-    NNN-<what you said>.json   what was said, the state sent, Jev's answers, the action and result
+    NNN-<what you said>.json   what was said, the state sent, Jev's answers, the action and result,
+                               and the seconds since the record before it, by what they went to
     NNN-<what you said>.jpg    the screenshot Jev saw, with marks drawn on it:
                                red box = Jev's box answer, orange = zoomed second look,
                                green = on-screen text it chose, red dot/line = click or drag
+and times.jsonl: every look, request, action and pause, with when it began and how long it took
+(`python clock.py` sums them up).
 Screenshots stay on this Mac. AGENT_LOG=0 turns logging off. The newest 20 runs are kept.
 """
 
@@ -18,11 +21,12 @@ import re
 import shutil
 import threading
 import time
-from dataclasses import asdict, is_dataclass
+from dataclasses import fields, is_dataclass
 
 import Foundation
 import Quartz
 
+import clock
 import mac_actions as mac
 
 mac.resolve_names(__name__)  # safe to use from the logging thread
@@ -33,8 +37,8 @@ KEEP_RUNS = 20
 
 def _plain(x):
     """Make answers, boxes and text lines JSON-friendly."""
-    if is_dataclass(x):
-        return {k: _plain(v) for k, v in asdict(x).items() if k != "words"}
+    if is_dataclass(x):  # (without what macOS knows a thing by: it means nothing later)
+        return {f.name: _plain(getattr(x, f.name)) for f in fields(x) if f.name not in ("words", "el")}
     if isinstance(x, dict):
         return {str(k): _plain(v) for k, v in x.items()}
     if isinstance(x, (list, tuple)):
@@ -59,13 +63,14 @@ class StepLog:
             for old in runs[:-KEEP_RUNS]:  # only this agent's own run folders
                 shutil.rmtree(os.path.join(ROOT, old), ignore_errors=True)
         threading.Thread(target=self._worker, daemon=True).start()
+        clock.out = lambda row: self.q.put((0, row, None, None))
 
     def save(self, record: dict, shot: mac.Shot | None = None, marks: dict | None = None) -> None:
         """Queue one record; files are written in the background."""
         if not self.dir:
             return
         self.n += 1
-        record = {"time": time.strftime("%H:%M:%S"), **record}
+        record = {"time": time.strftime("%H:%M:%S"), **record, "seconds": clock.lap()}
         self.q.put((self.n, record, shot, marks or {}))
 
     def flush(self) -> None:
@@ -76,7 +81,11 @@ class StepLog:
         while True:
             n, record, shot, marks = self.q.get()
             try:
-                self._write(n, record, shot, marks)
+                if n:
+                    self._write(n, record, shot, marks)
+                else:  # a span (clock.py)
+                    with open(os.path.join(self.dir, clock.FILE), "a") as f:
+                        f.write(json.dumps(record, ensure_ascii=False) + "\n")
             except Exception as e:  # logging must never stop the agent
                 print(f"  (could not write log: {e})")
             finally:
@@ -86,14 +95,19 @@ class StepLog:
         slug = re.sub(r"[^a-z0-9]+", "-", str(record.get("said", "")).lower()).strip("-")[:40]
         base = os.path.join(self.dir, f"{n:03d}-{slug or 'step'}")
         if shot is not None:
-            with open(base + ".jpg", "wb") as f:
-                f.write(_annotate(shot, marks))
-            record["screenshot"] = os.path.basename(base) + ".jpg"
+            if shot.jpeg_b64:  # (a look can do without a picture)
+                with open(base + ".jpg", "wb") as f:
+                    f.write(_annotate(shot, marks))
+                record["screenshot"] = os.path.basename(base) + ".jpg"
+            if getattr(shot, "things", None):
+                record["things"] = [[t.label, t.kind, t.state, [round(x, 4) for x in t.box],
+                                     t.cursor] for t in shot.things]
             record["text_on_screen"] = [t.text for t in shot.lines]
             record["elements_on_screen"] = [f"{e.label} ({e.role})" for e in shot.elements]
         record["marks"] = marks
+        text = json.dumps(_plain(record), indent=1, ensure_ascii=False)
         with open(base + ".json", "w") as f:
-            json.dump(_plain(record), f, indent=1, ensure_ascii=False)
+            f.write(text)
 
 
 def _annotate(shot: mac.Shot, marks: dict) -> bytes:

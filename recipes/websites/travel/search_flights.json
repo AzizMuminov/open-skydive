@@ -1,0 +1,3 @@
+{"says": "search {trip} flights from {from} to {to} on {date}[, back on {back}]",
+ "for": "fills in the flight search of one site and starts it. Its results go on loading in their tab",
+ "blanks": {"trip": ["one-way", "round trip"], "from": "a city", "to": "a city", "date": "a day like 2027-05-31", "back": "a day, only for a round trip"}}

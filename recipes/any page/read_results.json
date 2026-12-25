@@ -1,0 +1,11 @@
+{"says": "read the results at {at}[, sorted by {by}]",
+ "for": "works on every site: goes to the tab with its results, waits until they are complete, sorts them if the site can (by='price' for the cheapest, by='best' for its own order), and gives you all their words",
+ "blanks": {"by": ["price", "best"]},
+ "context": ["The results may take a while to be complete. The cheapest one can come last."],
+ "look_for": {
+   "complete": {"ask": "Does a list of results show on the page, each with its name and its price, and is it complete? No while the list is empty or only prices on a map show, and no while it says that it is still searching, loading or checking providers. But if `the_page_is_still`, nothing more comes, whatever it says: then it is as complete as it gets."}},
+ "options": {
+   "go":       {"when": "another tab is in front", "do": ["go to {at}"]},
+   "return":   {"when": "the tab of the job was sent on to another site", "do": ["return"]},
+   "cheapest": {"when": "the price counts, and the results aren't sorted by the cheapest yet", "do": ["click «Cheapest|Sort by Cheapest|Lowest price|Price: low to high|Price (lowest first)» (option)"]},
+   "read":     {"when": "the results are there and complete, sorted by what counts if the page can do that", "needs": "complete", "else": "wait", "do": ["read"], "ends": true}}}

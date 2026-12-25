@@ -1,0 +1,3 @@
+{"says": "search hotels in {place} from {from} to {to}",
+ "for": "fills in the hotel search of one site for two adults in one room, as the sites have it set, and starts it. Its results go on loading in their tab",
+ "blanks": {"place": "a city", "from": "a day like 2027-05-31", "to": "a day like 2027-05-31"}}

@@ -26,6 +26,7 @@ from dataclasses import replace
 HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDER = tempfile.mkdtemp(prefix="goals-")
 os.environ["SKYDIVE_RECIPES"] = FOLDER
+os.environ["SKYDIVE_MEMORY"] = os.path.join(FOLDER, "memory")
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 import agent  # noqa: E402
 import goals  # noqa: E402
@@ -56,6 +57,7 @@ class Model:
 
     def __init__(self, says: dict, true=lambda statement: True):
         self.says, self.true, self.asked = says, true, []
+        self.unseen = lambda statement: False  # one screen can't show whether it is so
 
     def clone(self):
         return self
@@ -71,6 +73,8 @@ class Model:
             v = said.get(k)
             if k == "holds" or k.startswith("true_"):
                 v = 0.95 if self.true(q["instructions"].split(": ", 1)[1]) else 0.1
+            if k.startswith("seen_"):
+                v = "can't be seen" if self.unseen(q["instructions"]) else "true"
             if q["type"] == "noul":
                 out[k] = {"type": "noul", "noul": v if v is not None else
                           {"finished": 0.95, "has_command": 0.9}.get(k, 0.05)}
@@ -89,20 +93,19 @@ class Planner:
 
     def __init__(self, *turns):
         self.turns, self.told, self.may_wait = list(turns), [], []
-        self.pictures = []  # for each request, which messages had their picture
+        self.pictures = []  # how many each request had
 
-    def next(self, goal: goals.Goal, may_wait: bool = True) -> goals.Turn:
+    def next(self, told: list[dict], first: bool = True, knows_when: bool = False, may_wait: bool = True,
+             stopped=lambda: False) -> goals.Turn:
         self.may_wait.append(may_wait)
-        self.told.append([m["content"] if isinstance(m["content"], str) else "\n\n".join(
-            p["text"] for p in m["content"] if p["type"] == "text") for m in goal.talk])
-        self.pictures.append([n for n, m in enumerate(goal.talk) if m["role"] == "user"
-                              for p in m["content"] if p["type"] == "image_url"])
+        self.told.append("\n\n".join(p["text"] for p in told if p["type"] == "text"))
+        self.pictures.append(sum(p["type"] == "image_url" for p in told))
         turn = self.turns.pop(0)
         turn = turn() if callable(turn) else turn
         if isinstance(turn, BaseException):
             raise turn
         turn.raw = turn.raw or json.dumps([j.command for j in turn.jobs])
-        goal.cost += 0.0001
+        turn.use = {"cost": 0.0001}
         return turn
 
 
@@ -157,7 +160,7 @@ def brain(says: dict, *turns, works=lambda command: True, true=lambda s: True, o
     b.did = []
 
     def look(fresh=False):
-        return Look(None, "", 1470, 956, (0, 0, 1470, 956), [], [
+        return Look(None, "-", 1470, 956, (0, 0, 1470, 956), [], [
             Element("item", "invoice march.pdf", 0.3, 0.3, 0.5, 0.33)], app="Finder",
             context={"window_title": "Desktop"})
 
@@ -201,11 +204,11 @@ def reached_then_known() -> None:
     same("it says what came out", b.mac.said[-1], "Your desktop is tidy. I'll know how next time.")
     same("then no goal is left", (b.goal, b.planner.turns), (None, []))
     told = b.planner.told
-    has("the first message", told[0][0], f"«{TIDY}»", "Finder is in front, window «Desktop»",
+    has("the first message", told[0], f"The goal: «{TIDY}»", "Finder is in front, window «Desktop»",
         "invoice march.pdf (item)")
-    has("the second message", told[1][2], f"Job 1, «{SHOTS}»", f"did it ({SHOTS})", "It says that worked")
-    same("words are only added", [m[:len(a)] == a for a, m in zip(told, told[1:])], [True, True])
-    same("two pictures: before the last job, and now", b.planner.pictures, [[0], [0, 2], [2, 4]])
+    has("the last message", told[2], f"The goal: «{TIDY}»", f"1. «{SHOTS}»: done", f"2. «{BILLS}»: done")
+    same("the state as it is, no longer each time", len(told[2]) < len(told[0]) + 300, True)
+    same("a picture of the screen now", b.planner.pictures, [1, 1, 1])
     r = b.book.recipes[0]
     same("kept as a recipe", (r.goal, r.steps, r.true_when), (TIDY, [SHOTS, BILLS], WHEN))
 
@@ -221,8 +224,7 @@ def reached_then_known() -> None:
     hear(b, *again)
     same("another way where the recipe fails", b.did[1:], [BILLS, "make a folder called Invoices and put the "
                                                            "invoices in it"])
-    has("it hears what was known", b.planner.told[0][0], "reached before with these jobs", f"«{BILLS}»",
-        "did not work", "There is a folder called Invoices")
+    has("it hears what was known", b.planner.told[0], "reached before with these jobs", f"2. «{BILLS}»: got stuck")
     same("done that way from now on", b.book.recipes[0].steps, [SHOTS, b.did[-1]])
 
 
@@ -285,9 +287,9 @@ def told_in_words() -> None:
 def rows() -> None:
     """Several jobs in one answer: done one after another, each once the result of the one before
     is on the screen."""
-    bills = goals.Job(BILLS, "There is a folder called Invoices")
-    songs = goals.Job("put the songs into a folder called Music", "There is a folder called Music")
-    trash = goals.Job("put the installers in the Trash", "No installers are on the desktop")
+    bills = goals.Job(BILLS, until="There is a folder called Invoices")
+    songs = goals.Job("put the songs into a folder called Music", until="There is a folder called Music")
+    trash = goals.Job("put the installers in the Trash", until="No installers are on the desktop")
 
     def row(*then: goals.Job) -> goals.Turn:
         return job(SHOTS, until="There is a folder called Screenshots", then=list(then), **FIRST)
@@ -300,26 +302,24 @@ def rows() -> None:
          ([SHOTS, songs.command, BILLS], 2))
     same("each result is looked for, the last one by the language model", results(b),
          ["There is a folder called Screenshots", songs.until])
-    has("it hears how each one went", b.planner.told[1][2], f"Job 1, «{SHOTS}»", "The screen then: Finder",
-        f"Job 2, «{songs.command}»", f"Job 3, «{BILLS}»", "The screen now: Finder")
-    same("with the screen after each, and the one before them", b.planner.pictures, [[0], [0, 2, 2, 2]])
+    has("it hears how each one went", b.planner.told[1], f"1. «{SHOTS}»: done", f"2. «{songs.command}»: done",
+        f"3. «{BILLS}»: done", "The screen now: Finder")
     same("kept as a recipe", b.book.recipes[0].steps, b.did)
     b.book.forget(b.book.recipes[0])
 
-    most = goals.MOST_PICTURES + 2
-    b = brain({TIDY: GOAL}, row(*[goals.Job(f"job {n}") for n in range(2, most + 1)]),
-              goals.Turn(**{**DONE, "keep": []}))
+    b = brain({TIDY: GOAL}, row(goals.Job("open the letter", read=True), goals.Job("open the bill", read=True),
+                                goals.Job("go back")), goals.Turn(**{**DONE, "keep": []}))
     hear(b, TIDY)
-    same("not every picture of a long row", (len(b.did), b.planner.pictures[1]),
-         (most, [0] + [2] * goals.MOST_PICTURES))
-    same("but all the words", b.planner.told[1][2].count("The screen then"), most - 1)
+    has("it reads the screens it asked for", b.planner.told[1], "The screen after job 2: Finder",
+        "The screen after job 3: Finder", "The screen now: Finder")
+    same("and no others", ("after job 1" in b.planner.told[1], b.planner.pictures), (False, [1, 3]))
 
     other = "put the mp3 files into a folder called Music"
     b = brain({TIDY: GOAL}, row(songs, bills), job(other, last="no", instead_of=2, then=[bills]),
               goals.Turn(**{**DONE, "keep": [1, 3, 4]}), true=lambda s: s != songs.until or len(b.did) > 2)
     hear(b, TIDY)
     same("a missing result stops the row", b.did, [SHOTS, songs.command, other, BILLS])
-    has("it hears which, and what is left", b.planner.told[1][-1], f"doesn't show this: {songs.until}",
+    has("it hears which, and what is left", b.planner.told[1], f"doesn't show this: {songs.until}",
         f"Not done yet: «{BILLS}»")
     same("the other way is remembered", b.book.recipes[0].steps, [SHOTS, other, BILLS])
     b.book.forget(b.book.recipes[0])
@@ -337,12 +337,12 @@ def rows() -> None:
     agent.STILL_COMING = 0.01
     for late, more in ((True, []), (False, [BILLS])):  # a page that comes late, and one that has come
         b = brain({TIDY: GOAL}, row(bills), *[job(x) for x in more], goals.Turn(**{**DONE, "keep": []}),
-                  true=lambda s: s != "There is a folder called Screenshots" or len(looks) > 2)
+                  true=lambda s: s != "There is a folder called Screenshots" or len(looks) > 3)
         looks.clear()
 
         def look(fresh=False):
             looks.append(1)
-            return Look(None, "", 1470, 956, (0, 0, 1470, 956), [
+            return Look(None, "-", 1470, 956, (0, 0, 1470, 956), [
                 TextLine(f"part {len(looks) * late}", 0.1, 0.1, 0.3, 0.12)], [], app="Safari", context={})
         b.look = look
         hear(b, TIDY)
@@ -360,13 +360,13 @@ def rows() -> None:
         hear(b, said)
         same(f"after «{said}»", (b.did, len(b.planner.told), b.goal),
              ([SHOTS, trash.command, *did], answers, None))
-    has("after a no it hears what is left", b.planner.told[1][-1], "«no leave them»", f"Not done yet: «{BILLS}»")
+    has("after a no it hears what is left", b.planner.told[1], "«no leave them»", f"Not done yet: «{BILLS}»")
 
     b = brain(says, row(songs, bills), job(BILLS), goals.Turn(**{**DONE, "keep": []}),
               works=lambda c: b.goal.heard.append("not the songs") or True if c == SHOTS else True)
     hear(b, TIDY)
     same("what the person says in between comes first", b.did, [SHOTS, BILLS])
-    has("and it hears it", b.planner.told[1][-1], "«not the songs»", f"Not done yet: «{songs.command}»; «{BILLS}»")
+    has("and it hears it", b.planner.told[1], "«not the songs»", f"Not done yet: «{songs.command}»; «{BILLS}»")
     b = brain(says, row(songs, bills), job(songs.command, then=[bills]), goals.Turn(**{**DONE, "keep": []}),
               works=lambda c: b._stop.set() or True if len(b.did) == 1 else True)
     hear(b, TIDY)
@@ -375,54 +375,58 @@ def rows() -> None:
     same("and on", (b.did, b.goal), ([SHOTS, songs.command, BILLS], None))
 
 
-def searches() -> None:
-    """A search for the best of many: one way to its end, then what was come upon there, then the
-    next one; reached only when none is open."""
-    said, way = "find the cheapest ticket for the play on 3 May", goals.Way
+def parts() -> None:
+    """A goal with parts that each need a result: it isn't reached before all have one."""
+    said, part = "copy my expenses from these receipts into a table", goals.Part
 
-    def turn(command: str, *ways: goals.Way, **more) -> goals.Turn:
-        return replace(job(command, **more), ways=list(ways))
-    last = dict(status="done", say="45 euros, in the balcony.", last="yes", keep=[1, 2])
+    def turn(command: str, *of: goals.Part, **more) -> goals.Turn:
+        return replace(job(command, **more), parts=list(of))
+    last = dict(status="done", say="84 euros in all.", last="yes", keep=[1, 2])
     b = brain({said: GOAL},
-              turn("open the website a.com", way("A"), way("B"), way("C"), last="first",
-                   true_when=["The cheapest ticket is in view"]),
-              turn("choose the balcony", way("a", "48 euros"), way("A, balcony")),
-              turn("open the website b.com", way("A, balcony", "45 euros")),
-              goals.Turn(**last),
-              turn("open the website c.com", way("B (3 May)", "wants a sign-in")),
-              turn("bring the page of A to the front", way("C", "52 euros")),
+              turn("open the taxi receipt", part("Taxi"), part("Hotel"), part("Lunch"), last="first",
+                   true_when=["The table is in view"]),
+              turn("open the hotel receipt", part("taxi", result="20 euros", good=True)),
+              goals.Turn(**last, parts=[part("Hotel (4 December)", result="64 euros", good=True)]),
+              turn("type the table", part("Lunch", result="can't be read")),
               goals.Turn(**last))
     pursued = []
     finish = b.finish
     b.finish = lambda goal, turn=None: pursued.append(goal) or finish(goal, turn)
     hear(b, said)
-    same("one way to its end, and what was come upon there first", b.did, [
-        "open the website a.com", "choose the balcony", "open the website b.com",
-        "open the website c.com", "bring the page of A to the front"])
-    same("the ways as they were tried", [(w.name, w.result, w.deep) for w in pursued[0].ways], [
-        ("A", "48 euros", 0), ("A, balcony", "45 euros", 1), ("B", "wants a sign-in", 0), ("C", "52 euros", 0)])
-    told = [t[-1] for t in b.planner.told]
-    has("it hears which one it is on", told[1], "- A: you are on it", "- B: still open", "- C: still open")
-    has("what was found, and what comes first", told[2], "- A: over. 48 euros", "  - A, balcony: you are on it")
-    has("not reached while ways are open", told[4], "You said done, but these ways have no result yet: B; C")
-    has("then it is to compare", told[6], "No way is open any more")
-    same("no search for a goal without ways", "Your search" in told[0], False)
+    same("its jobs", b.did, ["open the taxi receipt", "open the hotel receipt", "type the table"])
+    same("the parts with what came of them", [(p.name, p.result, p.good) for p in pursued[0].parts], [
+        ("Taxi", "20 euros", True), ("Hotel", "64 euros", True), ("Lunch", "can't be read", False)])
+    told = b.planner.told
+    has("it hears how they stand", told[2], "- Taxi: 20 euros", "- Hotel: no result yet")
+    has("not reached before each has a result", told[3], "You said done, but these parts have no result yet: Lunch")
+    has("then all have one", told[4], "Each has a result now")
+    same("no parts for a goal without them", "Its parts" in told[0], False)
     has("where the Mac is", told[0], "The Mac is set to: United States, USD.")
-    same("offers differ another day: no recipe", b.book.recipes, [])
-
-    ways = [way(f"site {n}") for n in range(3)]
-    steps = [turn(f"job {n}", *(ways if n == 0 else [way(f"site {n // 15 - 1}", "nothing")] if n % 15 == 0 else []))
-             for n in range(45)]
-    b = brain({said: GOAL}, *steps, turn("the last job", way("site 2", "nothing")), goals.Turn(**{**last, "true_when": ["Done"]}))
-    hear(b, said)
-    same("each way has its own limit of jobs", (len(b.did), b.goal), (46, None))
-    has("it is told to come to an end on one", b.planner.told[14][-1], "That was 14 jobs on site 0: close it now")
-    b = brain({said: GOAL}, *[turn(f"job {n}", *ways) for n in range(goals.MOST_JOBS + 3)])
-    hear(b, said)
-    same("and stops there", (len(b.did), b.goal.resting), (goals.MOST_JOBS, True))
+    same("they differ another day: no recipe", b.book.recipes, [])
     g = goals.Goal(said)
-    g.look_into([way(f"site {n}") for n in range(goals.MOST_WAYS + 3)])
-    same("not too many ways", len(g.ways), goals.MOST_WAYS)
+    g.take_in([part(f"receipt {n}") for n in range(goals.MOST_PARTS + 3)])
+    same("not too many parts", len(g.parts), goals.MOST_PARTS)
+
+
+def knows() -> None:
+    """What the memory has for a goal goes along with it: how such work goes best, and known sites."""
+    said = "find the cheapest ticket for the play on 3 May"
+    b = brain({said: GOAL}, job("open the website a.com", **FIRST), goals.Turn(**{**DONE, "keep": []}))
+    asked, ask = [], b.jev.ask
+
+    def finds(state, questions, images=None) -> dict:
+        a = ask(state, questions, images)
+        for k, q in questions.items():
+            if "what_to_do" in state:
+                asked.append(k)
+                a[k] = pick(next((c for c in q["criteria"] if c in ("compare offers", "travel")), "none"))
+        return a
+    b.jev.ask = finds
+    hear(b, said)
+    has("how such work goes best", b.planner.told[0], "How such work goes best here:\n- It takes several places")
+    has("sites it knows", b.planner.told[0], "Sites known from earlier times. ", ":\n- ")
+    b.workers.shutdown()
+    same("asked with a request of its own", {"0: websites", "1: goals"} <= set(asked), True)
 
 
 def by_hand() -> None:
@@ -510,7 +514,9 @@ def asks() -> None:
     hear(b, "open Notes")
     same("a command in between", (b.did[-1], b.goal.ask), ("open Notes", q.question))
     hear(b, "yes they can")
-    has("it hears the answer", b.planner.told[-2][-1], "The person says: «yes they can»")
+    has("it hears the answer", b.planner.told[-2], f"You asked: «{q.question}» The person said: «yes they can»",
+        "don't ask it again")
+    has("and still knows it later", b.planner.told[-1], "«yes they can»")
     same("goes on with it", (b.did[-1], b.goal), ("put the installers in the Trash", None))
     same("nothing to know next time, nothing kept", b.book.recipes, [])
     b = brain(says, job(SHOTS, **FIRST), q)
@@ -533,11 +539,11 @@ def needs_a_yes() -> None:
     b.pending.since -= 60  # its question stays on the screen: it waits longer than a command
     hear(b, "yes")
     same("after a yes it goes on", (b.did, b.goal), ([trash, "(moved them)", SHOTS], None))
-    has("it hears that it was done", b.planner.told[1][-1], "move 9 files to the Trash. It says that worked")
+    has("it hears that it was done", b.planner.told[1], f"1. «{trash}»: done")
     b = start()
     hear(b, "no leave them")
     same("after a no it goes on without", (b.did, b.goal), ([trash, SHOTS], None))
-    has("it hears the no", b.planner.told[1][-1], "said no to it", "did not work", "«no leave them»")
+    has("it hears the no", b.planner.told[1], f"1. «{trash}»: got stuck", "said no to it", "«no leave them»")
     b = start()
     hear(b, "open Notes")
     same("a command instead", (b.did, b.goal.resting, b.pending), ([trash, "open Notes"], True, None))
@@ -565,8 +571,8 @@ def stops() -> None:
          ([SHOTS], True, True))
     heard.clear()
     hear(b, "go on but not the invoices")
-    has("then it hears what happened", b.planner.told[-2][-1], "It says that worked", "«go on but not the invoices»")
-    same("and all that was said to it, once", [str(b.planner.told[-1]).count(w) for w in (
+    has("then it hears what happened", b.planner.told[-2], f"1. «{SHOTS}»: done", "«go on but not the invoices»")
+    same("and all that was said to it, once", [b.planner.told[-1].count(w) for w in (
         "«and the photos too»", "«go on but not the invoices»", "lunch")], [1, 1, 0])
     same("goes on after a stop", (b.did, b.goal), ([SHOTS, BILLS], None))
 
@@ -584,9 +590,17 @@ def not_there_yet() -> None:
     b = brain({TIDY: GOAL}, job(SHOTS, **FIRST), goals.Turn(**DONE), job(BILLS), goals.Turn(**DONE),
               true=lambda s: "folder" not in s or BILLS in b.did)
     hear(b, TIDY)
-    has("it hears what isn't so yet", b.planner.told[2][-1], "doesn't show this: There is a folder called Invoices")
-    same("still with the screen before its last job", b.planner.pictures, [[0], [0, 2], [0, 4], [4, 6]])
+    has("it hears what isn't so yet", b.planner.told[2], "doesn't show this: There is a folder called Invoices")
     same("and does it", (b.did, b.goal), ([SHOTS, BILLS], None))
+    for r in list(b.book.recipes):
+        b.book.forget(r)
+    b = brain({TIDY: GOAL}, job(SHOTS, **FIRST), goals.Turn(**DONE), goals.Turn(**{**DONE, "true_when": WHEN[:1]}),
+              true=lambda s: "folder" not in s)
+    hear(b, TIDY)
+    b = brain({TIDY: GOAL}, job(SHOTS, **FIRST), goals.Turn(**DONE), true=lambda s: "folder" not in s)
+    b.jev.unseen = lambda s: "folder" in s
+    hear(b, TIDY)
+    same("what one screen can't show isn't held against it, as something else is seen", (b.did, b.goal), ([SHOTS], None))
     for r in list(b.book.recipes):
         b.book.forget(r)
     b = brain({TIDY: GOAL}, job(SHOTS, **FIRST), goals.Turn(**DONE), goals.Turn(**{**DONE, "true_when": WHEN[:1]}),
@@ -605,8 +619,8 @@ def not_there_yet() -> None:
 
 def still_loading() -> None:
     wait = goals.Turn("wait", last="yes", say="Waiting for the results.")
-    b = brain({TIDY: GOAL}, job(SHOTS, **FIRST), *[wait] * goals.MOST_WAITS, job(BILLS), goals.Turn(**DONE))
-    secs, goals.LOADING_S = goals.LOADING_S, 0.01
+    b = brain({TIDY: GOAL}, job(SHOTS, **FIRST), *[wait] * 3, job(BILLS), goals.Turn(**DONE))
+    secs, (goals.LOADING_S, goals.LONGEST) = (goals.LOADING_S, goals.LONGEST), (0.1, 0.25)
     looks, asked, look, ask = [], {}, b.look, b.ask
 
     def newer(**k) -> Look:
@@ -618,15 +632,13 @@ def still_loading() -> None:
         return ask(command, shot, *a, **k)
     b.look, b.ask = newer, seen
     hear(b, TIDY)
-    goals.LOADING_S = secs
+    goals.LOADING_S, goals.LONGEST = secs
     same("waits, and it isn't a job", (b.did, b.goal), ([SHOTS, BILLS], None))
     same("a new look each time", [n for n, _ in looks if 2 <= n <= 4], [2, 3, 4])
     same("the job after it goes by the last one", asked[BILLS] is [s for n, s in looks if n == 4][-1], True)
-    has("it hears that time went by", b.planner.told[2][-1], "A moment later.", "Finder is in front")
-    has("but not for ever", b.planner.told[4][-1], "Go on now with what is there")
+    has("it hears that time went by", b.planner.told[2], "s later.", "Finder is in front")
+    has("but not for ever", b.planner.told[4], "Go on now with what is there")
     same("then it has to", b.planner.may_wait, [True] * 4 + [False, True])
-    same("a page half loaded isn't the screen before", b.planner.pictures,
-         [[0], [0, 2], [0, 4], [0, 6], [0, 8], [8, 10]])
     b.book.forget(b.book.recipes[0])
 
 
@@ -638,9 +650,7 @@ def no_answer() -> None:
     same("says why it stopped", b.mac.said[-1], "I can't go on now: the language model can't be reached. "
                                                 "Say \u201cgo on\u201d to go on.")
     hear(b, "go on")
-    has("what happened is told again", b.planner.told[2][-1], f"«{SHOTS}»", "It says that worked", "«go on»")
-    same("no message is left without an answer", [len(t) for t in b.planner.told], [1, 3, 3, 5])
-    same("nor a picture", b.planner.pictures, [[0], [0, 2], [0, 2], [2, 4]])
+    has("what happened is told again", b.planner.told[2], f"1. «{SHOTS}»: done", "«go on»")
     same("goes on", (b.did, b.goal), ([SHOTS, BILLS], None))
 
 
@@ -701,7 +711,7 @@ def writes() -> None:
 
 def answers() -> None:
     one = {"job": SHOTS, "until": "", "text": "", "instead_of": 0}
-    good = {"last": "first", "true_when": WHEN, "status": "next", "jobs": [one], "question": "",
+    good = {"last": "yes", "true_when": WHEN, "status": "next", "jobs": [one], "question": "",
             "say": "", "keep": [], "first": "", "details": []}
 
     def read(knows=False, **change):
@@ -710,18 +720,22 @@ def answers() -> None:
     same("a good answer", read().jobs, [goals.Job(SHOTS)])
     same("answers that can't be used", [
         read(status="later"), read(jobs=[]), read(jobs=[{**one, "job": " "}]), read(status="ask"),
-        read(status="done"), read(status="done", jobs=[], true_when=[]), goals.read({})[0],
-        goals.read({"choices": [{"message": {"content": "{"}}]})[0]], [None] * 8)
+        read(status="done", jobs=[], true_when=[]), goals.read({})[0],
+        goals.read({"choices": [{"message": {"content": "{"}}]})[0]], [None] * 7)
+    same("what brings the result to the front may go along with done", read(status="done").jobs, [goals.Job(SHOTS)])
+    same("the parts of a goal", read(parts=[{"part": "Taxi", "result": "20 euros", "good": True}, {"part": " "}]).parts,
+         [goals.Part("Taxi", "", "20 euros", True)])
     same("statements come once", read(True, status="done", jobs=[], true_when=[]).status, "done")
     same("its notes, if it made any", (read(found=" 14 euros ").found, read().found), ("14 euros", ""))
     same("jobs come without quotation marks", read(jobs=[one, {
         "job": "Rename «b.txt» to \u201cNotes\u201d", "until": "There is a file «Notes»", "instead_of": 2}]).jobs,
-         [goals.Job(SHOTS), goals.Job("Rename b.txt to Notes", "There is a file «Notes»", "", 2)])
+         [goals.Job(SHOTS), goals.Job("Rename b.txt to Notes", until="There is a file «Notes»", instead_of=2)])
     same("not too many of them", len(read(jobs=[one] * 20).jobs), goals.MOST_AT_ONCE)
-    form = goals.SCHEMA["schema"]
-    for form, dash in ((form, "\n- "), (form["properties"]["jobs"]["items"], "\n  - ")):
-        same("each part of an answer is explained", ([k for k in form["required"] if f"{dash}{k}: " not in goals.ROLE],
-                                                     set(form["required"]) ^ set(form["properties"])), ([], set()))
+    for form in [f for first in (True, False) for f in goals.schema(first)["schema"]["anyOf"]]:
+        inside = form["properties"].get("jobs", {}).get("items", {"properties": {}})
+        same("each part of an answer is explained",
+             [k for k in form["properties"] if f"\n- {k}: " not in goals.ROLE]
+             + [k for k in inside["properties"] if f"\n  - {k}: " not in goals.ROLE], [])
     waits = {"choices": [{"message": {"content": json.dumps({**good, "status": "wait"})}}]}
     same("it can wait, but not for ever", (goals.read(waits)[0].status, goals.read(waits, may_wait=False)[0]),
          ("wait", None))
@@ -729,8 +743,8 @@ def answers() -> None:
               goals.Turn(**DONE))
     hear(b, TIDY)
     same("and may come with the second answer", b.book.recipes[0].true_when, WHEN)
-    has("which is asked for them", b.planner.told[1][-1], "`true_when` is still empty")
-    same("once", "is still empty" in b.planner.told[2][-1], False)
+    has("which is asked for them", b.planner.told[1], "`true_when` is still empty")
+    same("once", "is still empty" in b.planner.told[2], False)
     b.book.forget(b.book.recipes[0])
     bodies = []
 
@@ -739,29 +753,45 @@ def answers() -> None:
             bodies.append(body)
             text = "{" if len(bodies) == 1 else json.dumps(good)
             return {"provider": "A", "choices": [{"message": {"content": text}}], "usage": {"cost": 0.01}}
-    g = goals.Goal(TIDY)
-    g.message("The screen now: Finder is in front.", None)
-    same("asked again elsewhere", (Host("").next(g).jobs[0].command, bodies[1]["provider"].get("ignore")),
-         (SHOTS, ["A"]))
-    same("both paid for", round(g.cost, 4), 0.02)
+    told = goals.Goal(TIDY).message("The screen now: Finder is in front.", None)
+    turn = Host("").next(told, True)
+    same("asked again elsewhere", (turn.jobs[0].command, bodies[1]["provider"].get("ignore")), (SHOTS, ["a"]))
+    same("both paid for", round(turn.use["cost"], 4), 0.02)
     same("only hosts that keep nothing", [(x["provider"]["zdr"], x["provider"]["data_collection"])
                                           for x in bodies], [(True, "deny")] * 2)
     paid = {"provider": "A", "choices": [{"message": {"content": json.dumps(good)}}],
             "usage": {"prompt_tokens": 900, "prompt_tokens_details": {"cached_tokens": 600}}}
-    same("what came from the cache", goals.read(paid)[0].use, {"host": "A", "tokens": 900, "cached": 600})
+
+    class Paid(goals.Planner):
+        def _post(self, body):
+            return paid
+    use = Paid("").next(told, True).use
+    same("what came from the cache", [use[k] for k in ("host", "tokens", "cached")], ["A", 900, 600])
 
     class Stopped(goals.Planner):
         """The user says stop while a host sends something broken."""
         def _post(self, body):
             bodies.append(body)
-            g.unanswered(([], []))
             return {"choices": [{"message": {"content": "{"}}]}
     bodies.clear()
     try:
-        Stopped("").next(g)
+        Stopped("").next(told, True, stopped=lambda: bool(bodies))
     except goals.PlannerError:
         bodies.append("given up")
     same("nothing goes out after a stop", bodies[1:], ["given up"])
+
+    class Slow(goals.Planner):
+        """The first host takes long."""
+        def _post(self, body):
+            bodies.append(body["provider"].get("order"))
+            time.sleep(0.6 if len(bodies) == 1 else 0.0)
+            return paid
+    bodies.clear()
+    slow, goals.SLOW_S = goals.SLOW_S, 0.05
+    began = time.time()
+    Slow("").next(told, True)
+    goals.SLOW_S = slow
+    same("a slow host isn't waited for", (len(bodies), time.time() - began < 0.5), (2, True))
 
 
 def loose(f, folder: str = "Desktop") -> set[str]:
@@ -829,7 +859,12 @@ def for_real(words: list[str]) -> int:
                 break
             runs += 1
             calls, ask, t = [], planner.next, time.time()
-            planner.next = lambda goal, *a: (calls.append(goal), ask(goal, *a))[1]
+
+            def counted(*a, **k) -> goals.Turn:
+                turn = ask(*a, **k)
+                calls.append(float(turn.use.get("cost") or 0.0))
+                return turn
+            planner.next = counted
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 b.hear(said, b.look(), True)
                 for _ in range(8):  # the person says yes, and leaves the rest to it
@@ -840,7 +875,7 @@ def for_real(words: list[str]) -> int:
             good += (right := ok(f))
             print(f"  {'ok  ' if right else 'NO  '} {said}{', again' if again else ''}: "
                   f"{time.time() - t:.0f} s, {len(calls)} answers of the language model"
-                  + (f", US${calls[0].cost:.4f}" if calls else ""))
+                  + (f", US${sum(calls):.4f}" if calls else ""))
             if not right or "-v" in sys.argv:
                 print("       " + "\n       ".join(x for x in out.getvalue().splitlines() if x.strip()))
         for f in os.listdir(FOLDER):
@@ -854,7 +889,7 @@ def for_real(words: list[str]) -> int:
 def main() -> int:
     if "--jev" in sys.argv:
         return for_real([a for a in sys.argv[1:] if not a.startswith("-")])
-    checks = [reached_then_known, another_day, told_in_words, rows, searches, by_hand, split_up, asks, needs_a_yes, stops,
+    checks = [reached_then_known, another_day, told_in_words, rows, parts, knows, by_hand, split_up, asks, needs_a_yes, stops,
               not_there_yet, still_loading, no_answer, commands_stay_commands, dates, writes, answers]
     try:
         for check in checks:

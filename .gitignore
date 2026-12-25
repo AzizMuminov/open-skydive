@@ -13,3 +13,4 @@ tests/out/
 # macOS
 .DS_Store
 my_recipes/
+my_memory/

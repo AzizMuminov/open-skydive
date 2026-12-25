@@ -1,0 +1,13 @@
+{"at": "kayak.com",
+ "words": {"trip": {"one-way": "One-way", "round trip": "Round-trip"}},
+ "context": ["The origin may hold a city that the site guessed. A new one is put beside it, so the wrong one is taken out.", "The search opens in a new tab."],
+ "options": {
+   "open":  {"when": "another page is in front", "do": ["open {at}"]},
+   "clear": {"when": "the origin holds a city that isn't {from}: take that one out", "do": ["click «Remove value» in «Flight origin input» (button)"]},
+   "fill":  {"when": "no wrong city stands in the origin, and more than one of these is still missing", "do": ["trip", "from", "to", "date"]},
+   "trip":  {"when": "another trip type is set", "do": ["click «Trip type» in «flight» (text field)", "pick «{trip}» (entry)"]},
+   "from":  {"when": "{from} isn't in the origin yet", "do": ["click «Origin location» (text field)", "type {from}", "pick «{from}, *|{from}» (entry)"]},
+   "to":    {"when": "{to} isn't in the destination yet", "do": ["type {to} into «Ask anything|Destination location|or ask anything» in «Flight destination input» (text field)", "pick «{to}, *|{to}» (entry)"]},
+   "date":  {"when": "{date} isn't set yet", "do": ["click «Departure» in «Flight destination input» (button) unless «Next Month» (button)", "day {date}"]},
+   "month": {"when": "the calendar is open and doesn't show {date}: go on by a month", "do": ["click «Next Month» (button)"], "times": true},
+   "start": {"when": "all of it is filled in", "needs": "right", "do": ["click «Search» in «Flight destination input» (button)"], "ends": true}}}

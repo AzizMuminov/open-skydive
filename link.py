@@ -1,18 +1,21 @@
 """The line between the agent and the Open Skydive app, which starts it as `agent.py --app` (the app itself is in app/).
 
 In, on stdin, one JSON object a line:
-    {"hold": true}            the app's text field is about to open: hands off the mouse and the keyboard, until
-                              {"hold": false} or until the words typed there are dealt with
-    {"say": "open notes"}     typed words. They go the way that spoken ones go
+    {"hold": true}            the app's menu or text field is open: hands off the mouse and the keyboard, until
+                              {"hold": false}
+    {"say": "open notes"}     typed words. They go the way that spoken ones go. While it works on a goal, its hands
+                              stay still until it has understood them
     {"listen": false}         the microphone off, or on again
-    {"stop": true}            stop what it is doing. It stays there for the next thing
+    {"stop": true}            stop what it is doing, and forget what was typed before this and still waits. It stays
+                              there for the next thing
     {"key": true}             there is another key in the Keychain
     {"log": true}             keep a log from now on, or no longer
 The end of stdin means that the app has quit, or crashed: then the agent ends, too, so it never works on unseen.
 
 Out, on stderr, each line begun with MARK, so the app can tell it from an error message:
-    {"state": "loading"}      what is under way, whenever that changes. Then "listening", "off" (the microphone),
-                              "deaf" (there is no microphone), "hearing", "working" or "waiting" (for an answer)
+    {"state": "loading"}      what is under way, whenever that changes. Once it is ready: "listening", "opening" (the
+                              microphone), "off" (it, too), "deaf" (there is none), "hearing", "working" or "waiting"
+                              (for an answer)
     {"said": "open notes"}    what it heard
     {"tells": "Stopping."}    what it also shows by the gold pointer
     {"trouble": "..."}        why it couldn't do what was said last: a permission may be gone
@@ -65,38 +68,45 @@ def out(**what) -> None:
 
 def follow(brain, mic, lines=None) -> threading.Thread:
     """Does what the app says, on a thread of its own, until the app has gone."""
+    def do(what: dict) -> None:
+        words = what["say"].strip() if isinstance(what.get("say"), str) else ""
+        if words:
+            if brain.at_work:  # (they may stop the goal)
+                brain.hold("words", True)
+            mic.say(words)
+        if isinstance(what.get("hold"), bool):
+            if not what["hold"] and not words:
+                time.sleep(BACK_S)
+            brain.hold("app", what["hold"])
+            out(held=what["hold"])
+        if isinstance(what.get("listen"), bool):
+            mic.listen(what["listen"])
+        if what.get("stop") is True:
+            brain.halt()
+        if what.get("key") is True:
+            brain.new_key()
+        if isinstance(what.get("log"), bool):
+            brain.keep_log(what["log"])
+
     def work() -> None:
-        for line in lines if lines is not None else sys.stdin:
-            try:
-                what = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(what, dict):
-                continue
-            if isinstance(what.get("hold"), bool):
-                if not what["hold"]:
-                    time.sleep(BACK_S)
-                brain.hold(what["hold"])
-                out(held=what["hold"])
-            if isinstance(what.get("say"), str) and what["say"].strip():
-                mic.say(what["say"].strip())
-                if not brain.at_work:  # (a goal goes on once these words are understood: they may stop it)
-                    brain.hold(False)
-            if isinstance(what.get("listen"), bool):
-                mic.listen(what["listen"])
-            if what.get("stop") is True:
-                brain.halt()
-            if what.get("key") is True:
-                brain.new_key()
-            if isinstance(what.get("log"), bool):
-                brain.keep_log(what["log"])
-        brain.leaving = True
-        mic.end()
-        if lines is None:  # (a request that hangs mustn't keep it alive)
-            late = threading.Timer(END_S, os._exit, (0,))
-            late.daemon = True
-            late.start()
-        brain.halt()  # (last: it prints, and nobody may be there to read it)
+        try:
+            for line in lines if lines is not None else sys.stdin:
+                try:
+                    what = json.loads(line)
+                    if isinstance(what, dict):
+                        do(what)
+                except ValueError:
+                    continue
+                except Exception as e:  # the next line may be a stop
+                    out(trouble=str(e) or type(e).__name__)
+        finally:
+            brain.leaving = True
+            mic.end()
+            if lines is None:  # (a request that hangs mustn't keep it alive)
+                late = threading.Timer(END_S, os._exit, (0,))
+                late.daemon = True
+                late.start()
+            brain.halt()  # (last: it prints, and nobody may be there to read it)
     t = threading.Thread(target=work, daemon=True, name="app")
     t.start()
     return t

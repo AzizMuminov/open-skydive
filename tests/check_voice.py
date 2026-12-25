@@ -776,11 +776,12 @@ def show_events(clips: list[Clip]) -> None:
         print(f"{clip.name}: {clip.words}")
         for name, (early_s, pause_s) in CONFIGS.items():
             voice.EARLY_S, voice.PAUSE_S = early_s, pause_s
-            mic = Mic(clip.wav)
-            ends = speech_ends(clip.samples, mic.threshold)
+            mic, ends = Mic(clip.wav), []
             shown, last = [], None
             for kind, text in mic.events():
-                if kind == "start":
+                if kind == "ready":  # (it knows the noise of the room now)
+                    ends = speech_ends(clip.samples, mic.threshold)
+                if kind in ("ready", "start"):
                     continue
                 said = f" {text!r}" if text != last else ""
                 last = text

@@ -2481,7 +2481,11 @@ class Brain:
         self.planner = planner
         self.ears = None  # hears what is said while it works on a goal (voice_loop sets it)
         self.leaving = False            # the user said to quit while it worked on one
-        self._stop = threading.Event()  # ... or to stop what is under way (each has its own: hear)
+        self._stop = threading.Event()  # ... or to stop what is under way (take_up)
+        self.stopped_at = 0.0           # and when that was: what was typed before it isn't done
+        hands = getattr(self.mac, "HANDS", None)
+        if hands:
+            hands.given_up = lambda: self.leaving or self._stop.is_set()
         self._overheard = ("", "")      # what was said last meanwhile, and what it was
         self._to_page: tuple | None = None  # the last step went to a page: (the look before, opened)
         self._after: mac_actions.Shot | None = None  # the look of the last command's check
@@ -3778,7 +3782,8 @@ class Brain:
 
     def _yes_until(self) -> float:
         """Until when a yes counts. A goal shows its question for as long as it waits, a command only says it."""
-        return self.pending.since + (goals.WAIT_S if self.goal and self.goal.open else CONFIRM_S)
+        step, goal = self.pending, self.goal
+        return step.since + (goals.WAIT_S if goal and goal.open else CONFIRM_S) if step else 0.0
 
     def waits(self) -> Pending | None:
         """The risky step that waits for a yes. Once its time is over it is forgotten, with the recipe it was in:
@@ -3790,13 +3795,15 @@ class Brain:
         return self.pending
 
     def waits_until(self) -> float:
-        """Until when it waits for the user: for a yes, or for the answer to a question. 0.0: it doesn't."""
-        if self.waits():
-            return self._yes_until()
-        goal, run = self.waiting_goal(), self.running
-        if goal and goal.ask:
-            return goal.since + goals.WAIT_S
-        until = run.since + ANSWER_S if run and run.ask else 0.0
+        """Until when it waits for the user: for a yes, or for the answer to a question. 0.0: it doesn't. (It only
+        reads: it is asked on other threads, too.)"""
+        goal, run, until = self.goal, self.running, 0.0
+        if self.pending:
+            until = self._yes_until()
+        elif goal and goal.ask and not goal.working:
+            until = goal.since + goals.WAIT_S
+        elif run and run.ask:
+            until = run.since + ANSWER_S
         return until if until > time.time() else 0.0
 
     def hear_early(self, said: str, shot: mac_actions.Shot) -> None:
@@ -3920,6 +3927,11 @@ class Brain:
             threading.Thread(target=connect, args=(jev,), daemon=True,
                              name="early-connect").start()
 
+    def take_up(self) -> None:
+        """From here on it deals with something new. That has a stop of its own: one that comes late for the last
+        thing stops nothing else."""
+        self._stop, self.busy = threading.Event(), True
+
     def hear(self, said: str, shot: mac_actions.Shot, final: bool = False) -> bool:
         """At a pause in speech (or typed input). Asks Jev whether it's a finished command and
         acts if so. Returns True when what was said is dealt with."""
@@ -3928,10 +3940,10 @@ class Brain:
         with clock.span("said", clean(said)) as span:
             span.more = {"time": time.strftime("%H:%M:%S"), "waited": round(now - spoke, 3)}
             clock.lap()  # the time before this isn't the first record's
-            # a stop belongs to what was under way when it was said: one that comes late stops nothing else
-            self._stop, self.busy = threading.Event(), True
+            if not self.busy:
+                self.take_up()
             try:  # (leaving: the app has gone)
-                dealt = self.leaving or self._hear(said, shot, final)
+                dealt = self.leaving or self._stop.is_set() or self._hear(said, shot, final)
             finally:
                 self.busy = self.acting = False
         if self.acted and not self.pursued:  # (a goal sums itself up: finish, rest)
@@ -4386,6 +4398,11 @@ class Brain:
             return self.rest(goal, "Stopped.")
         except (goals.PlannerError, decide.DecisionError) as e:
             return self.rest(goal, f"I can't go on now: {str(e).rstrip('.')}.")
+        except Exception:  # its job isn't left open: a yes to something else would take it up again
+            if goal.open:
+                goal.over(goal.open, False)
+            goal.resting = True
+            raise
         finally:
             over.set()
             if ears:
@@ -4428,7 +4445,7 @@ class Brain:
                 if ready and last and last.read:
                     goal.saw(*self.told(shot, True, f"The screen after job {last.n}"))
             elif goal.done and not goal.heard and last and last.worked and self.reached(
-                    goal, shot, goal.done.say):
+                    goal, shot, goal.done.say) and not goal.heard:
                 self.finish(goal, goal.done)
                 return True
             if not ready:
@@ -4594,7 +4611,7 @@ class Brain:
         asked the user something (goal.ask), or when it was told to stop. A goal that its recipe
         reached needs no language model."""
         if (goal.recipe and not goal.answers and not goal.heard and not goal.plan
-                and all(j.worked or j.known for j in goal.jobs) and self.reached(goal, shot)):
+                and all(j.worked or j.known for j in goal.jobs) and self.reached(goal, shot) and not goal.heard):
             self.finish(goal)
             return shot
         if goal.plan and goal.answers:
@@ -4674,6 +4691,8 @@ class Brain:
                                  "leads nowhere the reason.")
                 continue
             if goal.plan or self.reached(goal, shot, turn.say):  # (first what brings it to the front)
+                if goal.heard and not goal.plan:  # said meanwhile: this answer didn't know of it
+                    continue
                 if not goal.plan:
                     self.finish(goal, turn)
                 return shot
@@ -5102,7 +5121,7 @@ class Brain:
                     or "no fields here",
                     **({"lies_over_the_page": f"{on}. Nothing else on the page can be clicked until it is closed"}
                        if (on := eyes.over_page(shot.things)) else {}),
-                    "still_loading": eyes.loading(shot.things), "today": time.strftime(
+                    "still_loading": eyes.loads(shot.things, time.time() - got_on), "today": time.strftime(
                         "%A, %B %-d, %Y"), **({"what_is_known": known} if known else {}),
                     **({"text_to_write": "all of it is typed and stands there"}
                        if self.goal and self.goal.open and self.goal.open.typed else {})}
@@ -5336,18 +5355,25 @@ class Brain:
         self.acting = True
         self.changed()
 
+    def end_it(self, stop: threading.Event) -> None:
+        """What is under way ends: the move that has begun is its last."""
+        stop.set()
+        hands = getattr(self.mac, "HANDS", None)
+        if hands:
+            hands.wake()
+
     def halt(self) -> None:
-        """Stop what it is doing, after the move under way (the Mac app's menu)."""
-        stop = self._stop
+        """The Mac app's "Stop": what it is doing ends, and what was typed before this isn't done any more."""
+        stop, self.stopped_at = self._stop, time.monotonic()
         if self.busy and not stop.is_set():
-            stop.set()
+            self.end_it(stop)
             self.tell("Stopping.")
 
-    def hold(self, still: bool) -> None:
-        """Hands off the mouse and the keyboard for a while (mac_actions.hold): the user types to it."""
-        hold = getattr(self.mac, "hold", None)
-        if hold:
-            hold(still)
+    def hold(self, who: str, still: bool) -> None:
+        """Hands off the mouse and the keyboard for a while (mac_actions.Hands)."""
+        hands = getattr(self.mac, "HANDS", None)
+        if hands:
+            hands.hold(who, still)
 
     def new_key(self) -> None:
         """There is another key in the Keychain: it goes on with that one."""
@@ -5374,7 +5400,7 @@ class Brain:
         after the step it is doing, and what is about the goal goes to the language model with the
         next message. Returns whether they are dealt with: typed words that are neither, or that
         come after a stop, are the next thing to do."""
-        goal, said, stop = self.goal, clean(said), self._stop
+        goal, at, said, stop = self.goal, getattr(said, "at", 0.0), clean(said), self._stop
         if not goal or not said or stop.is_set():
             return not typed
         if (said, typed) != self._overheard[0]:  # (else asked at the pause before)
@@ -5390,7 +5416,8 @@ class Brain:
         if not goal.working or self._stop is not stop:  # the goal ended while it asked
             return not typed
         if what == "stop":
-            stop.set()
+            self.stopped_at = max(self.stopped_at, at or time.monotonic())
+            self.end_it(stop)
             self.tell("Stopping.")
         elif what == "more" and final:
             goal.heard.append(said)
@@ -5896,7 +5923,12 @@ class Brain:
                             f"{to[0] if isinstance(to, tuple) else to}"[:120], time.time())
         self.acted = self.acted or time.time()
         with clock.span("act", str(key[0] if isinstance(key, tuple) else key)):
-            result = do()
+            try:
+                result = do()
+            except RuntimeError:
+                if self._stop.is_set():  # it waited, with its hands still, as the stop came
+                    return SAID_STOP
+                raise
             end = time.time() + COPIED_S
             while copies and copies() == before:
                 if time.time() > end:
@@ -6469,7 +6501,7 @@ def voice_loop(brain: Brain, source: str | None = None, app: bool = False, liste
         until = brain.waits_until()
         link.out(state="working" if brain.acting else "waiting" if until else "hearing" if hearing else
                  "off" if not (mic.on or source) else "deaf" if mic.why else
-                 "listening" if mic.hears else "loading")
+                 "listening" if mic.hears else "opening")
         if later:
             later.cancel()
         later = threading.Timer(until - time.time() + 0.1, show_state) if until else None
@@ -6500,12 +6532,16 @@ def voice_loop(brain: Brain, source: str | None = None, app: bool = False, liste
             elif kind in ("pause", "final", "typed") and text:
                 if text.lower().strip(" .!?") in EXIT_WORDS:
                     brain.leaving = True
-                    brain._stop.set()
+                    brain.end_it(brain._stop)
                     return
-                dealt = brain.overhear(text, kind != "pause", kind == "typed")
+                try:
+                    dealt = brain.overhear(text, kind != "pause", kind == "typed")
+                except Exception:  # it goes on hearing: a "stop" may come
+                    traceback.print_exc()
+                    dealt = False
                 if kind == "typed":
                     then += [] if dealt else [text]
-                    brain.hold(False)
+                    brain.hold("words", False)
                 elif dealt:
                     mic.cut()
         for words in then:
@@ -6517,7 +6553,9 @@ def voice_loop(brain: Brain, source: str | None = None, app: bool = False, liste
         nonlocal seen, front, hearing, greet
         if kind == "typed":  # it didn't look while they were typed
             seen = None
-            brain.hold(False)
+            brain.hold("words", False)
+            if text.at < brain.stopped_at:  # stop: that goes for what was typed before it, too
+                return False
         if kind == "start":
             hearing = True
             show_state()
@@ -6538,9 +6576,13 @@ def voice_loop(brain: Brain, source: str | None = None, app: bool = False, liste
             if text.lower().strip(" .!?") in EXIT_WORDS:
                 return True
             link.out(said=text)
-            shot = seen.result() if seen else brain.look()
-            front, brain.spoke, brain.typed = shot.app, mic.spoke, kind == "typed"
-            dealt = brain.hear(text, shot, final=(kind != "pause"))
+            brain.take_up()  # (a stop counts from here on, also while it looks)
+            try:
+                shot = seen.result() if seen else brain.look()
+                front, brain.spoke, brain.typed = shot.app, mic.spoke, kind == "typed"
+                dealt = brain.hear(text, shot, final=(kind != "pause"))
+            finally:
+                brain.busy = False
             if brain.leaving:  # said while it worked on a goal, or the app has quit
                 return True
             if dealt:

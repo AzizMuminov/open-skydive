@@ -44,28 +44,49 @@ def screen_recording_ok() -> bool:
     return bool(Quartz.CGPreflightScreenCaptureAccess())
 
 
-# While the person types to the agent, into the Mac app's own field, its hands are still: a click would take
-# the keyboard from that field, and what the agent types would land in it.
-_FREE = threading.Event()
-_FREE.set()
-_moved = 0.0     # when the last click or key went out,
-LANDS_S = 0.15   # and so long, in s, it may take until that has had its effect
+LANDS_S = 0.15   # s: so long it may take until a click or a key has had its effect
 
 
-def hold(still: bool) -> None:
-    """Hands still, from when this returns until hold(False): whoever clicks, types, opens or looks then, waits."""
-    if still:
-        _FREE.clear()
-        time.sleep(max(0.0, _moved + LANDS_S - time.monotonic()))
-    else:
-        _FREE.set()
+class Hands:
+    """The agent's hands, which can be told to be still. While the person has the Mac app's menu or field open, a click
+    would take the keyboard away from it, and what the agent types would land in it: whoever clicks, types, opens or
+    looks then, waits. A move that waits hasn't begun: if what is under way is stopped meanwhile, it isn't made."""
+
+    def __init__(self) -> None:
+        self.held: frozenset[str] = frozenset()  # for whom they are still
+        self.moved = 0.0                         # when the last click or key went out
+        self.given_up = lambda: False            # whether what is under way was stopped (agent.Brain)
+        self._change = threading.Condition()
+
+    def hold(self, who: str, still: bool) -> None:
+        """For `who`, from when this returns until it is taken back. They are free when nobody holds them."""
+        with self._change:
+            self.held = self.held | {who} if still else self.held - {who}
+            self._change.notify_all()
+        while still and (left := self.moved + LANDS_S - time.monotonic()) > 0:  # (a drag that has begun goes on to its end)
+            time.sleep(left)
+
+    def wake(self) -> None:
+        """Something was stopped: whoever waits looks whether it was that."""
+        with self._change:
+            self._change.notify_all()
+
+    def free(self) -> bool:
+        """Waits until they are. False: what is under way was stopped meanwhile."""
+        if not self.held:
+            return True
+        with self._change:
+            self._change.wait_for(lambda: not self.held or self.given_up())
+            return not self.given_up()
+
+    def move(self, goes_on: bool = False) -> None:
+        """Before each move, and each part of one (goes_on: it has begun)."""
+        if not goes_on and not self.free():
+            raise RuntimeError("the person said so")
+        self.moved = time.monotonic()
 
 
-def _hands() -> None:
-    """Before each move."""
-    global _moved
-    _FREE.wait()
-    _moved = time.monotonic()
+HANDS = Hands()
 
 
 def _need_ax() -> None:
@@ -296,7 +317,7 @@ def app_context(pid: int | None = None) -> dict:
 def open_app(name: str, timeout: float = 8.0) -> str:
     """Launch or switch to an app by name or path; waits until it is in front."""
     target = name if name.startswith("/") else (exact_app(name) or name)
-    _hands()
+    HANDS.move()
     proc = subprocess.run(["open", "-a", target], capture_output=True, text=True)
     if proc.returncode != 0:
         options = [os.path.basename(p)[:-4] for p in find_app_paths(name)[:5]]
@@ -334,7 +355,7 @@ def open_url(url: str, browser: str | None = None) -> str:
         front = frontmost_app()
         browser = front if front in BROWSERS else None
     cmd = ["open", "-a", browser, url] if browser else ["open", url]
-    _hands()
+    HANDS.move()
     proc = subprocess.run(cmd, capture_output=True, text=True)
     time.sleep(0.6)
     if proc.returncode:
@@ -353,7 +374,7 @@ def open_folder(name: str) -> str:
     path = os.path.expanduser(FOLDERS[name])
     if not os.path.exists(path):
         return f"failed: there is no {name} folder"
-    _hands()
+    HANDS.move()
     subprocess.run(["open", path], capture_output=True)
     deadline = time.time() + 4
     while time.time() < deadline and frontmost_app() != "Finder":
@@ -499,7 +520,7 @@ def _split_gaps(cand, whole) -> list[TextLine]:
 
 def screenshot(max_px: int = SHOT_PX) -> Shot:
     """Capture the main display; the copy for the model has its longest side at `max_px`."""
-    _FREE.wait()
+    HANDS.free()
     path = os.path.join(tempfile.gettempdir(), f"mac-agent-{os.getpid()}-{threading.get_ident()}.jpg")
     proc = subprocess.run(["screencapture", "-x", "-m", "-t", "jpg", path],
                           capture_output=True, text=True)
@@ -567,8 +588,7 @@ GOING_ON = (Quartz.kCGEventLeftMouseUp, Quartz.kCGEventRightMouseUp, Quartz.kCGE
 
 
 def _mouse(kind: int, x: float, y: float, button: int, clicks: int = 1, held: int = 0) -> None:
-    if kind not in GOING_ON:
-        _hands()
+    HANDS.move(goes_on=kind in GOING_ON)
     ev = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), button)
     Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, clicks)
     _plain(ev)
@@ -993,7 +1013,7 @@ MODIFIER_KEYS = [(Quartz.kCGEventFlagMaskShift, 56), (Quartz.kCGEventFlagMaskCon
 
 
 def _key(code: int, flags: int = 0, text: str | None = None) -> None:
-    _hands()
+    HANDS.move()
     try:
         for down in (True, False):
             ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
@@ -1112,7 +1132,7 @@ def system_key(name: str, times: int = 1) -> str:
     """Press a media key (volume, mute, play/pause, next, previous), like the keyboard's."""
     import AppKit
     _need_ax()
-    _hands()
+    HANDS.move()
     code = NX_KEYS[name]
     for _ in range(max(1, min(times, 16))):
         for state in (0xA, 0xB):  # key down, key up
@@ -2099,7 +2119,7 @@ def press_menu(item: MenuItem) -> str:
         at = _menu_title(item.ref)
         if at:
             time.sleep(_went(*at))
-        _hands()
+        HANDS.move()
         err = AX.AXUIElementPerformAction(item.ref, "AXPress")
         if err in (0, -25204):  # -25204: no answer in time (it opened a dialog): it was done
             return f"Chose {item.path}."

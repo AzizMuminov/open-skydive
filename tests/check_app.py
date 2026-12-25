@@ -29,6 +29,7 @@ def same(name: str, got, want) -> None:
 class Sound:
     """A stand-in for sounddevice: a microphone in a quiet room, which hears what `says` plays."""
     there = gives = True
+    late = 0.0  # s: until the first sound comes
     room, play, streams, lock = 0.001, [], [], threading.Lock()
 
     class InputStream:
@@ -43,6 +44,7 @@ class Sound:
             threading.Thread(target=self.run, daemon=True).start()
 
         def run(self):
+            time.sleep(Sound.late)
             while self.open:
                 if Sound.there and Sound.gives:
                     with Sound.lock:
@@ -71,7 +73,7 @@ heard, lengths = [""], []  # what Whisper makes of what is said, and how long th
 voice.transcribe = lambda audio: (lengths.append(len(audio) / voice.RATE), heard[0])[1]
 voice.set_vocabulary = lambda words: None
 voice.warm_up = lambda: None
-voice.DEAD_S = 0.2
+voice.DEAD_S, voice.FIRST_S = 0.2, 0.5
 agent.Brain.warm_early = lambda self: None  # (the made-up model has no connection)
 link.END_S = 1e6  # (it would end this test)
 
@@ -80,6 +82,13 @@ def says(words: str, secs: float = 0.6, loud: float = 0.3) -> None:
     heard[0] = words
     with Sound.lock:
         Sound.play[:] = [loud] * round(secs / voice.BLOCK_S)
+
+
+def hands(b) -> mac_actions.Hands:
+    """The real hands, for a made-up Mac: each job of a goal is a move."""
+    h = b.mac.HANDS = mac_actions.Hands()
+    h.given_up = lambda: b.leaving or b._stop.is_set()
+    return h
 
 
 class App:
@@ -132,7 +141,7 @@ class App:
         self.left.wait(4)
         for s in Sound.streams:
             s.abort()
-        Sound.there = Sound.gives = True
+        Sound.there, Sound.gives, Sound.late = True, True, 0.0
         Sound.play.clear()
 
 
@@ -196,7 +205,7 @@ def shown() -> None:
     Sound.play[:] = [0.3] * 3
     app.until(lambda: app.state == "hearing", 1.0)
     app.until(lambda: app.state == "listening", 1.0)
-    same("a cough: it listens again", app.all("state"), ["loading", "listening", "hearing", "listening"])
+    same("a cough: it listens again", app.all("state"), ["loading", "opening", "listening", "hearing", "listening"])
     app.quit()
 
 
@@ -253,6 +262,12 @@ def microphone() -> None:
     Sound.there = True
     same("back again: it listens by itself", (app.until(lambda: app.state == "listening"), app.all("tells")[-1]), (True, "I can hear you again."))
     app.quit()
+    b, Sound.late, n = cg.brain({NOTES: {}}), 0.35, len(Sound.streams)
+    app = App(b)
+    app.until(lambda: app.state == "listening")
+    says(NOTES)
+    same("a microphone that takes its time is waited for", (app.until(lambda: b.did == [NOTES]), len(Sound.streams) - n), (True, 1))
+    app.quit()
     for what in ("there", "gives"):
         setattr(Sound, what, False)
         b = cg.brain({NOTES: {}})
@@ -303,6 +318,28 @@ def trouble() -> None:
     b.look = look
     app.send(say=NOTES)
     same("a look that fails is no end either", app.until(lambda: len(b.did) == 2), True)
+    keep, b.keep_log = b.keep_log, lambda on: (_ for _ in ()).throw(OSError("the disk is full"))
+    app.send(log=True)
+    app.send(say=NOTES)
+    same("a line that can't be done: the next one is", (app.until(lambda: len(b.did) == 3), app.all("trouble")[-1]), (True, "the disk is full"))
+    app.quit()
+
+    def fails(c: str) -> bool:
+        if c == cg.SHOTS and not failed:
+            failed.append(1)
+            raise PermissionError("no picture")
+        return "yes?" if c == RISKY else True
+    failed: list = []
+    b = cg.brain({TIDY: cg.GOAL, RISKY: {}, "yes": {"reply": "yes"}}, cg.job(cg.SHOTS, **cg.FIRST), cg.job(cg.BILLS), end(), works=fails)
+    app = App(b, listen=False)
+    app.send(say=TIDY)
+    app.until(lambda: failed and not b.busy)
+    app.send(say=RISKY)
+    app.until(lambda: app.state == "waiting")
+    app.send(say="yes")
+    app.rests()
+    time.sleep(0.2)
+    same("an error in a goal: a yes to something else doesn't take it up again", b.did, [cg.SHOTS, RISKY, "(moved them)"])
     app.quit()
 
 
@@ -327,6 +364,15 @@ def stopping() -> None:
     same("stop, before it has begun: nothing is done", goal(0.15, lambda app: app.send(stop=True)), 0)
     same("the app quits before it has begun: nothing is done", goal(0.15, lambda app: app.quit()), 0)
     same("stop, in the middle: it was at the second or third", goal(0.42, lambda app: app.send(stop=True)) < 5, True)
+    b = cg.brain({TIDY: cg.GOAL}, *[cg.job(f"job {i}", **cg.FIRST) for i in range(40)])
+    look, b.look = b.look, lambda fresh=False: (time.sleep(0.3), look(fresh))[1]
+    app = App(b, listen=False)
+    app.send(say=TIDY)
+    time.sleep(0.1)
+    app.send(stop=True)
+    time.sleep(0.6)
+    same("stop, while it still looks at the screen for it: nothing is done", (b.did, "Stopping." in app.all("tells")), ([], True))
+    app.quit()
 
     b = cg.brain({TIDY: cg.GOAL, "stop": {"meant": "stop"}, NOTES: {}}, cg.job(cg.SHOTS, **cg.FIRST), end(), works=lambda c: at.append(b._stop.is_set()) or True)
     at, real = [], b.jev.ask
@@ -356,26 +402,25 @@ def stopping() -> None:
 
 def meanwhile() -> None:
     """Typed while it works on a goal."""
-    second = "find a hotel in Miami"
+    second, all_of_it = "find a hotel in Miami", [cg.job(f"job {i}", **cg.FIRST) for i in range(9)]
     b = cg.brain({TIDY: cg.GOAL, second: {**cg.GOAL, "meant": "nothing"}, "not the letters": {"meant": "more"}}, cg.job(cg.SHOTS, **cg.FIRST), cg.job(cg.BILLS), end(),
                  cg.job("open a hotel site", **cg.FIRST), end(), works=lambda c: time.sleep(0.2) or True)
-    still, b.mac.hold = [], lambda on: still.append((on, len(b.did)))
     app = App(b)
     app.send(say=TIDY)
     app.until(lambda: b.did)
-    still.clear()
-    app.send(hold=True)
     app.send(say="not the letters")
-    app.until(lambda: len(still) == 2)
-    same("its hands are still until what is typed is understood", (still, app.all("held"), b.goal.heard), ([(True, 1), (False, 1)], [True], ["not the letters"]))
+    app.until(lambda: b.goal and b.goal.heard)
+    same("what is said about the goal reaches it", b.goal.heard, ["not the letters"])
     app.send(say=second)
     app.until(lambda: "open a hotel site" in b.did)
     app.rests()
     same("another goal comes next, and it says so", (b.did, "I'll do that next." in app.all("tells")), ([cg.SHOTS, cg.BILLS, "open a hotel site"], True))
     app.quit()
 
-    b = cg.brain({TIDY: cg.GOAL, NOTES: {}}, *[cg.job(f"job {i}", **cg.FIRST) for i in range(9)], works=lambda c: time.sleep(0.3) or True)
-    app = App(b)
+    def goal(says_: dict, *turns, wait: float = 0.2):
+        b = cg.brain({TIDY: cg.GOAL, **says_}, *turns or all_of_it, works=lambda c: time.sleep(wait) or True)
+        return b, App(b, listen=False)
+    b, app = goal({NOTES: {}}, wait=0.3)
     app.send(say=TIDY)
     app.until(lambda: b.did)
     app.send(stop=True)
@@ -383,16 +428,118 @@ def meanwhile() -> None:
     app.until(lambda: NOTES in b.did)
     same("typed right after a stop: that is done next", b.did, ["job 0", NOTES])
     app.quit()
+    b, app = goal({second: {**cg.GOAL, "meant": "nothing"}})
+    app.send(say=TIDY)
+    app.until(lambda: b.did)
+    app.send(say=second)
+    app.until(lambda: "I'll do that next." in app.all("tells"))
+    app.send(stop=True)
+    app.rests()
+    time.sleep(0.3)
+    same("typed before a stop: that isn't done any more", (len(b.did) < 4, b.goal.said, app.state), (True, TIDY, "off"))
+    app.quit()
+    b, app = goal({"not the letters": {"meant": "more"}}, wait=0.05)
+    app.into.write(json.dumps({"say": TIDY}) + "\n" + json.dumps({"say": "not the letters"}) + "\n")
+    app.until(lambda: "OK." in app.all("tells"), 1.0)
+    same("typed in one go: the second line reaches the goal of the first", ("OK." in app.all("tells"), "not the letters" in b.did), (True, False))
+    app.send(stop=True)
+    app.rests()
+    app.quit()
 
-    mac_actions.hold(True)
-    moved: list = []
-    t = threading.Thread(target=lambda: (mac_actions._hands(), moved.append(1)), daemon=True)
+    late = threading.Event()
+
+    def last():
+        late.set()
+        time.sleep(0.4)  # the answer is on its way
+        return end()
+    b, app = goal({"and the bills, too": {"meant": "more"}}, cg.job(cg.SHOTS, **cg.FIRST), last, cg.job(cg.BILLS), end(), wait=0.0)
+    app.send(say=TIDY)
+    late.wait(2)
+    app.send(say="and the bills, too")
+    app.until(lambda: b.goal is None)
+    same("said while the last answer is on its way: it is done, too", b.did, [cg.SHOTS, cg.BILLS])
+    app.quit()
+
+    b, n = cg.brain({TIDY: cg.GOAL, "stop": {"meant": "stop"}}, *all_of_it, works=lambda c: time.sleep(0.1) or True), []
+    real = b.overhear
+
+    def trips(*a) -> bool:
+        n.append(1)
+        if len(n) == 1:
+            raise ValueError("a fault")
+        return real(*a)
+    b.overhear = trips
+    app = App(b)
+    app.send(say=TIDY)
+    app.until(lambda: b.did)
+    with contextlib.redirect_stderr(io.StringIO()):
+        app.send(say="stop")
+        app.send(say="stop")
+        app.until(lambda: len(n) == 2)
+        app.rests()
+    same("a fault with one line typed in a goal: the next one is heard", (len(n), len(b.did) < 5), (2, True))
+    app.quit()
+
+
+def still() -> None:
+    """While the app's menu or field is open, its hands are still."""
+    def goal(says_: dict):
+        moves: list = []
+
+        def job(c: str) -> bool:
+            time.sleep(0.03)
+            try:
+                h.move()
+            except RuntimeError:
+                return False
+            moves.append(c)
+            return True
+        b = cg.brain({TIDY: cg.GOAL, **says_}, *[cg.job(f"job {i}", **cg.FIRST) for i in range(60)], works=job)
+        h = hands(b)
+        app = App(b, listen=False)
+        app.send(say=TIDY)
+        app.until(lambda: moves)
+        app.send(hold=True)
+        app.until(lambda: app.all("held"))
+        return b, app, h, moves
+    b, app, h, moves = goal({"not the letters": {"meant": "more"}})
+    n = len(moves)
+    time.sleep(0.3)
+    same("held: nothing moves", len(moves) - n, 0)
+    real, b.jev.ask = b.jev.ask, lambda s, q, i=None: (time.sleep(0.3 if "meant" in q else 0), real(s, q, i))[1]
+    app.send(say="not the letters", hold=False)
+    time.sleep(0.15)
+    waits = len(moves) - n
+    same("until the words typed there are understood", (waits, app.until(lambda: len(moves) > n)), (0, True))
+    app.send(hold=True)  # the field once more,
+    app.until(lambda: len(app.all("held")) == 3)
+    app.send(say="not the letters", hold=False)
+    app.send(hold=True)  # and at once the menu
+    app.until(lambda: len(app.all("held")) == 5)
+    n = len(moves)
+    time.sleep(0.6)
+    same("words that are understood don't let go for the menu", len(moves) - n, 0)
+    app.send(stop=True)
+    app.send(hold=False)
+    app.rests()
+    same("stop, while it waits: that move isn't made any more", (len(moves) - n, app.all("tells")[-1]), (0, "Stopped. Say “go on” to go on."))
+    app.quit()
+    for how, act in (("\"quit\" typed", lambda app: app.send(say="quit", hold=False)), ("the app quits", lambda app: app.into.close())):
+        b, app, h, moves = goal({})
+        n = len(moves)
+        act(app)
+        same(f"{how} while its hands are still: it ends at once, without another move", (app.left.wait(1.5), len(moves) - n), (True, 0))
+        app.into.closed or app.quit()
+    h, went = mac_actions.Hands(), []
+    h.move()
+    h.hold("app", True)
+    t = threading.Thread(target=lambda: went.append(h.free()), daemon=True)
     t.start()
-    t.join(0.2)
-    waits = not moved
-    mac_actions.hold(False)
-    t.join(2.0)
-    same("held: a move waits until it may", (waits, moved), (True, [1]))
+    t.join(0.1)
+    waits = not went
+    h.hold("app", False)
+    t.join(1.0)
+    same("a look waits, too", (waits, went, time.monotonic() - h.moved >= mac_actions.LANDS_S), (True, [True], True))
 
 
 def told() -> None:
@@ -463,7 +610,8 @@ def line() -> None:
 
 
 def main() -> int:
-    for check in (typing, shown, old_yes, microphone, both, trouble, stopping, meanwhile, told, line):
+    checks = (typing, shown, old_yes, microphone, both, trouble, stopping, meanwhile, still, told, line)
+    for check in [c for c in checks if not sys.argv[1:] or c.__name__ in sys.argv[1:]]:
         with contextlib.redirect_stdout(io.StringIO()):
             check()
     if BAD:

@@ -78,6 +78,7 @@ END_S = 1.2             # quiet this long: the utterance is over
 MAX_S = 25              # longest utterance
 MIN_SPEECH_S = 0.3      # ignore clicks and bumps shorter than this
 DEAD_S = 2.0            # not one block for this long, not even a quiet one: the microphone has gone
+FIRST_S = 6.0           # and this long for its first one: a wireless headset takes a while. Then twice that, and so on
 ROOM = 10               # blocks, half a second: so long the noise of the room is measured
 BREAK = object()        # in Mic.blocks: the sound breaks off here
 LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "en")  # fixed language: no guessing Chinese from noise
@@ -160,6 +161,11 @@ def _rms(block: np.ndarray) -> float:
     return float(np.sqrt(np.mean(block ** 2)))
 
 
+class Typed(str):
+    """Words that were typed, and when."""
+    at = 0.0
+
+
 class Mic:
     def __init__(self, source: str | os.PathLike | Iterable | None = None, listen: bool = True):
         """The microphone (source None), or audio from elsewhere for tests and demos: a path
@@ -173,6 +179,7 @@ class Mic:
         self.why = ""                   # and why nothing can be heard, then
         self.lock = threading.Lock()    # it is switched on another thread
         self._opened = self._gave = self._cut = False  # (_gave: sound came since it was opened)
+        self._patience = FIRST_S        # so long it may take until the first sound comes
         self.t0: float | None = None  # when the audio of a file began playing (wall clock)
         self.spoke: float | None = None  # when the last word ended, as events() last saw it
         self._pull: Iterator[np.ndarray] | None = None
@@ -205,7 +212,7 @@ class Mic:
         return True
 
     def _came(self, data: np.ndarray, *_) -> None:
-        self._gave = True
+        self._gave, self._patience = True, FIRST_S
         self.blocks.put(data[:, 0].copy())
 
     def _open(self) -> None:
@@ -239,6 +246,7 @@ class Mic:
             if self.on:
                 if self.stream is not None:
                     if not self._gave:
+                        self._patience *= 2
                         self._cant("it gives no sound")
                     self._close()
                 self._open()
@@ -266,6 +274,9 @@ class Mic:
 
     def say(self, words: str) -> None:
         """Typed words, for events()."""
+        if not isinstance(words, Typed):
+            words = Typed(words)
+            words.at = time.monotonic()
         self.blocks.put(words)
 
     def end(self) -> None:
@@ -273,7 +284,8 @@ class Mic:
         self.blocks.put(None)
 
     def _take(self, over: threading.Event | None = None) -> list:
-        """All that has come since the last time, waiting for the first of it, or until `over`."""
+        """All that has come since the last time, waiting for the first of it, or until `over`; at most one typed
+        line, as the last: who listens next, on another thread, gets the ones after it."""
         if self._pull is not None:
             return [next(self._pull, None)]
         got, since = [], time.monotonic()
@@ -281,10 +293,11 @@ class Mic:
             try:
                 got.append(self.blocks.get(timeout=BLOCK_S if over else DEAD_S if self.on else None))
             except queue.Empty:
-                if self.on and time.monotonic() - since >= DEAD_S:
+                opened = self.stream is not None and not self._gave
+                if self.on and time.monotonic() - since >= (self._patience if opened else DEAD_S):
                     self._open_anew()
                     since = time.monotonic()
-        while got and not self.blocks.empty():
+        while got and not isinstance(got[-1], str) and not self.blocks.empty():
             got.append(self.blocks.get_nowait())
         return got
 
@@ -325,8 +338,7 @@ class Mic:
     def events(self, over: threading.Event | None = None) -> Iterator[tuple[str, str | None]]:
         """What is said, as the module's description says. With `over`, only until that is set:
         a second one on another thread, while the agent works on a goal and the first waits."""
-        if over is None:
-            print("Listening...")
+        told = over is not None  # that it listens: once it knows how loud the room is
         preroll: collections.deque = collections.deque(maxlen=6)  # 0.3 s before speech
         frames: list[np.ndarray] = []
         quiet = loud_s = 0.0
@@ -343,6 +355,8 @@ class Mic:
                 yield "typed", words
             if any(b is None for b in pending):  # the audio ended, or the app has gone: these are the last
                 ended = True
+                if not told:
+                    print("Listening...")
                 if over:
                     self.blocks.put(None)  # for the one that waits, which ends then too
             broke = max((n for n, b in enumerate(pending) if b is BREAK), default=None)
@@ -364,6 +378,9 @@ class Mic:
                     if not self._measure(loudness):
                         continue
                     if not knew:
+                        if not told:
+                            print("Listening...")
+                        told = True
                         yield "ready", None
                 loud = loudness > self.threshold
                 if not frames:

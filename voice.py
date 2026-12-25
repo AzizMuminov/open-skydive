@@ -9,6 +9,7 @@ Mic.events() yields, for each thing you say:
                        whether it is a finished command, and acts if so). After an "early",
                        nothing was said since, so it is that text: Whisper doesn't run again
     ("final", text)    you stayed quiet for END_S: what you said is over ("" if it was noise)
+    ("typed", text)    words from the Mac app's text field (say): they are complete as they are
 If you speak again after "early", that pause doesn't come: the next "early" and "pause" come
 at your next pause. After acting on a pause, call mic.cut(): anything said after that is a new
 utterance. The microphone keeps recording into a queue while the agent works, so nothing is lost.
@@ -72,6 +73,7 @@ EARLY_S = float(os.environ.get("EARLY_S", 0.2))
 END_S = 1.2             # quiet this long: the utterance is over
 MAX_S = 25              # longest utterance
 MIN_SPEECH_S = 0.3      # ignore clicks and bumps shorter than this
+DEAD_S = 2.0            # not one block for this long, not even a quiet one: the microphone has gone
 LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "en")  # fixed language: no guessing Chinese from noise
 
 _prompt = ""
@@ -153,21 +155,25 @@ def _rms(block: np.ndarray) -> float:
 
 
 class Mic:
-    def __init__(self, source: str | os.PathLike | Iterable | None = None):
+    def __init__(self, source: str | os.PathLike | Iterable | None = None, listen: bool = True):
         """The microphone (source None), or audio from elsewhere for tests and demos: a path
         (a .wav file, or raw 16 kHz mono 16-bit PCM named .raw, at real-time pace, or a FIFO as
-        its writer sends) or an iterable of float32 blocks."""
-        self.blocks: queue.Queue[np.ndarray | None] = queue.Queue()  # None: the audio ended
+        its writer sends) or an iterable of float32 blocks. listen=False: the microphone stays
+        off until listen(True)."""
+        self.blocks: queue.Queue[np.ndarray | str | None] = queue.Queue()  # str: typed words,
+        #                                                                    None: the audio ended
         self.stream = None
+        self.wanted = source is None and listen
+        self.lock = threading.Lock()    # the microphone is switched on another thread
+        self.room: list | None = None   # the loudness of the room, while it is measured anew
+        self.threshold = 0.01
         self.t0: float | None = None  # when the audio of a file began playing (wall clock)
         self.spoke: float | None = None  # when the last word ended, as events() last saw it
         self._pull: Iterator[np.ndarray] | None = None
         if source is None:
-            import sounddevice as sd  # only for the microphone
-            self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
-                                         blocksize=BLOCK,
-                                         callback=lambda data, *_: self.blocks.put(data[:, 0].copy()))
-            self.stream.start()
+            if not listen:
+                return
+            self._open()
         elif isinstance(source, (str, os.PathLike)):
             audio = _open_audio(os.fspath(source))  # a FIFO waits here for its writer
             threading.Thread(target=self._feed, args=audio, daemon=True,
@@ -182,14 +188,67 @@ class Mic:
                     self.blocks.put(None)  # for events(), which then ends at once
                 break
             room.append(block)
-        noise = np.mean([_rms(b) for b in room]) if room else 0.0
-        self.threshold = max(noise * 3.0, 0.01)
+        self._set_threshold([_rms(b) for b in room])
+
+    def _set_threshold(self, room: list[float]) -> None:
+        self.threshold = max((float(np.mean(room)) if room else 0.0) * 3.0, 0.01)
+
+    def _open(self) -> None:
+        import sounddevice as sd  # only for the microphone
+        self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=BLOCK,
+                                     callback=lambda data, *_: self.blocks.put(data[:, 0].copy()))
+        self.stream.start()
+
+    def _open_again(self) -> None:
+        """The microphone that is there now. If there is none, the next try comes after DEAD_S."""
+        import sounddevice as sd
+        with self.lock:
+            if not self.wanted:
+                return
+            stream, self.stream, self.room = self.stream, None, []
+            try:
+                if stream is not None:
+                    stream.abort()
+                    stream.close()
+                sd._terminate()  # PortAudio looks for devices only as it starts
+                sd._initialize()
+                self._open()
+            except Exception as e:
+                print(f"The microphone isn't there: {e}")
+
+    @property
+    def on(self) -> bool:
+        return self.wanted
+
+    def listen(self, on: bool) -> None:
+        """The microphone off, so that macOS shows it as off, or on again. Typed words come in either way."""
+        with self.lock:
+            if on and self.stream is None:
+                self.room = []  # it is another room by now, or another microphone
+                self._open()
+            elif not on and self.stream is not None:
+                stream, self.stream = self.stream, None
+                stream.stop()
+                stream.close()
+            self.wanted = on
+
+    def say(self, words: str) -> None:
+        """Typed words, for events()."""
+        self.blocks.put(words)
+
+    def end(self) -> None:
+        """Nothing comes any more: events() ends."""
+        self.blocks.put(None)
 
     def _take(self) -> np.ndarray | None:
         """The next 50 ms of audio, waiting for it; None once the audio has ended."""
         if self._pull is not None:
             return next(self._pull, None)
-        return self.blocks.get()
+        while True:
+            try:
+                return self.blocks.get(timeout=DEAD_S if self.wanted else None)
+            except queue.Empty:  # the Mac slept, or the microphone was unplugged
+                self._open_again()
 
     def _feed(self, f, channels: int, paced: bool, left: int | None, head: bytes) -> None:
         """Puts a file's or FIFO's audio into self.blocks 50 ms at a time, then None."""
@@ -243,7 +302,11 @@ class Mic:
             pending = [self._take()]
             while not self.blocks.empty():
                 pending.append(self.blocks.get_nowait())
-            if pending[-1] is None:  # the audio ended (a file or FIFO): these are the last
+            for words in [b for b in pending if isinstance(b, str)]:
+                self.spoke = time.time()
+                yield "typed", words
+            pending = [b for b in pending if not isinstance(b, str)]
+            if pending and pending[-1] is None:  # the audio ended (a file or FIFO): these are the last
                 ended = True
                 pending.pop()
                 if over:
@@ -252,6 +315,12 @@ class Mic:
                 self._cut, frames, text, early = False, [], "", False
                 preroll.clear()
             for block in pending:
+                if self.room is not None:  # the microphone was switched on again: 0.5 s of room noise
+                    self.room.append(_rms(block))
+                    if len(self.room) >= 10:
+                        self._set_threshold(self.room)
+                        self.room = None
+                    continue
                 loud = _rms(block) > self.threshold
                 if not frames:
                     preroll.append(block)

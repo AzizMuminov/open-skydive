@@ -31,7 +31,7 @@ import mac_actions as mac
 
 mac.resolve_names(__name__)  # safe to use from the logging thread
 ON = os.environ.get("AGENT_LOG", "1") != "0"
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+ROOT = os.environ.get("SKYDIVE_LOGS") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
 KEEP_RUNS = 20
 
 

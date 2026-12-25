@@ -14,3 +14,6 @@ tests/out/
 .DS_Store
 my_recipes/
 my_memory/
+
+# The Mac app, built (app/build.py)
+app/build/

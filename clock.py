@@ -196,7 +196,7 @@ def _own(rows: list[dict], kind: str) -> float:
 
 
 if __name__ == "__main__":
-    logs = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+    logs = os.environ.get("SKYDIVE_LOGS") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
     runs = sys.argv[1:] or sorted(d for d in (os.path.join(logs, n) for n in (
         os.listdir(logs) if os.path.isdir(logs) else ())) if os.path.exists(os.path.join(d, FILE)))
     if not runs:

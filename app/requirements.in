@@ -1,0 +1,19 @@
+# What goes into the Mac app: what ../requirements.txt brings, without the tests and without what mlx-whisper needs only to
+# download or convert models or for the times of single words (shims/ stands in for those three). Each package by name.
+pyobjc-core
+pyobjc-framework-ApplicationServices
+pyobjc-framework-Cocoa
+pyobjc-framework-CoreML
+pyobjc-framework-CoreText
+pyobjc-framework-Quartz
+pyobjc-framework-Vision
+sounddevice
+cffi
+pycparser
+numpy
+mlx
+mlx-metal
+mlx-whisper
+tiktoken
+regex
+tqdm

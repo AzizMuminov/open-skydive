@@ -11,6 +11,7 @@ import contextlib
 import io
 import os
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -66,6 +67,7 @@ class Brain(agent.Brain):
         self.jev = SimpleNamespace(ask=self.check, last_ms=1.0)
         self._to_page = self._after = self._holds = self.pending = self._heard = None
         self._retries, self._unsure_sound, self.pointer_placed, self._last_key = 0, True, False, None
+        self._stop = threading.Event()
         self.says_done = 0.05  # what the model says of command_done in a step's own answers
         self.finishes = 0.95   # and of the step finishing the command
         self.looks_done = 0.05  # and in the check, when nothing changed

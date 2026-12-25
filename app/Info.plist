@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleDisplayName</key><string>Open Skydive</string>
+	<key>CFBundleExecutable</key><string>Open Skydive</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>Open Skydive</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+	<key>LSArchitecturePriority</key><array><string>arm64</string></array>
+	<key>LSMultipleInstancesProhibited</key><true/>
+	<key>LSUIElement</key><true/>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSHumanReadableCopyright</key><string>© 2026 Aziz Muminov. MIT license.</string>
+	<key>NSMicrophoneUsageDescription</key><string>Open Skydive listens for what you want done. Your voice is turned into text on this Mac and never leaves it.</string>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>

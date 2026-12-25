@@ -185,9 +185,9 @@ MICS: list = []  # the microphones voice_loop made, to know when their audio sta
 
 
 class Mic(voice.Mic):
-    def __init__(self, source=None):
+    def __init__(self, source=None, listen=True):
         assert source is not None, "no microphone here"
-        super().__init__(source)
+        super().__init__(source, listen)
         MICS.append(self)
 
 

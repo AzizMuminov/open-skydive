@@ -70,6 +70,7 @@ import clock
 import decide
 import eyes
 import goals
+import link
 import mac_actions
 import notes
 import recipes
@@ -2475,6 +2476,7 @@ class Brain:
         self.ears = None  # hears what is said while it works on a goal (voice_loop sets it)
         self.leaving = False            # the user said to quit while it worked on one
         self._stop = threading.Event()  # ... or to stop
+        self.busy = False               # it carries out what was said last
         self._overheard = ("", "")      # what was said last meanwhile, and what it was
         self._to_page: tuple | None = None  # the last step went to a page: (the look before, opened)
         self._after: mac_actions.Shot | None = None  # the look of the last command's check
@@ -3141,7 +3143,7 @@ class Brain:
         for n in range(MOST_SCREENS + 1):
             if self.in_view(command, shot) and (not shows or self.holds(shows, shot, MAYBE)):
                 return f"Scrolled {way} until it was in view." if n else "It is in view already."
-            if n == MOST_SCREENS or self.at_work and self._stop.is_set():
+            if n == MOST_SCREENS or self._stop.is_set():
                 return f"stopped: {n} screens further {way}, and it isn't in view yet"
             w = shot.window or (0.0, 0.0, 1.0, 1.0)
             self.mac.scroll_by(shot, *at, 0.0, (0.85 if way == "down" else -0.85) * (w[3] - w[1]))
@@ -3898,7 +3900,12 @@ class Brain:
         with clock.span("said", clean(said)) as span:
             span.more = {"time": time.strftime("%H:%M:%S"), "waited": round(now - spoke, 3)}
             clock.lap()  # the time before this isn't the first record's
-            dealt = self._hear(said, shot, final)
+            self.busy = True
+            try:
+                dealt = self._hear(said, shot, final)
+            finally:
+                self.busy = False
+                self._stop.clear()
         if self.acted and not self.pursued:  # (a goal sums itself up: finish, rest)
             print(f"  time: first action {self.acted - spoke:.2f} s after the last word; "
                   f"{times.stop()}")
@@ -4085,6 +4092,7 @@ class Brain:
         """Say something on the screen, in a bubble by the gold pointer (for `secs`, or until the
         next thing it says), and in the terminal."""
         print(f"  {text}")
+        link.out(tells=text)
         self.show(text, secs)
 
     def show(self, text: str, secs: float) -> None:
@@ -5283,6 +5291,12 @@ class Brain:
             self.book.save(r)
         return r
 
+    def halt(self) -> None:
+        """Stop what it is doing, after the move under way (the Mac app's menu)."""
+        if self.busy and not self._stop.is_set():
+            self._stop.set()
+            self.tell("Stopping.")
+
     def overhear(self, said: str, final: bool) -> bool:
         """Words said while it works on a goal, on the thread that listens then: "stop" stops it
         after the step it is doing, and what is about the goal goes to the language model with the
@@ -5334,6 +5348,7 @@ class Brain:
         "waiting", "not understood"), and a line saying so. It is made before the step's
         result is printed, so the line never comes after the "Listening..." that follows.
         Never raises: a sound must not stop a command."""
+        link.out(state={"acting": "working", "waiting": "waiting"}.get(kind, "listening"))
         try:
             play = getattr(self.mac, "sound", None)
             made = bool(play and play(kind))
@@ -5400,7 +5415,7 @@ class Brain:
                 self.sound("not understood")
 
         for step in range(len(steps), MAX_STEPS):
-            if self.at_work and self._stop.is_set():
+            if self._stop.is_set():
                 steps.append("stopped: the person said so")
                 ok = False
                 break
@@ -6327,10 +6342,12 @@ def likely_apps(brain: Brain, front: str | None = None) -> list[str]:
     return [*brain.browsers, *brain.mac.running_apps(), *([front] if front else [])]
 
 
-def voice_loop(brain: Brain, source: str | None = None) -> None:
+def voice_loop(brain: Brain, source: str | None = None, app: bool = False, listen: bool = True) -> None:
     """Listens and acts until you say 'quit', or until the audio from `source` (a file or
-    FIFO instead of the microphone, see voice.Mic) ends."""
+    FIFO instead of the microphone, see voice.Mic) ends. app: the Mac app started it (link.py),
+    and typed words come in, too. listen=False: with the microphone off."""
     print("Loading the speech model (the first run downloads it: about 145 MB)...")
+    link.out(state="loading")
     import voice  # loads the speech model
     voice.set_vocabulary(likely_apps(brain))
     voice.warm_up()
@@ -6338,7 +6355,7 @@ def voice_loop(brain: Brain, source: str | None = None) -> None:
     if source:
         print(f"Taking the audio from {source} instead of the microphone.")
     try:
-        mic = voice.Mic(source)
+        mic = voice.Mic(source, listen=listen)
     except (OSError, ValueError) as e:  # a file it can't read, or not 16 kHz 16-bit audio
         if not source:
             raise
@@ -6352,16 +6369,26 @@ def voice_loop(brain: Brain, source: str | None = None) -> None:
         """While it works on a goal, on a thread of its own: hears "stop", and what else is said
         about the goal, until `over`."""
         for kind, text in mic.events(over):
-            if kind in ("pause", "final") and text:
+            if kind in ("pause", "final", "typed") and text:
                 if text.lower().strip(" .!?") in EXIT_WORDS:
                     brain.leaving = True
                     brain._stop.set()
                     return
-                if brain.overhear(text, kind == "final"):
+                if brain.overhear(text, kind != "pause"):
                     mic.cut()
     brain.ears = ears
+
+    def rest() -> None:
+        link.out(state="waiting" if brain.pending else "listening" if mic.on or source else "off")
+    if app:
+        link.follow(brain, mic)
+        brain.tell("Listening. Say what you want done." if mic.on or source else "Ready. Type a goal from the menu bar.", 5.0)
+    rest()
     for kind, text in mic.events():
+        if kind == "typed":  # it didn't look while they were typed
+            seen = None
         if kind == "start":
+            link.out(state="hearing")
             seen = brain.look_soon()  # look at the screen while you're still talking
             brain.warm_early()
             voice.set_vocabulary(likely_apps(brain, front))  # the app in front may have changed
@@ -6371,15 +6398,25 @@ def voice_loop(brain: Brain, source: str | None = None) -> None:
         elif text:
             if text.lower().strip(" .!?") in EXIT_WORDS:
                 return
+            link.out(said=text)
             shot = seen.result() if seen else brain.look()
             front, brain.spoke = shot.app, mic.spoke
-            if brain.hear(text, shot, final=(kind == "final")):
-                if brain.leaving:  # said while it worked on a goal
-                    return
+            dealt = brain.hear(text, shot, final=(kind != "pause"))
+            if brain.leaving:  # said while it worked on a goal, or the app has quit
+                return
+            if dealt:
                 mic.cut()  # anything said after this is a new command
                 seen = None
                 print("Listening...")
+                rest()
+        elif kind == "final":  # it was no speech
+            rest()
     print("The voice input ended.")
+
+
+def version() -> str:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")) as f:
+        return f.read().strip()
 
 
 def main() -> None:
@@ -6408,8 +6445,12 @@ def main() -> None:
                         "isn't understood (SKYDIVE_SOUNDS=off does the same; "
                         "SKYDIVE_SOUNDS=silent plays none but still prints the '(sound: ...)' "
                         "lines, for a recording that adds the sounds later)")
+    p.add_argument("--version", action="version", version=f"Open Skydive {version()}")
+    p.add_argument("--app", choices=("listen", "off"), help=argparse.SUPPRESS)  # started by the Mac app: link.py
     p.add_argument("command", nargs="*", help="run one command and exit")
     args = p.parse_args()
+    if args.app:
+        link.open_up()
     if args.voice_input and not os.path.exists(args.voice_input):
         raise SystemExit(f"No such file or FIFO: {args.voice_input}")
     if args.no_sounds:
@@ -6434,6 +6475,8 @@ def main() -> None:
             model = jev.model  # the model that answers (Ollama's name for it, if Ollama does)
     except decide.DecisionError as e:
         raise SystemExit(str(e))
+    if args.app and not key and decide.on_openrouter(url):
+        raise SystemExit("There is no OpenRouter key in the Keychain.")
     if not key and decide.on_openrouter(url):
         raise SystemExit("No API key. Store your OpenRouter key in the Keychain (it will ask):\n"
                          f'  security add-generic-password -a "$USER" -s {decide.KEYCHAIN_SERVICE} -w\n'
@@ -6441,6 +6484,8 @@ def main() -> None:
                          "README.")
     missing = [n for n, ok in (("Screen Recording", mac_actions.screen_recording_ok()),
                                ("Accessibility", mac_actions.accessibility_ok())) if not ok]
+    if missing and args.app:
+        raise SystemExit(f"macOS doesn't allow it yet: {' and '.join(missing)}.")
     if missing:
         raise SystemExit(f"Missing permission: {' and '.join(missing)}. Turn it on for the app "
                          "you run this from (Terminal, iTerm, or Claude for its terminal panel) in "
@@ -6462,8 +6507,8 @@ def main() -> None:
     try:
         if args.command:
             brain.hear(" ".join(args.command), brain.look(), final=True)
-        elif args.voice or args.voice_input:
-            voice_loop(brain, args.voice_input)
+        elif args.voice or args.voice_input or args.app:
+            voice_loop(brain, args.voice_input, bool(args.app), args.app != "off")
         else:
             while True:
                 text = input("you> ").strip()

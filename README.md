@@ -34,17 +34,34 @@
   that the goal is reached.
 - **Fast:** a decision model picks every step in about 0.1 s, and a language model only plans. Three
   flight sites take 50 seconds.
-- **Cheap:** 1 to 5 US cents a goal, about US$0.003 a single command. No subscription.
+- **Cheap:** 1 to 5 US cents a goal, about US$0.003 a single command, up to 50 cents an hour of talk near the
+  microphone. No subscription.
 - **Learns:** what worked on a website becomes a recipe, a short text file. Next time one pick fills
   in the whole form. When the site changes, the recipe is repaired.
 - **You stay in charge:** you see every move, "stop" stops it, and it asks before it sends, buys or
   deletes anything.
-- **Private speech:** local ASR (Whisper); your voice never leaves the Mac.
+- **Local speech recognition:** Whisper runs on your Mac. The sound never leaves it, only the text does.
 
 ## Installation
 
-You need a Mac with Apple silicon, [uv](https://docs.astral.sh/uv/) (`brew install uv`) and an
-[OpenRouter](https://openrouter.ai) API key.
+You need a Mac with Apple silicon, macOS 14 or later and an [OpenRouter](https://openrouter.ai) API key.
+
+### The app
+
+[**Download Open Skydive 0.0.0**](https://github.com/AzizMuminov/open-skydive/releases/download/v0.0.0/Open-Skydive-0.0.0.dmg)
+(175 MB, with everything inside)
+
+1. Open the disk image and drag Open Skydive into Applications.
+2. Open it from there. macOS says that it was not opened, because the app isn't registered with Apple. Click **Done**.
+3. Go to System Settings > Privacy & Security, all the way down, and click **Open Anyway**.
+4. The app's window guides you through the API key and the three permissions.
+
+From then on it sits in the menu bar, as a pointer. Say what you want done, or choose "Type a Goal…".
+[More about the app](app/README.md)
+
+### From the source
+
+This needs [uv](https://docs.astral.sh/uv/) (`brew install uv`).
 
 ```bash
 git clone https://github.com/AzizMuminov/open-skydive.git && cd open-skydive
@@ -170,14 +187,16 @@ Then, in another terminal: `.venv/bin/python agent.py --local --voice`. llama.cp
 - Speech is transcribed on the Mac. With `--local`, nothing leaves it.
 - With a model on OpenRouter, each step sends what you said, your last few commands and the
   names of what is on screen and of what you taught it, plus a screenshot when a step needs one.
+  While it listens, this also goes for talk nearby that isn't meant for it.
 - While it works on a goal, the language model gets the words of the page or window in front, or a
   screenshot where they say too little, only at hosts that store nothing.
   [What is sent](docs/how-it-works.md#privacy)
-- Screenshots and decisions are logged in `logs/` on the Mac; `AGENT_LOG=0` turns this off.
+- Screenshots and decisions are logged in `logs/` on the Mac; `AGENT_LOG=0` turns this off. The app
+  keeps no log unless you switch it on.
 
 ## Limitations
 
-- Apple silicon, the main display and English only; runs from a terminal.
+- Apple silicon, the main display and English only.
 - It answers on the screen; it doesn't speak.
 - "Quit" alone ends Open Skydive. To quit an app, name it: "quit Safari".
 - macOS has one pointer, so yours moves with each click.

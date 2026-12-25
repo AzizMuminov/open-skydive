@@ -258,6 +258,40 @@ def astray() -> None:
     same("clicked where its name stands", page.did[:1], ["click at 0.64"])
 
 
+def late() -> None:
+    """Back at a list, whose page takes a moment: it still shows the title and the words of the page that it has only just
+    left, and the list comes while the model is asked. An answer about that one doesn't count, so it doesn't go back
+    once more."""
+    class Slow(Page):
+        at, there = "post", False
+
+        def window_nodes(self, pid=None, beyond=False, letters=0, **_):
+            time.sleep(0.01)  # (the question is on its way by then)
+            old = self.at == "post" or not self.there
+            return [Node(0, "AXRadioButton", "AXTabButton", "A post" if old else "The list", "1", (0., .05, .1, .08)),
+                    Node(0, "AXButton", "", "Go back", "", (.1, .05, .12, .08)),
+                    Node(0, "AXWebArea", "", "", f"https://a.example/{self.at}", (0., .13, 1., 1.)),
+                    Node(1, "AXLink", "", "A comment" if self.at == "post" else "Related" if old else "Another post", "",
+                         (.4, .4, .5, .43), part=(0., .13, 1., 1.))]
+
+        def click(self, shot, x, y, **_):
+            self.did.append("back")
+            self.at = {"post": "list", "list": "start"}[self.at]
+            return "Clicked."
+
+    class Reads(Model):  # what it is told is all that it goes by
+        def ask(self, state, questions, images=None):
+            if "action" in questions:
+                self.picks = [step("done", command_done=.9) if "Another post" in str(state) else step(
+                    "click", target=next(x for x in questions["target"]["criteria"] if x.startswith("Go back")))]
+                page.there = page.at == "list"
+            return super().ask(state, questions, images)
+    b = agent.Brain(model := Reads(), Log(), env=(page := Slow()), planner=None)
+    b.goal = goals.Goal("read what they say", working=True)
+    b.goal.jobs.append(goals.Job("Go back to the list"))
+    same("back once, and not further", (b.in_steps("Go back to the list", b.near()), page.did), (True, ["back"]))
+
+
 def ends() -> None:
     for what, pick, told in (
             ("done is next in the row", step({"menu_command": .5, "done": .4}), "nothing was tried yet"),
@@ -280,7 +314,7 @@ def offered() -> None:
 
 
 def main() -> int:
-    for check in (picked, waits, no_circles, gets_nowhere, looks_through, astray, ends, asks_first, offered):
+    for check in (picked, waits, no_circles, gets_nowhere, looks_through, astray, late, ends, asks_first, offered):
         check()
     print("\n".join(f"BAD  {w}" for w in wrong) or "Small steps: what is picked is done, it waits only so long, "
           "and some steps are the person's.")

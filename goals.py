@@ -62,9 +62,9 @@ OURS = "deepseek/deepseek-v4.1-flash-1214"
 MODEL = os.environ.get("GOAL_MODEL") or OURS
 EFFORT = "low"       # its thinking before an answer
 KEEP_NOTHING = {"zdr": True, "data_collection": "deny"}  # only hosts that keep nothing they are sent
-HOSTS = ("fireworks/ultrafast", "fireworks/ultrafast", "modal")  # for OURS, in this order: the first
-#                      one's answers take a third of the time of the others' (1.0 s and 2.5 s for the
-#                      same request)
+HOSTS = ("fireworks/ultrafast", "friendli", "fireworks/ultrafast")  # for OURS, in this order. Not each host runs it
+#                      as well: with the same questions, modal, digitalocean and baseten often said nothing but
+#                      "wait", at once and each time
 SLOW_S = 1.6         # no answer by then: the next one is asked as well, and the first answer counts
 MOST_PAID = {"prompt": 0.4, "completion": 1.6}  # US$ per million tokens for OURS, wherever it runs
 TIMEOUT_S = 60
@@ -103,6 +103,7 @@ SCROLL = 0.8         # so much of what scrolls goes by with one scroll
 MOST_JOBS = 20       # then it stops and waits for "go on"
 MOST_PARTS = 12      # that each need a result of their own, in one goal
 MOST_AT_ONCE = 12    # jobs in one answer
+COMES_S = 3.0        # so long a page that came just now may take until the language model hears of it
 LOADING_S = 2.0      # a page that is still loading gets this long until the next look at it, and after LONGEST
 #                      the language model has to go on with what is there
 WAIT_S = 600.0       # a goal waits this long for an answer, a yes or "go on"
@@ -126,7 +127,7 @@ QUESTION = {"type": "choice", "criteria": {
                      "in front of them, without deciding anything: clicking something by its name "
                      "('create an account', 'unsubscribe'), opening, moving, changing or deleting what "
                      "they name or all there is, copying it word for word into another app, typing "
-                     "words they say, sorting a list or lining up icons, or one search when they say to "
+                     "words they say, sorting a list or lining up icons, or one search when they only say to "
                      "search, google or look up something, whatever it is, also to find out a fact. Also "
                      "when they ask politely or say why",
     "small things in a row": "they say each one, one after another",
@@ -134,7 +135,8 @@ QUESTION = {"type": "choice", "criteria": {
           "several pages, settings or fields, or deal with many things one by one. The user says only "
           "what should come out, and not each step: a place tidied up, offers compared, facts gathered, "
           "a whole form filled in, a letter written, something ordered, a subscription ended. Also to "
-          "find something out and write the answer down somewhere",
+          "find something out and write the answer down somewhere. Also to find the one video, post, mail or "
+          "place that they describe, and to read what others wrote about something",
     "nothing": "not meant for the Mac"},
     "instructions": "Going only by the user's words: what do they ask for?"}
 
@@ -228,7 +230,7 @@ than one at a time. For the birth dates of three painters the row is: open the p
 one (`read`), and so on to the third. When you know what to write, it is: open a new TextEdit document, \
 type the text into it. For a folder with many kinds of files it is one job for each kind. Leave out only \
 what depends on what the jobs before will show. Each one has:
-  - job: the job, in words
+  - job: the call of a recipe, if one of those that you are given does it, or a part of it; else the job, in words
   - read: true only for a job that brings up what you need to know: a page, a mail or a document to read. \
 You get its words with your next message. Not for one that opens a site or fills in a form when a later \
 one goes on there. The screen after the last job you always see, as far as it is in view
@@ -249,7 +251,8 @@ folder". They name nothing that you can't know yet, such as which site wins: "Th
 for 3 May is in view with its price". Not "The desktop looks good", and nothing about what is inside \
 closed folders. Later only if a look at the screen didn't show one of them though all is done: then \
 say them better
-- keep: only when done: the numbers of the jobs that have to be done again when the person says the \
+- keep: only when done, and never for a search whose best answer is another one tomorrow, such as an offer, \
+a place that is open now or the latest post: the numbers of the jobs that have to be done again when the person says the \
 same another day, with other files or pages there, in order, so that it is reached without you then: \
 [1, 2] when the first two worked. Leave out those that got stuck, had to be undone or only looked at \
 something. If a job names files or dates that the goal doesn't name, none: they are others then
@@ -264,9 +267,10 @@ words that say what to do: "print the March report" has ["March"], not "print\""
 
 
 CALLS = """Recipes: jobs that Open Skydive knows by heart and does several times as fast. Where one fits, the \
-`job` is its call, with the details as text, and never `read`: search_x(at='example.com', what='a red \
-kettle', day='2027-05-31'). Leave out a blank that the goal says nothing about. Calls in a row go on even \
-if one of them fails; you hear of it afterwards. What none of these does stays a job in words.
+`job` is its call, with the details as text, and never `read`: search_site(at='example.com', \
+what='a red kettle'). Days are written like 2027-05-31. Only those that are listed here, by their names. A call opens its site by itself. \
+Leave out a blank that the goal says nothing about. Calls in a row go on even if one of them fails; you \
+hear of it afterwards. What none of these does stays a job in words.
 """
 
 
@@ -328,6 +332,10 @@ class Job:
     page: str = ""            # where it was done (a page's address, or an app), and with which small
     went: list[str] = field(default_factory=list)   # steps, for the memory
     trace: tuple = ()         # the page it began on, and each small step with what came of it
+    tried: dict[str, str] = field(default_factory=dict)  # how the options of its recipe went, and what the
+    there: list[str] = field(default_factory=list)       # page had where one of them missed something
+    never: list[str] = field(default_factory=list)       # and those that never could be done
+    learned: bool = False     # what it showed is written down
     raw: str = field(default="", compare=False)  # as the language model wrote it,
     call: object = None       # and the recipe with its details, if it called one (book.Call);
     running: object = None    # how far it is, if it was put aside (atomizer.Running)

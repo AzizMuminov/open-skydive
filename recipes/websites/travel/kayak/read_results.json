@@ -1,3 +1,3 @@
 {"at": "kayak.com",
  "options": {
-   "by_menu": {"when": "the price counts, and the results aren't sorted by the cheapest yet", "do": ["click «Sort by» in «Search results» (text field)", "click «Price (low to high)» (tab)"]}}}
+   "by_menu": {"instead_of": "cheapest", "when": "the price counts, and the results aren't sorted by the cheapest yet", "do": ["click «Sort by» in «Search results» (text field)", "click «Price (low to high)» (tab)"]}}}

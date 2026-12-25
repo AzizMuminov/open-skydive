@@ -1,0 +1,10 @@
+{"says": "read the comments at {at}",
+ "for": "for a page with comments, such as a video, a post or an article: goes down to them, waits until they are there, and gives you their words",
+ "context": ["Many pages load the comments only once one has gone down to them."],
+ "look_for": {
+   "there": {"ask": "Do several comments by people show on the page, each with who wrote it and its words? No while only a heading, a field to write one or a sign that they are loading shows. Yes also if the page says that there are none, or that they are turned off. If `the_page_is_still`, no more will come: then yes if there is at least one."}},
+ "options": {
+   "go":   {"when": "another tab is in front", "do": ["go to {at}"]},
+   "more": {"when": "only the first of the comments show, and there is a button for more of them", "do": ["click «View more comments|Load more comments|Show more comments|View all comments|See more comments|More comments» (button)"]},
+   "down": {"when": "the comments aren't in view yet: they come further down", "do": ["scroll down"]},
+   "read": {"when": "the comments show, or the page says that there are none", "needs": "there", "do": ["read"], "ends": true}}}

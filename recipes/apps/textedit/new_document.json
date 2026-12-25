@@ -1,0 +1,7 @@
+{"at": "TextEdit",
+ "says": "open a new document in TextEdit",
+ "for": "opens an empty document, for a text that is typed next",
+ "done": "the field of the document in front is empty",
+ "options": {
+   "open": {"when": "another app is in front", "do": ["open {at}"]},
+   "new":  {"when": "the field of the document in front isn't empty", "do": ["menu «File > New»"], "ends": true}}}

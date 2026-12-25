@@ -21,10 +21,14 @@ each job into options, and Jev picks them one by one.
 |---|---|---|
 | Flights, three sites | searching and reading on Google Flights, Kayak, Skyscanner | about 50 s; 184 s without recipes |
 | Hotels, three sites | the same on Booking, Expedia, Kayak, written by DeepSeek after one search and tidied up by hand | about 65 s; 217 s the first time |
-| Anything else | none yet, so it goes in small steps | 26 to 180 s |
+| A certain video, and what people say under it | for any page: search a site, open a result, read the comments | 15 s; 31 s with a summary of the comments |
+| What people say on Reddit or Facebook | the same ones, and going back to the list | 24 to 43 s, one to four threads |
+| Places: a cafe that is open now, the sights of a city | searching Google Maps | 19 s; 44 to 56 s with a list written down |
+| A post for social media | a new document in TextEdit | 7 to 10 s; it is never posted |
+| Mails | a note on how to go about it, no recipe | not tried: it takes your own mailbox |
+| Anything else | none yet, so it goes in small steps, and what worked becomes a recipe | 26 to 180 s |
 
-**Next:** recipes repaired by DeepSeek when something goes wrong · videos and comments · attractions and open cafes · mails ·
-posts for social media.
+**Next:** mails in a real mailbox · Instagram and X, which show nothing until you have signed in · recipes for apps, learned at work.
 
 ## A goal, step by step
 
@@ -60,13 +64,17 @@ Folders of short files. A new kind of work is a new file, never new code.
 
 ```
 recipes/                     comes with the app; my_recipes/ has the same folders for what was learned here
-  any page/                  read_results · go_to_tab
+  any page/                  search_site · open_result · go_back · read_results · read_comments · go_to_tab
   websites/                  context: what holds in any browser
   websites/travel/           search_flights: what holds on every flight site
   websites/travel/kayak/     search_flights: only what is special there
+  websites/maps/             search_places
+  apps/textedit/             new_document
 ```
 
-The site's own recipe comes first, then the one for its kind, then the one for any page. A recipe fills Jev's whole call:
+The site's own recipe comes first, then the one for its kind, then the one for any page. DeepSeek is told of those for any page,
+for apps, and for the kind of site that the goal needs. A note on a kind of work can name one more folder: `memory/goals/find
+places.md` has the line `Recipes: websites/maps`. A recipe fills Jev's whole call:
 
 | Part | Goes into |
 |---|---|
@@ -94,14 +102,16 @@ This one was written by DeepSeek, after it had searched Booking once without a r
 
 | Word | Means |
 |---|---|
-| `click «name» in «group» (kind)` | the thing with that name. `*` stands for any words, `|` for "or" |
+| `click «name» in «group» (kind)` | the thing with that name. `*` stands for any words, `|` for "or". A detail in it may be written with other quotes or dashes on the page |
 | `… unless «…»`, `… if «…»` | not if that is there; only if that is there |
 | `type {place}`, `pick «…» (entry)`, `day {from}` | into the field with the cursor; from the list that comes; in a calendar, however it writes the day |
+| `menu «File > New»` | a command from the menus of an app |
 | `open {at}`, `go to {at}`, `return`, `read` | a new tab with that address; its own tab; back to its page; the page's words to DeepSeek |
 | `when` | how Jev can tell that it is right |
 | `needs`, `else` | what has to be answered with yes for it, and `wait`: until then it waits. `right`: the form is set to just what the job says |
 | `then` | what comes once it has worked, if any change isn't enough |
 | `times`, `ends`, `done` | several times in a row; it ends the job; how one can tell that the job is done |
+| `instead_of` | it does the same thing as that option, in another way |
 | `words` | a detail as this site calls it: "round trip" is "Roundtrip" at Skyscanner |
 
 ## How it learns
@@ -111,9 +121,15 @@ After a goal, while you go on, DeepSeek gets each job with its steps and what ca
 - **It worked without a recipe:** DeepSeek writes one. Detours are left out, details become blanks, names are cut to the part
   that stays the same.
 - **"Other" had to help a recipe out:** what it did becomes an option of that recipe, beside those that are there.
-- **It is of use only once,** such as opening one certain offer: nothing is written.
+- **An option doesn't fit the page any more:** what worked in its place is added with `instead_of`. Each option is marked with how it
+  went the last time. Of several for the same thing the one that worked is offered, and one that failed isn't.
+- **It is of use only once,** such as closing a notice: nothing is written.
 
-The code checks each recipe: only moves that exist, only things that really were on the page. Never saved: what you say or
+Tried on the real Booking.com with two names in the recipe that were wrong on purpose: the first search still got through (17 s),
+DeepSeek had the recipe repaired 4 s later, and the next search took 12 s.
+
+The code checks each recipe: only moves that exist, only things that really were on the page. If its moves repeat a name from the
+job, such as that of a city, DeepSeek is asked whether that is a blank. Never saved: what you say or
 type, and names of mails, files or people. A recipe goes to Jev only, which can do no more than pick, so words from a web page
 never turn into instructions.
 
@@ -124,10 +140,10 @@ Nothing is a history. A job is always in a state, and everything goes by that:
 | State of | Holds |
 |---|---|
 | the goal | one line of what you want · jobs done, running, put aside · results so far · your answers |
-| a job | the page in front · what stands in the fields · what is done · what can be done here |
+| a job | the page in front · what stands in the fields · what is done · what can be done here · nothing of the goal |
 | a small step | what is on the screen |
 | looking through a page | what has been seen of it so far |
-| the tabs | whose each one is, and which job ended there |
+| the tabs | whose each one is, which job ended there, and the pages it showed before |
 
 It stays in the app while you stop it or answer a question, so "go on" takes up right there.
 
@@ -146,7 +162,10 @@ often something may be done, no lines in a prompt against a fault, nothing for o
 | Scrolling goes by what has been seen of the page | up and down the same list |
 | A way that only led to another page and back isn't taken there again | the same advert, opened over and over |
 | Only the clock ends something: 20 s without anything new in a recipe, 60 s in small steps | a job that is cut off although it goes well |
+| A job is told nothing of the goal | picking what comes after the job. On ten recorded lists it read four with the goal in the question, and all ten without |
 | A job is in one tab, known by its identity in macOS, and each tab says what it holds | the wrong tab, when titles change or are the same |
+| A tab remembers the pages it showed: "Go back" says where it leads, and a page is there again once its title is | going back twice; clicks on the page that is just leaving |
+| A job on a website begins in the browser | an address typed into the document in front |
 | A job knows which others wait, and Jev says whether they go first | sitting in front of a page that loads |
 | All is filled in, but it isn't right: its parts are open again | a form that forgot a click |
 
@@ -161,6 +180,8 @@ often something may be done, no lines in a prompt against a fault, nothing for o
 | What came of a step is told as of now | "nothing changed", while the list was sorted a second later |
 | Nothing is done before the effect of the last move is there | clicks into a page that is still changing |
 | A calendar's days count, also those below the edge | looking for January in February |
+| In doubt it hears of what stands further down, too | "no results", where two adverts fill the window |
+| Looks with a picture and without one aren't compared | a page that never seems to come to rest |
 | A menu that is open isn't opened again | closing it with the same click |
 | What lies over the page is told, and nothing under it is offered | clicks on a page behind a survey |
 | Right before a click it asks the thing where it is now. A click goes where the name stands | clicking beside it, while a list is being sorted |
@@ -175,7 +196,8 @@ often something may be done, no lines in a prompt against a fault, nothing for o
 | What can be reckoned is told as a fact, such as whether a day is in a calendar | arithmetic, which it can't do |
 | A name that isn't quite the recipe's is a question | failing on "Denver (Any)" |
 | Waiting ends once the page is still | "Fetching results" for ever |
-| An answer counts only for the screen that it was given for | a click on what isn't there any more |
+| An answer counts only for the screen that it was given for, in small steps, too | a click on what isn't there any more |
+| A call that lacks a detail is taken as words | "go back to {page}" |
 | What one screen can't show isn't held against the goal | "not done", as other tabs can't be seen |
 
 One count is left on purpose: after 20 jobs a goal stops and waits for your "go on".
@@ -185,7 +207,7 @@ One count is left on purpose: after 20 jobs a goal stops and waits for your "go 
 | What | Then |
 |---|---|
 | A pop-up | "other" closes it. If it is part of the site, it becomes an option of the recipe |
-| The recipe doesn't fit this page | its options aren't offered, and the job goes in small steps |
+| The recipe doesn't fit this page | its options aren't offered, and the job goes in small steps. What worked goes into the recipe |
 | An option stops halfway | what is done counts, Jev picks anew |
 | A site sends its own tab on to a partner | `return`, as a person would |
 | A job is stuck | DeepSeek hears how far it came, and says it in another way or leaves that site |
@@ -208,7 +230,7 @@ One count is left on purpose: after 20 jobs a goal stops and waits for your "go 
 Where the 47 s go: 18 s mouse and keyboard, which you are to see, 18 s looking, 3 s DeepSeek, 2.5 s pauses, under 2 s Jev, the
 rest pages that load.
 
-Spoken commands are untouched: all 345 tests send the very same requests as before goals had recipes.
+Spoken commands take no longer: whether it is a goal is one of the questions that they ask anyway. 333 of the 345 tests pass.
 
 ## Not built
 

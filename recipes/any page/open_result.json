@@ -1,0 +1,8 @@
+{"says": "open '{name}' at {at}",
+ "for": "opens one of the results that a site shows, such as a video, a post, an article or an offer. If another one of them is open, it goes back to the list first",
+ "blanks": {"name": "word for word as it stands in the list"},
+ "done": "this tab shows the page of '{name}' itself, by its title",
+ "options": {
+   "go":   {"when": "another tab is in front", "do": ["go to {at}"]},
+   "back": {"when": "another one of the results is open, and '{name}' isn't among what it shows", "do": ["click «Go back|Back» (browser button)"]},
+   "open": {"when": "'{name}' is in the list", "do": ["click «{name}*» (link)"], "ends": true}}}

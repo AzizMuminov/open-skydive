@@ -1,0 +1,4 @@
+{"says": "find {what} on the map[ near {near}]",
+ "for": "finds places on a map, such as cafes, shops or sights. Its list then tells the rating, the address and the opening hours of each",
+ "blanks": {"what": "the kind of place, such as cafes", "near": "a street, a place or a city; left out for close by"},
+ "done": "the map shows a list of such places already"}

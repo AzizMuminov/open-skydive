@@ -1,0 +1,8 @@
+{"says": "search {at} for '{what}'",
+ "for": "searches one site with its own search field. Its results go on loading in their tab",
+ "blanks": {"what": "as few words as a person would type there"},
+ "done": "the results for these words show already, or are loading",
+ "options": {
+   "open":   {"when": "another page is in front", "do": ["open {at}"]},
+   "show":   {"when": "no field to search in shows, but a button for it", "do": ["click «Search|Open search» (button)"]},
+   "search": {"when": "it hasn't been searched for these words yet", "do": ["type {what} into «Search|*search*» (text field)", "press return"], "ends": true}}}

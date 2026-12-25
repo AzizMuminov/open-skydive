@@ -215,6 +215,11 @@ and says on screen what it is doing.
 | "make me a note with when Apollo 11 launched and who was on board" | Looks it up in the browser and writes the note in TextEdit |
 | "find the cheapest tickets to Miami on January 2nd" | Asks where you fly from, looks on several flight sites one after another, and brings the page with the cheapest one to the front |
 | "find the cheapest hotel in Denver for two from March 12 to 14" | The same for hotels. You can name the sites, but don't have to |
+| "find a cafe near Union Square in San Francisco that is open now" | Looks on Google Maps and opens the page of a good one |
+| "show me what there is to see in Prague" | The same, with a list of the best sights in TextEdit |
+| "find the video on YouTube where Steve Jobs introduces the first iPhone" | Searches YouTube and opens the video |
+| "what do people on Reddit say about standing desks" | Reads the comments under several posts and writes down what they say in TextEdit |
+| "prepare a post for X about our book club on Friday at seven" | Writes it in TextEdit for you to look at. It isn't posted |
 | "stop" | Stops. "Go on" continues, "never mind" drops the goal |
 | "leave the zip file alone", while it works | Minds that from the next job on |
 

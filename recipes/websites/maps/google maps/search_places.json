@@ -1,0 +1,5 @@
+{"at": "google.com/maps",
+ "options": {
+   "open":   {"when": "another page is in front", "do": ["open {at}"]},
+   "search": {"when": "a place or a city is named, and it hasn't been searched for {what} there yet", "do": ["type {what} near {near} into «Search Google Maps|a field without a name|Search» (text field)", "press return"], "ends": true},
+   "around": {"when": "no place is named, and it hasn't been searched for {what} yet", "do": ["type {what} near me into «Search Google Maps|a field without a name|Search» (text field)", "press return"], "ends": true}}}

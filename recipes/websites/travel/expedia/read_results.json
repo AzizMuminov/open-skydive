@@ -2,4 +2,4 @@
  "options": {
    "dismiss": {"when": "a window with details lies over the results", "do": ["click «Got it» in «More details» (button)"]},
    "survey":  {"when": "it asks for feedback", "do": ["click «No Thanks» (button)"]},
-   "by_menu": {"when": "the price counts, and the results aren't sorted by the cheapest yet", "do": ["click «Sort by *» (button)", "click «Price: low to high» (option)"]}}}
+   "by_menu": {"instead_of": "cheapest", "when": "the price counts, and the results aren't sorted by the cheapest yet", "do": ["click «Sort by *» (button)", "click «Price: low to high» (option)"]}}}

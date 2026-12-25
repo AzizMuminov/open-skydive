@@ -34,6 +34,7 @@ one small step of its own (Brain.in_steps), and where nothing of the recipe is o
 
 from __future__ import annotations
 
+import copy
 import datetime
 import re
 import time
@@ -59,22 +60,25 @@ SLOW_S = 0.45        # a look that takes longer isn't taken again while the mode
 YES = 0.5
 SURE, SETTLED_S = 0.75, 1.0  # less sure than that, an option that ends the job waits until the page is still
 TOLD = 6000          # letters of what is on the screen are told, a line of a list as one row,
+MORE = 120           # of what stands further down so many things, where it is in doubt
 LETTERS = 70         # and so many of each name
+MOST_THERE = 25      # things of a kind that are noted where one of the recipe is missing
 MONTHS = ("january february march april may june july august september october november december").split()
 _MONTH = "|".join(f"{m[:3]}(?:{m[3:]})?" for m in MONTHS)
 DATES = (re.compile(rf"\b(?P<m>{_MONTH})\.? (?P<d>\d{{1,2}})(?:st|nd|rd|th)?,? (?P<y>\d{{4}})\b", re.I),
          re.compile(rf"\b(?P<d>\d{{1,2}})(?:st|nd|rd|th|\.)? (?P<m>{_MONTH})\.?,? (?P<y>\d{{4}})\b", re.I))
 MONTH_OF = re.compile(rf"\b(?P<m>{_MONTH})\.? (?P<y>\d{{4}})\b", re.I)
 REF = re.compile(r"«([^»]*)»(?: in «([^»]*)»)?(?: \(([a-z -]+)\))?")
-LIKE = {"entry": ("option", "menu item", "item", "link", "button"), "button": ("menu button", "pop-up menu", "link"),
-        "option": ("tab", "button", "checkbox", "entry"), "text": ("entry", "option", "button", "item"),
-        "text field": ("search field", "text area", "pop-up menu", "button")}
+LIKE = {"entry": [("option", "menu item", "item", "link", "button")], "button": [("menu button", "pop-up menu", "link")],
+        "option": [("tab", "button", "checkbox", "entry")], "text": [("entry", "option", "button", "item")],
+        "text field": [("search field", "text area"), ("pop-up menu", "button")]}  # (some open the field with a button)
 ENTRIES = ("entry", "option", "menu item")  # of a list that opens over the page
 CLICKED = {*eyes.WHOLE, "item"} - {"heading", *eyes.FIELDS}  # one visit a site has a button there, another one a tick box
 OTHER = {
     "other": "none of the others does what is needed now, but something else on the page does: closing a notice or an "
              "offer that covers it, or a thing that none of them uses",
-    "wait": "what is needed is still on its way: the page, a list or the results are loading",
+    "wait": "what is needed is still on its way, such as a list or the results. Not while one of the others can be "
+            "done: a page can be used while it is still loading",
     "done": "all of the job is done",
     "stuck": "the job can't be done here: what it needs isn't on this page and won't come"}
 
@@ -92,6 +96,14 @@ RIGHT = ("Is the form set to just what the job says: {}, and no other place or d
 
 class Surprise(Exception):
     """A move can't be made now: its thing isn't there, or something lies over it."""
+
+
+class Missing(Surprise):
+    """Its thing isn't there: maybe the page has changed for good. there: what is there of that kind."""
+
+    def __init__(self, what: str, there: list[str] = ()):
+        super().__init__(f"{what} isn't there")
+        self.there = there
 
 
 @dataclass(frozen=True)
@@ -125,6 +137,13 @@ class Running:
     bare: set = field(default_factory=set)               # pages on which it waited for something it knows
     last: str = ""
     steps: list[str] = field(default_factory=list)
+    best: dict[str, str] = field(default_factory=dict)   # of several options for the same thing: the one to take now
+    tried: dict[str, str] = field(default_factory=dict)  # how each option went the last time: "", or what was wrong
+    there: list[str] = field(default_factory=list)       # what the page had where a thing of the recipe was missing
+    scrolled: str | None = None                          # the way it has just scrolled
+    could: set[str] = field(default_factory=set)         # the options that could be done at some time
+    below: list = field(default_factory=list)            # what stands further down on the page, where something that the
+    looked: tuple = ()                                   # job calls by its name isn't in view, and as of when
     asked: int = 0
 
     def at(self, state: State) -> None:
@@ -139,10 +158,12 @@ class Running:
 
     def look(self, shot) -> None:
         """Another look at the page of the job: whether it is still changing."""
+        if shot.both:  # the same look once more, with what only the picture has
+            return
         if self.seen is None or shot.page != self.seen.page or not eyes.same(
                 *([t for t in T if not t.own] for T in eyes.alike(self.seen, shot))):
             self.changed = time.time()
-        self.seen = shot
+        self.seen = copy.copy(shot)
 
     def still(self, shot) -> float:
         """For so long nothing on it has changed, though nothing was loading."""
@@ -156,8 +177,13 @@ class Running:
 
     def left(self, name: str) -> list[tuple[str, str]]:
         """The moves of an option that are still to do, filled in."""
-        return [(part, self.call.fill(move)) for part, move in self.call.recipe.moves(name)
-                if part == name or part not in self.done]
+        return [(part, self.call.move(move)) for part, move in self.call.recipe.moves(name, self.best)
+                if part == name or not self.is_done(part)]
+
+    def is_done(self, name: str) -> bool:
+        """It was done, or another option for the same thing."""
+        o = self.call.recipe.options
+        return any(o[d].thing == o[name].thing for d in self.done if d in o)
 
 
 # ---------------------------------------------------------------- finding things by their names
@@ -174,7 +200,7 @@ def find(ref: str, T: list[eyes.Thing]) -> list[eyes.Thing]:
     T = [t for t in T if not t.covered and (t.own == own or kind == "tab")]
     if group:
         T = [t for t in T if t.group.lower() == group] or [t for t in T if t.group.lower().startswith(group)]
-    for kinds in ((kind,), LIKE.get(kind, ()), CLICKED if kind in CLICKED else ()) if kind else ((),):
+    for kinds in ((kind,), *LIKE.get(kind, ()), CLICKED if kind in CLICKED else ()) if kind else ((),):
         of = [t for t in T if t.kind in kinds] if kind else [t for t in T if t.kind not in eyes.WORDS]
         for name in names:
             rx = ".*".join(map(re.escape, name.split("*")))
@@ -282,6 +308,28 @@ class Tab:
     at: str = ""         # the site of the job that ended there,
     job: str = ""        # and that job
     changed: bool = False  # its title is another one since
+    been: list[tuple[str, str]] = field(default_factory=list)  # the pages it showed before this one, by address and title
+    due: str = ""         # it went back to a page with this title,
+    left: str = ""        # and still has that of the page it left: the page isn't there yet, only its address
+
+    def shows(self, page: str, title: str) -> None:
+        """Its page now. One that it showed before is there again when it went back to it."""
+        page = page.split("#")[0]
+        if page and page != self.page:
+            pages, self.due = [at for at, _ in self.been], ""
+            if page in pages:
+                n = len(pages) - 1 - pages[::-1].index(page)
+                self.due, self.left = self.been[n][1], self.title
+                del self.been[n:]
+            elif self.title:
+                self.been.append((self.page, self.title))
+            self.page = page
+        self.title, self.due = title, self.due if title == self.left else ""
+
+    @property
+    def before(self) -> str:
+        """What Go back leads to: the title of the page before this one, as far as it is known."""
+        return next((title for _, title in reversed(self.been) if title != self.title), "")
 
 
 class Tabs:
@@ -291,14 +339,17 @@ class Tabs:
     def __init__(self):
         self.row: list[Tab] = []
         self.front: Tab | None = None
+        self.app = ""     # the browser they are in
 
     @staticmethod
     def things(T: list[eyes.Thing]) -> list[eyes.Thing]:
         return [t for t in T if t.kind == "tab" and t.own]
 
     def see(self, shot) -> Tab | None:
-        """The tabs as they are now; the one in front."""
-        row, old = self.things(shot.things), list(self.row)
+        """The tabs as they are now; the one in front. Another app in front of the browser changes nothing of them."""
+        if shot.app and shot.app not in mac_actions.BROWSERS:
+            return None
+        self.app, row, old = shot.app, self.things(shot.things), list(self.row)
         if not row and shot.drawn:
             return self.front  # not known, so nothing is gone
         self.row, front = [], None
@@ -308,14 +359,21 @@ class Tabs:
             tab = next((k for k in old if el is not None and k.el == el), None) or next(
                 (k for k in old if k.title == title and (k.el is None or el is None)), None) or Tab(title)
             old = [k for k in old if k is not tab]
-            tab.changed = tab.changed or tab.title != title
-            tab.title, tab.el = title, el or tab.el
+            tab.changed, tab.el = tab.changed or tab.title != title, el or tab.el
+            if t is None or t.state == "in front":
+                front = tab
+                tab.shows(shot.page, title)
+            tab.title = title
             self.row.append(tab)
-            front = tab if t is None or t.state == "in front" else front
         if front and shot.page:
-            front.page, front.changed = shot.page, False
+            front.changed = False
         self.front = front
         return front
+
+    @property
+    def late(self) -> bool:
+        """It went back, and the page isn't there yet: what shows is still the one that it left, or parts of both."""
+        return bool(self.front and self.front.due not in ("", self.front.title))
 
     def told(self, shot) -> None:
         """Each tab says what it holds, also where a job has no recipe: its title can be "NYC to MIA, 1/2", and
@@ -323,6 +381,9 @@ class Tabs:
         self.see(shot)
         for t, k in zip(self.things(shot.things), self.row):
             t.holds = k.job or k.at
+        if self.front and self.front.before and in_browser(shot):
+            for t in find("«Go back|Back» (browser button)", shot.things):
+                t.holds = f"leads to {self.front.before}"
 
     def of(self, at: str) -> list[int]:
         """The tabs with that site: where a job for it ended, else where it was in front."""
@@ -398,7 +459,7 @@ class Atomizer:
             return self.sent_away(run, shot) and bool(find("«Go back» (browser button)", shot.things))
         if verb == "go":  # (also from another page of that site, such as one offer of its list)
             return not self.sent_away(run, shot) and any(
-                self.tabs.row[i] is not self.tabs.front for i in self.tabs.of(run.call.at))
+                self.tabs.row[i] is not self.tabs.front or not in_browser(shot) for i in self.tabs.of(run.call.at))
         if not here:
             return False
         if verb in ("click", "pick"):
@@ -419,36 +480,79 @@ class Atomizer:
         """The page or the app of the job is in front. As long as a page doesn't tell its address, its tab
         says whose it is."""
         at, tab = run.call.at, self.tabs.front
-        return not at or book.same_site(shot.page, at) or shot.app.lower() == at.lower() or bool(
-            not shot.page and tab and book.same_site(tab.at or tab.page, at))
+        if not at or shot.app.lower() == at.lower():
+            return True
+        return in_browser(shot) and (book.same_site(shot.page, at) or bool(
+            not shot.page and tab and book.same_site(tab.at or tab.page, at)))
+
+    def best(self, run: Running, shot, here: bool) -> None:
+        """Of several options for the same thing the one that is taken for it now: one that can be begun on this
+        screen, and that didn't fail the last time."""
+        same: dict[str, list[book.Option]] = {}
+        for o in run.call.recipe.options.values():
+            same.setdefault(o.thing, []).append(o)
+        run.best = {}
+        for thing, some in same.items():
+            if len(some) > 1 and thing in run.call.recipe.options:
+                run.best[thing] = max(some, key=lambda o: (
+                    bool(o.do) and self.can(run.call.move(o.do[0]), run, shot, here), o.went != "failed", o.went == "worked")).name
 
     def stands(self, run: Running, shot) -> tuple[State, list[str]]:
         """The state that the job is in on this screen, and the options that can be done from there."""
         call, out, can, here = run.call, [], [], self.here(run, shot)
-        now = eyes.fields(shot.things) if here else {}
-        for name, held in list(run.done.items()):  # a field that holds something else than it left there
-            if any(k in now and now[k] != v for k, v in held.items()):
+        now = held(shot) if here else {}
+        for name, left in list(run.done.items()):  # a field that holds something else than it left there
+            if any(k in now and now[k] != v for k, v in left.items()):
                 del run.done[name]
+        self.best(run, shot, here)
         for name, o in call.recipe.options.items():
             moves = run.left(name)
-            if (name in run.done or not moves
-                    or not all(map(call.known, [o.when, *(m for _, m in call.recipe.moves(name))]))):
+            if (run.is_done(name) or not moves
+                    or not all(map(call.known, [o.when, *(m for _, m in call.recipe.moves(name, run.best))]))):
                 continue
-            if len(call.recipe.parts(name)) > 1 and len({part for part, _ in moves}) < 2:
+            if len(call.recipe.parts(name, run.best)) > 1 and len({part for part, _ in moves}) < 2:
                 continue  # of the options that it is made of only one is left: that one is offered itself
             if self.can(moves[begins(moves, shot)][1], run, shot, here):
                 out.append(name)
-                can.append((name, begins(moves, shot)))
+        run.could.update(out)
+        o = call.recipe.options  # of several for the same thing those that failed the last time are left out
+        out = [n for n in out if o[n].went != "failed" or not any(
+            m != n and o[m].thing == o[n].thing and o[m].went != "failed" for m in out)]
+        can += [(n, begins(run.left(n), shot)) for n in out]
         days = [d for _, d in in_calendar(shot)] if here else []
-        return State(shot.page.split("?")[0].split("#")[0] if here else "", here and loading(shot),
+        return State(re.split(r"[?#]", shot.page)[0], here and loading(shot),
                      frozenset(now.items()), (min(days), max(days)) if days else (), frozenset(can),
                      frozenset(run.done)), out
+
+    def named_below(self, run: Running, shot) -> None:
+        """What the job calls by its name, such as one of the results, can stand further down: then it is looked up on the
+        whole page, and once more when that has changed."""
+        call = run.call
+        out = [m for n in call.recipe.options if not run.is_done(n) for _, m in call.recipe.moves(n, run.best)[:1] if re.match(
+            r"(?:click|pick) «[^»]*\{", m) and call.known(m) and not self.can(call.move(m), run, shot, True)]
+        if not out or shot.beyond or loading(shot):
+            return
+        if run.looked != (shot.page, run.changed):
+            self.brain.named = [call.fill("{" + b + "}") for m in out for b, _ in book.BLANK.findall(m)]
+            run.below, run.looked = self.look(beyond=True).beyond, (shot.page, run.changed)
+            self.brain.named = []
+        shot.beyond = run.below
 
     def offers(self, run: Running, shot) -> list[str]:
         """The options that can be done now, but for those that were taken from this state already."""
         state, out = self.stands(run, shot)
         run.at(state)
-        return [name for name in out if run.ways.open(state, name)]
+        page, new = shot.page.split("#")[0] or shot.app, {t.key for t in shot.things if not t.own and not t.restless}
+        if self.here(run, shot) and run.small.sights.look(page, new, run.scrolled):  # (it goes on, so the clock
+            run.since = time.time()                                                  # starts anew)
+        run.scrolled = None
+
+        def is_open(name: str) -> bool:
+            ways = [m for _, m in run.left(name) if m.startswith("scroll ")]  # to scroll goes by what has been seen of the
+            if ways:                                                          # page: it leads on as long as something
+                return not set(ways) & run.small.sights.of(page)              # new comes
+            return run.ways.open(state, name)
+        return [name for name in out if is_open(name)]
 
     # ------------------------------------------------------------ the call
 
@@ -456,14 +560,12 @@ class Atomizer:
         """The whole call. more: the jobs that could go on while this one waits. not_yet: options whose
         condition isn't met now."""
         b, call, r, here = self.brain, run.call, run.call.recipe, self.here(run, shot)
-        goal, still = b.goal.line if b.goal else "", run.still(shot)
+        still, front = run.still(shot), self.tabs.front
         asks = {**({"right": {"ask": RIGHT.format("; ".join(f"{k}: {{{k}}}" for k in call.details if k != "at"))}} if any(
             o.needs == "right" for o in r.options.values()) else {}), **r.look_for}
         offers = [n for n in offers if n not in not_yet]
         state = {
-            **({"the_goal": f"{goal}. This is only what the job is for: nothing but the job is to be done now"}
-               if goal else {}),
-            "the_job": str(call),
+            "the_job": str(call),  # (not the goal: that draws it on to what comes after this job)
             "details": {k: call.fill("{" + k + "}") for k in call.details if k != "at"},
             **({"good_to_know": r.context} if r.context else {}),
             **({"found_before": run.found} if run.found else {}),
@@ -479,6 +581,10 @@ class Atomizer:
             **({"page": shot.page.split("?")[0][:80],
                 "what_stands_in_the_fields": eyes.fields(shot.things) or "no fields here",
                 "still_loading": eyes.loading(shot.things), "things_on_screen": names([*shot.things, *(t for t in shot.beyond if day_on(t))], run.days),
+                **({"further_down_on_the_page": names(below[:MORE])} if shot.both and (
+                    below := [t for t in shot.beyond if t.far > 0 and not day_on(t)]) else {}),
+                **({"this_tab": {"shows": front.title, "go_back_leads_to": front.before or "not known"}} if front and any(
+                    "(browser button)" in m for o in r.options.values() for m in o.do) else {}),
                 **({"tabs": self.tabs.lines()} if len(self.tabs.of(call.at)) > 1 else {})} if here else {
                 "page": f"The page of the job isn't in front. In front is another one: {shot.page.split('?')[0][:80] or 'an empty tab'}"
                         + (". This is the tab of the job, but it was sent on to another site" if self.sent_away(run, shot) else ""),
@@ -497,8 +603,7 @@ class Atomizer:
                     k != "wait" or here and still <= STILL_S)
                 and (k != "other" or here)}},
             "instructions": "What is next for `the_job`, going by `what_stands_in_the_fields`, `things_on_screen` and "
-                            "what is done of it? Only this job, not the whole goal. Where several are right, the one "
-                            "that does the most of what is left."}}
+                            "what is done of it? Where several are right, the one that does the most of what is left."}}
         if any(r.options[n].times for n in offers):
             q["times"] = {"type": "choice", "criteria": {str(n): None for n in range(1, 13)}, "instructions":
                           "How many times in a row, if that is next: " + " or ".join(
@@ -527,16 +632,16 @@ class Atomizer:
         r = run.call.recipe
         return frozenset(("click", t.key) for n, o in r.options.items() if o.needs and not self.met(run, a, n)
                          for _, move in r.moves(n) if move.startswith("click ")
-                         for t in find(run.call.fill(conditions(move)[0]), shot.things))
+                         for t in find(run.call.move(conditions(move)[0]), shot.things))
 
     @staticmethod
     def form(run: Running) -> set[str]:
         """The options that a longer one is made of, such as the fields of a form."""
         r = run.call.recipe
-        return {p for o in r.options.values() for p in r.parts(o.name) if len(r.parts(o.name)) > 1}
+        return {p for o in r.options.values() for p in r.parts(o.name, run.best) if len(r.parts(o.name, run.best)) > 1}
 
     def filled(self, run: Running) -> bool:
-        return bool(self.form(run)) and self.form(run) <= set(run.done)
+        return bool(self.form(run)) and all(map(run.is_done, self.form(run)))
 
     def pick(self, run: Running, a: dict, offers: list[str]) -> tuple[str, float]:
         """The option that is next. Several can be right, such as each field of a form: they share the
@@ -586,7 +691,7 @@ class Atomizer:
             shot = self.look(beyond=True)
             hits = find(what, [*shot.things, *shot.beyond])
         if not hits:
-            raise Surprise(f"{what} isn't there")
+            raise Missing(what, [f"«{t.name[:40]}»" + (f" in «{t.group}»" if t.group else "") + f" ({t.kind})" for t in like(what, shot.things)][:MOST_THERE])
         return self.one_of(run, what, hits, shot)
 
     def one_of(self, run: Running, what: str, hits: list[eyes.Thing], shot, called: list[str] = (),
@@ -668,15 +773,31 @@ class Atomizer:
             b.do_step(lambda: m.fill(words, bool(holds)), ("type_text", words))
         elif verb == "day":
             self.press(*self.day(run, rest, shot))
+        elif verb == "menu":
+            path, there = REF.search(rest)[1], m.menu_items(0.0, (shot or self.look()).pid or None)
+            it = next((i for i in there if i.path.lower() == path.lower()), None)
+            if it is None:
+                raise Missing(f"the command «{path}»", [i.path for i in there if i.path.split(" > ")[0] == path.split(" > ")[0]])
+            if not it.enabled:
+                raise Surprise(f"«{path}» can't be chosen now")
+            b.do_step(lambda: m.press_menu(it), ("menu_command", path))
         elif verb == "press":
             b.do_step(lambda: m.press_keys(rest), ("press", rest))
+        elif verb == "open" and "." not in rest:  # an app
+            b.do_step(lambda: m.open_app(rest), ("open_app", rest))
         elif verb == "open":
-            shot = shot or self.look()
-            b.do_step(lambda: b.in_new_tab(shot, rest), ("open", rest))
+            shot = self.to_browser(shot or self.look())
+            if in_browser(shot):
+                b.do_step(lambda: b.in_new_tab(shot, rest), ("open", rest))
+            else:
+                b.do_step(lambda: m.open_url("https://" + rest), ("open", rest))
         elif verb == "go":
-            shot = shot or self.look()
+            was = shot or self.look()
+            shot = self.to_browser(was)
             self.tabs.see(shot)
             row = self.tabs.things(shot.things)
+            if shot is not was and self.tabs.front in [self.tabs.row[i] for i in self.tabs.of(run.call.at)]:
+                return None  # (it was in front there)
             mine, lines = [i for i in self.tabs.of(run.call.at) if i < len(row) and self.tabs.row[i] is not self.tabs.front
                            ], self.tabs.lines()
             if not mine:
@@ -696,6 +817,17 @@ class Atomizer:
         else:
             raise Surprise(f"no such move: {move}")
         return None
+
+    def to_browser(self, shot):
+        """A job on a website begins in the browser: with another app in front of it, that comes to the front first."""
+        app = self.tabs.app
+        if in_browser(shot) or not app:
+            return shot
+        self.brain.do_step(lambda: self.brain.mac.open_app(app), ("open_app", app))
+        shot, there = self.until(lambda s: s.app == app, PATIENCE, "for the browser")
+        if not there:
+            raise Surprise(f"{app} doesn't come to the front")
+        return shot
 
     def day(self, run: Running, day: str, shot):
         want = datetime.datetime.strptime(day, book.DAY).date()
@@ -724,17 +856,20 @@ class Atomizer:
                 shot.page.split("#")[0] != before.page.split("#")[0])
         verb = move.split(" ", 1)[0]
 
+        def changed(shot) -> bool:
+            return not eyes.same(*([t for t in T if not t.own] for T in eyes.alike(before, shot)))
+
         def came(shot) -> bool:
             if verb == "open":
                 self.tabs.belongs(self.tabs.see(shot), run.call.at)
                 return book.same_site(shot.page, run.call.at) or shot.app.lower() == run.call.at.lower()
-            if verb in ("go", "return") or ends and not then:
-                return another(shot)
+            if verb in ("go", "return") or ends and not then:  # (in an app there is no other page)
+                return changed(shot) and (another(shot) or not in_browser(before))
             if then == "loading":
                 return loading(shot)
             if then:
                 return bool(find(then, shot.things))
-            return not eyes.same(*([t for t in T if not t.own] for T in eyes.alike(before, shot)))
+            return changed(shot)
         shot, there = self.until(came, EFFECT_S, "for the effect of a move", loads=True)
         return shot, there or not then and verb != "open" and another(shot)
 
@@ -746,8 +881,8 @@ class Atomizer:
         run.last = name
 
         def is_done(part: str, now) -> None:
-            held, holds = eyes.fields(was.things), eyes.fields(now.things)
-            run.done[part] = {k: v for k, v in holds.items() if held.get(k) != v}
+            before, after = held(was), held(now)
+            run.done[part] = {k: v for k, v in after.items() if before.get(k) != v}
             run.brought[part] = eyes.came(*eyes.alike(was, now))[:120]
         for n, (part, move) in enumerate(moves):
             if self.brain._stop.is_set():
@@ -756,19 +891,24 @@ class Atomizer:
             if n and moves[n - 1][0] != part:  # one part is done: what it left in the fields
                 shot = shot or self.look()
                 is_done(moves[n - 1][0], shot)
+                run.tried[moves[n - 1][0]] = ""
                 was = shot
             try:
                 last = shot = shot or self.look()
                 shot = self.move(run, move, shot)
             except (Surprise, RuntimeError) as e:
                 ended = f"it stopped at «{part}», as {e}"
+                if isinstance(e, Missing):
+                    run.tried[part] = str(e)
+                    run.there += [x for x in e.there if x not in run.there]
                 shot = None
                 break
         o = run.call.recipe.options[name]
         verb = moves[-1][1].split(" ", 1)[0] if moves else ""
         if not ended and shot is None:  # (a move that only looks leaves its look)
-            shot, there = self.effect(run, moves[-1][1], last, o.ends, run.call.fill(o.then))
+            shot, there = self.effect(run, moves[-1][1], last, o.ends, run.call.move(o.then))
             ended = "" if there else "what it should bring didn't come"
+            run.tried[moves[-1][0]] = ended
         shot = shot or self.look()
         if not ended:
             run.since = time.time()
@@ -785,9 +925,7 @@ class Atomizer:
         sorted a moment later."""
         name, ended, before, part, was = run.went
         what = eyes.came(*eyes.alike(before, shot), *(
-            (s.context or {}).get("window_title", "") for s in (before, shot)))
-        if what == eyes.NOTHING and before.page and shot.page not in ("", before.page):
-            what = "the page's address has changed, and nothing else yet"
+            (s.context or {}).get("window_title", "") for s in (before, shot)), pages=(before.page, shot.page))
         if part:
             run.brought[part] = eyes.came(*eyes.alike(was, shot))[:120] if was is not before else what[:120]
         run.last = run.steps[-1] = f"{name}: {ended or 'done'}" + (f"; {what}" if what != eyes.NOTHING else "")
@@ -808,9 +946,12 @@ class Atomizer:
             self.tabs.see(shot)
             if run.went:
                 self.as_of_now(run, shot)
-            offers, here = self.offers(run, shot), self.here(run, shot)
+            here = self.here(run, shot)
             if here:
                 run.look(shot)
+                self.named_below(run, shot)
+            offers = self.offers(run, shot)
+            if here:
                 self.all_days(run, shot)
             if not here and not run.state.can:
                 return self.over(run, job, shot, f"stuck: nothing with {call.at} is open")
@@ -843,12 +984,14 @@ class Atomizer:
             doubt = name in ("other", "stuck", "wait") and any(
                 call.recipe.options[n].needs != "right" and not self.met(run, a, n) for n in offers)
             if (short or wrong or doubt) and not shot.both and not shot.drawn and not eyes.over_page(shot.things):
-                # before it goes by what is missing, it looks with both pairs of eyes
+                # before it goes by what is missing, it looks with both pairs of eyes, and below the edge of the window
+                shot.beyond = self.look(beyond=True).beyond
                 shot.things, shot.both = b.and_seen(shot, shot.things), True
                 continue
             if wrong:  # a click can come too early, or a page take back what was set: its parts are open again, and
                 print("  all of it was filled in, but it isn't right: its parts are open again")  # the model says
-                run.done = {n: v for n, v in run.done.items() if n not in self.form(run)}  # which one is missing
+                form = {call.recipe.options[p].thing for p in self.form(run)}  # which one is missing
+                run.done = {n: v for n, v in run.done.items() if call.recipe.options[n].thing not in form}
                 continue
             if name in offers and call.recipe.options[name].ends and sure < SURE and run.still(shot) < SETTLED_S:
                 settle(0.1, "for a page that is still changing")  # what would make it sure can still come, such as
@@ -868,7 +1011,7 @@ class Atomizer:
             times = int(decide.choice(a, "times")[0] or 1) if name in offers and call.recipe.options[name].times else 1
             record = {"kind": "option", "said": str(call), "option": name, "sure": round(sure, 2), "offered": offers,
                       "ms": round(ms), "state": state, "answers": a}
-            parts = [p for p in call.recipe.parts(name) if p not in run.done] if name in offers else []
+            parts = [p for p in call.recipe.parts(name, run.best) if not run.is_done(p)] if name in offers else []
             print(f"  [{ms:.0f} ms] {name}" + (f" ({', '.join(parts)})" if len(parts) > 1 else "")
                   + (f" × {times}" if times > 1 else "") + f" ({sure:.2f})")
             if name == "wait":  # (this one can be taken again, until the page has been still for a while)
@@ -879,6 +1022,9 @@ class Atomizer:
                 continue
             run.waiting, run.went = 0.0, None
             run.ways.take(run.state, name)
+            run.scrolled = next((m for _, m in reversed(run.left(name)) if m.startswith("scroll ")), None) if name in offers else None
+            if run.scrolled:
+                run.small.sights.take(shot.page.split("#")[0] or shot.app, run.scrolled)
             if name in offers and any(decide.noul(a, k) >= g[1] for k, g in self.guards.items() if not g[2]):
                 b.log.save({**record, "did": "waits for a yes"}, shot)
                 b.ask_first(str(call), f"{name}: " + ", ".join(m for _, m in run.left(name)), list(run.steps),
@@ -924,11 +1070,21 @@ class Atomizer:
 
     def small_steps(self, run: Running, job) -> bool:
         """The job without a recipe: one move at a time, each picked from all that is there."""
+        had = len(run.steps)
         ok = self.brain.in_steps(str(run.call), None, list(run.steps), knows=[*run.call.recipe.context, *job.knows],
                                  read=job.read, ways=run.small)
+        run.steps += [f"other: {s}" for s in self.brain.trace[1][had:]]
+        self.noted(job, run)
         if ok and self.brain._after:
             self.tabs.belongs(self.tabs.see(self.brain._after), run.call.at, str(run.call))
         return ok
+
+    @staticmethod
+    def noted(job, run: Running) -> None:
+        """How it went, for what is learned from it."""
+        job.went, job.tried, job.there = list(run.steps), dict(run.tried), list(run.there)
+        job.never = [n for n, o in run.call.recipe.options.items() if n not in run.could and n != "back" and all(
+            map(run.call.known, [o.when, *o.do]))]
 
     def over(self, run: Running, job, shot, why: str) -> bool:
         """The job is over. why: it isn't done, and this is the reason."""
@@ -937,7 +1093,8 @@ class Atomizer:
         tab = self.tabs.see(shot) if shot else None
         if not why:
             self.tabs.belongs(tab, run.call.at, str(run.call))
-        job.page, job.went = (shot.page if shot else ""), list(run.steps)
+        job.page = shot.page if shot else ""
+        self.noted(job, run)
         if b.goal:
             b.goal.did += run.steps[-6:] + ([why] if why else [])
         print(f"  {'done' if not why else why} ({run.asked} questions to the decision model)")
@@ -947,6 +1104,15 @@ class Atomizer:
 def key(shot) -> frozenset:
     """What tells one screen from another: its things, not the days of a calendar or the tabs."""
     return frozenset((t.key[:3], t.holds, t.state) for t in shot.things if not t.own)
+
+
+def held(shot) -> dict[str, str]:
+    """What stands in the fields, but for what moves by itself, such as the slider of a video that plays."""
+    return eyes.fields([t for t in shot.things if not t.slide and not t.restless])
+
+
+def in_browser(shot) -> bool:
+    return not shot.app or shot.app in mac_actions.BROWSERS
 
 
 def loading(shot) -> bool:

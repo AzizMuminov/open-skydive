@@ -1,0 +1,5 @@
+{"says": "go back to {page} at {at}",
+ "for": "in the tab of that site, back to a page that it showed before, such as the list of results that one of them was opened from",
+ "blanks": {"page": "the one before, such as 'the search results'"},
+ "done": "this tab shows {page}, by its title",
+ "options": {"back": {"when": "this tab shows another page than {page}, by its title", "do": ["click «Go back|Back» (browser button)"]}}}

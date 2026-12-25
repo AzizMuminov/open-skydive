@@ -347,9 +347,11 @@ click is still a pick of the decision model.
   commands take no longer.
 - **Jobs.** The language model names as many jobs at once as it can, each a whole piece of work: a
   search on one site, "put all the invoices into a folder called Invoices". It never says what to click.
-- **Recipes for sites.** Work that comes up again has a recipe in `recipes/`: options for the decision
-  model, such as "fill: place and dates". One pick does all the moves of an option. Without a recipe the
-  model picks one small step after another from what is on the screen.
+- **Recipes.** Work that comes up again has a recipe in `recipes/`: options for the decision model, such
+  as "fill: place and dates". One pick does all the moves of an option. Some are for one site, such as
+  the hotel search on Booking.com, some for any page: search it, open one of the results, go back to the
+  list, read the comments. Without a recipe the model picks one small step after another from what is on
+  the screen.
 - **Several sites.** The language model names two or three that are made for such a search, unless you
   named them. Each gets a tab of its own, and while one is loading, the next one is searched. The best
   offer comes to the front, and the agent says what the others had. An offer that isn't quite what you
@@ -357,10 +359,12 @@ click is still a pick of the decision model.
 - **By hand.** A website is opened the way you would do it: a new tab, its home page typed in, Return.
   Everything on it is done with the mouse and the keyboard. The agent doesn't build addresses with a
   search in them.
-- **It learns.** After a goal the language model writes down what worked on a website as a recipe, in
-  `my_recipes/`. The code checks that it uses only moves that exist and things that were on the page.
-  Work on files and in apps is kept as the jobs that reached the goal, under your words: next time they
-  are done without the language model. A search isn't kept: another day the offers are different.
+- **It learns.** After a goal the language model writes down what worked on a website or in an app as a
+  recipe, in `my_recipes/`. When a site has changed and an option of a recipe fails, what worked instead
+  goes into that recipe, and the next time it is offered first. The code checks that a recipe uses only
+  moves that exist and things that were on the page. Work on files is also kept as the jobs that reached
+  the goal, under your words: next time they are done without the language model. A search isn't kept:
+  another day the offers are different.
 - **Done.** At the start the language model says what will be true on the screen at the end. The decision
   model checks that, and the last sentence against the page.
 - **You stay in charge.** It listens while it works: "stop" stops it, and anything else you say about the

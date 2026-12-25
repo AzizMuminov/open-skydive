@@ -1,7 +1,8 @@
 """What Open Skydive knows about kinds of work, websites, apps and skills: folders of short text files
 that anyone can read, change and add to.
 
-    memory/goals/compare offers.md        how to go about a kind of work, for the language model
+    memory/goals/compare offers.md        how to go about a kind of work, for the language model, and with "Recipes:"
+                                          the folders of recipes it can use besides those of the kind of website
     memory/skills/fill in a form.md       what helps with such a job, wherever it is
     memory/websites/travel.md             a kind of website, and in its folder the sites:
     memory/websites/travel/kayak.md       what is special about one, and how jobs went there before
@@ -69,6 +70,7 @@ class Note:
     trouble: str = ""                                # why it led nowhere the last time
     says: list[str] = field(default_factory=list)
     also: list[str] = field(default_factory=list)    # notes that belong to it, by their names
+    recipes: list[str] = field(default_factory=list)  # and folders of recipes (book.py)
     before: list[Before] = field(default_factory=list)
 
     @property
@@ -79,7 +81,7 @@ class Note:
         """As it stands in its file."""
         head = [f"# {self.name[:1].upper()}{self.name[1:]}"] + [
             f"{k}: {v}" for k, v in (("Site", self.site), ("App", self.app), ("For", self.use), (
-                "Also", ", ".join(self.also)), ("Last time it led nowhere", self.trouble)) if v]
+                "Also", ", ".join(self.also)), ("Recipes", ", ".join(self.recipes)), ("Last time it led nowhere", self.trouble)) if v]
         out = ["\n".join(head)] + (["\n".join(f"- {s}" for s in self.says)] if self.says else [])
         out += ["\n".join([f"## {b.job}", f"Worked: {b.worked}",
                            *(f"{n}. {s}" for n, s in enumerate(b.steps, 1))]) for b in self.before]
@@ -102,9 +104,9 @@ def parse(path: str, text: str) -> Note:
                 job.worked = int(n[1])
         elif line.startswith("- "):
             note.says.append(line[2:].strip())
-        elif m := re.match(r"(Site|App|For|Also|Last time it led nowhere): *(.+)", line):
-            if m[1] == "Also":
-                note.also = [x.strip() for x in m[2].split(",") if x.strip()]
+        elif m := re.match(r"(Site|App|For|Also|Recipes|Last time it led nowhere): *(.+)", line):
+            if m[1] in ("Also", "Recipes"):
+                setattr(note, m[1].lower(), [x.strip() for x in m[2].split(",") if x.strip()])
             else:
                 setattr(note, {"Site": "site", "App": "app", "For": "use"}.get(m[1], "trouble"), m[2])
     note.before = [b for b in note.before if b.steps]
@@ -138,7 +140,8 @@ class Notes:
         if not a or not b:
             return a or b
         return Note(path, b.use or a.use, b.site or a.site, b.app or a.app, b.trouble, list(
-            dict.fromkeys(a.says + b.says)), list(dict.fromkeys(a.also + b.also)), b.before + a.before)
+            dict.fromkeys(a.says + b.says)), list(dict.fromkeys(a.also + b.also)),
+            list(dict.fromkeys(a.recipes + b.recipes)), b.before + a.before)
 
     @property
     def paths(self) -> list[str]:

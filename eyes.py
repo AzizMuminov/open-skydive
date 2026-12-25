@@ -656,12 +656,13 @@ def same(a: list[Thing], b: list[Thing]) -> bool:
 
 NOTHING = "nothing changed on the screen"
 YET = "nothing else has changed yet"  # words were typed, and the list they bring isn't there
+COMING = "the page's address has changed, and nothing else yet"
 
 
 def came(before: list[Thing], after: list[Thing], was: str = "", now: str = "",
-         typed: str = "") -> str:
+         typed: str = "", pages: tuple[str, str] = ("", "")) -> str:
     """What a step changed. was, now: the title of the page before and after it. typed: the words it
-    typed, which often bring a list."""
+    typed, which often bring a list. pages: the address before and after it."""
     before, after = ([t for t in T if not t.restless] for T in (before, after))
     bits = [f"another page came: «{now}»"] if was != now else []
     into = next((t for t in before if t.cursor), None)
@@ -701,4 +702,4 @@ def came(before: list[Thing], after: list[Thing], was: str = "", now: str = "",
         bits = [f"the cursor is in «{at.name}» now", YET]
     elif bits and bits == only:
         bits.append(YET)
-    return "; ".join(bits) or NOTHING
+    return "; ".join(bits) or (COMING if all(pages) and pages[0] != pages[1] else NOTHING)

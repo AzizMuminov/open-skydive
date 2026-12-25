@@ -97,8 +97,10 @@ Say what should come out of it, not how:
 
 > "Find the cheapest tickets to Miami on January 2nd."<br>
 > "Find the cheapest hotel in Denver for two, March 12 to 14."<br>
-> "My desktop is a mess, sort it out."<br>
-> "Make me a note with when Apollo 11 launched and who was on board."
+> "Find a cafe near Union Square in San Francisco that is open now."<br>
+> "What do people on Reddit say about standing desks?"<br>
+> "Prepare a post for X about our book club on Friday at seven."<br>
+> "My desktop is a mess, sort it out."
 
 A language model (DeepSeek V4.1 Flash) says which jobs that takes. The decision model makes every
 click, in front of you. The Miami search goes through three flight sites, fills in their forms, sorts
@@ -110,8 +112,8 @@ cent.
 </p>
 
 **It learns websites by itself.** What worked on a site becomes a recipe, a short text file you can
-read and change. Next time, one pick fills in the whole form. Recipes for flights and hotels come with
-it.
+read and change. Next time, one pick fills in the whole form. When a site changes, the recipe is
+repaired. Recipes for flights, hotels, videos, comments and places on a map come with it.
 
 "Stop" stops it. It asks before it deletes, sends or buys anything, and never signs in for you. Goals
 need OpenRouter. [How goals work](docs/how-it-works.md#goals)

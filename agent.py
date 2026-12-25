@@ -670,6 +670,17 @@ def phrases(text: str, limit: int = 240) -> list[str]:
     return list(out)[:limit]
 
 
+def page_or_app(shot: mac_actions.Shot) -> str:
+    """Where something is done: the page in front, or the app if it isn't a browser."""
+    return shot.page or ("" if shot.app in mac_actions.BROWSERS else shot.app or "")
+
+
+def another_page(was: mac_actions.Shot, now: mac_actions.Shot) -> bool:
+    """Whether the page in front is another one than a moment ago, by its address or its title."""
+    a, b = ((s.page.split("#")[0], (s.context or {}).get("window_title") or "") for s in (was, now))
+    return any(x and y and x != y for x, y in zip(a, b))
+
+
 def job_phrases(job: str, limit: int = 240) -> list[str]:
     """The same for a job of a goal, which can be long: an application form has twenty details in one
     sentence, and all its runs of words would be thousands. A detail ends at a comma or before a word
@@ -746,10 +757,10 @@ def home_page(url: str) -> str:
     return "/".join([host, *plain])
 
 
-def describes_page(words: str) -> bool:
+def describes_page(words: str, most: int = 5) -> bool:
     """A name that says what is on a page ("the page with flights from Berlin to Rome in May"): no
-    address can be made of it, so it is searched for."""
-    return len(words.split()) > 5 and not re.search(r"\w\.\w", words)
+    address can be made of it, so it is searched for. most: so many words can be the name of a site."""
+    return len(words.split()) > most and not re.search(r"\w\.\w", words)
 
 
 def search_url(query: str) -> str:
@@ -2465,6 +2476,7 @@ class Brain:
         self.named: list[str] = []  # what the job under way calls by its name (eyes.named)
         self.came: tuple[str, str] | None = None  # the app that was in front, and the one that has come up since
         self.stepped = "", 0.0                # the last step of a goal, and when
+        self.page_since: tuple[str, float] = ("", 0.0)  # the page in front, and since when it is
         self.why = ""                         # why it stopped, if it wasn't told to
         self.trace: tuple[str, list[str]] = ("", [])  # and in full: the page it began on, what came of each
         self.lesson: recipes.Lesson | None = None    # what the user is teaching it now
@@ -4504,6 +4516,19 @@ class Brain:
         self.with_picture(shot)
         return in_words(shot, when, T), Image(*shot.crop(0, 0, 1, 1, goals.PICTURE_PX))
 
+    def at_rest(self, shot: mac_actions.Shot) -> mac_actions.Shot:
+        """A page that came just now, once it is there: a look takes a tenth of a second, an answer of the language model
+        that it has to wait for the page a second and more."""
+        def shows(s: mac_actions.Shot) -> int:
+            return sum(not t.own for t in s.things)
+        while (shot.page and shot.things and time.time() - self.page_since[1] < goals.COMES_S and not self._stop.is_set()):
+            settle(goals.MOMENT, "a page on its way")
+            last, shot = shot, self.near()
+            if shot.page == last.page and not eyes.loading(shot.things) and shows(last) and (
+                    abs(shows(shot) - shows(last)) <= 0.05 * shows(last)):
+                break
+        return shot
+
     def next_jobs(self, goal: goals.Goal, shot: mac_actions.Shot) -> mac_actions.Shot:
         """The next jobs (goal.plan), from the language model. Returns the look they go by (a new
         one after a wait). There are none when the goal is reached (self.goal is None), when it
@@ -4518,6 +4543,7 @@ class Brain:
         under_way = {j.command: j.running for j in goal.plan if j.running}  # (it was stopped there)
         goal.plan.clear()  # from here on the language model says what comes next
         since, waited, goal.done, turn = time.time(), 0.0, None, None
+        shot = self.at_rest(shot)
         while not self._stop.is_set():
             may_wait = waited < goals.LONGEST
             told = goal.message(*self.told(shot, bool(goal.jobs and goal.jobs[-1].read)))
@@ -4615,7 +4641,8 @@ class Brain:
         screen."""
         goal.kind, goal.how_path = self.look_up([(goal.said, "websites"), (goal.said, "goals")])
         goal.known = self.notes.sites(goal.kind) if goal.kind else []
-        goal.calls = self.cook.names(goal.kind)
+        how = self.notes.note(goal.how_path) if goal.how_path else None
+        goal.calls = self.cook.names(goal.kind, *(how.recipes if how else ()), "apps")
         goal.how = self.notes.says(goal.how_path)
 
     def prepare(self, jobs: list[goals.Job]) -> None:
@@ -4643,28 +4670,48 @@ class Brain:
                     note = self.notes.own(folder, notes.called(p.name, p.site), p.site)
                     note.trouble = ""
                     self.notes.save(note)
-            for job in goal.jobs:
-                p = part_at(job.page)
-                if not job.worked or len(job.went) < 2 or not job.page or p and not p.good or job.call and not any(
-                        s.startswith("other: ") for s in job.went):
+            for n, job in enumerate(goal.jobs):
+                if job.learned or not job.worked and not job.call:
                     continue
-                if job.call or "://" in job.page:  # the language model writes it down as a recipe (book.py), or
-                    page, steps = (job.call.at or job.page, job.went) if job.call else job.trace or ("", [])
-                    try:  # adds to the one it went by what that had no option for
-                        path = self.cook.learn(self.planner, job.command, page or job.page, steps, folder,
-                                               job.call.recipe if job.call else None)
-                    except goals.PlannerError as e:
-                        print(f"  not written down: {e}")
-                        continue
-                    print(f"  {('added to' if job.call else 'a new recipe:') + ' ' + path if path else 'nothing to keep from'} "
-                          f"«{job.command[:60]}»")
-                else:
-                    note = self.notes.own("apps", job.page, app=job.page)
-                    print(f"  noted: {self.notes.learn(jev, note, job.command, job.went, job_phrases).job}")
+                job.learned = True
+                if job.call:
+                    self.cook.count(job.call.recipe, job.tried)
+                steps, page = self.what_worked(goal, n)
+                p = part_at(page)
+                if not page or len(steps) < 2 and not job.call or p and not p.good:
+                    continue
+                try:  # the language model writes it down as a recipe (book.py), or adds what worked instead to the one
+                    path = self.cook.learn(self.planner, job.command, page, steps, folder, *(  # it went by
+                        (job.call.recipe, job.tried, job.there, job.never) if job.call else ()))
+                except goals.PlannerError as e:
+                    print(f"  not written down: {e}")
+                    continue
+                print(f"  {('repaired:' if job.call else 'a new recipe:') + ' ' + path if path else 'nothing to keep from'} "
+                      f"«{job.command[:60]}»")
         except (decide.DecisionError, goals.PlannerError, OSError, KeyError, ValueError, TypeError) as e:
             print(f"  not noted: {e}")
         finally:
             self._early_done(jev, asked=True)
+
+    @staticmethod
+    def what_worked(goal: goals.Goal, n: int) -> tuple[list[str], str]:
+        """The steps that did a job, if there is something to learn from them, and where. A job without a recipe: its
+        small steps. One by a recipe: only if that needed help, by small steps of its own or by the job that did the same
+        after it got stuck."""
+        job = goal.jobs[n]
+        if not job.call:
+            page, steps = job.trace or ("", [])
+            return list(steps), page or job.page
+        at = job.call.at or job.page
+        if job.worked:
+            return (job.went, at) if any(s.startswith("other: ") for s in job.went) else ([], "")
+        again = next((k for k in goal.jobs[n + 1:] if k.worked and not k.call and k.trace and (
+            k.instead_of == job.n or book.same_site(k.trace[0], at))), None)
+        if not again:
+            return [], ""
+        again.learned = True  # (it is this same job)
+        return [*job.went, "It got stuck there. Then the same was done step by step, without the recipe:",
+                *(f"other: {s}" for s in again.trace[1])], at
 
     def note_wall(self, goal: goals.Goal, page: str) -> None:
         """A site that lets nobody go on without an account: that holds for the next goal, too, whether
@@ -4711,7 +4758,7 @@ class Brain:
         while time.time() < end and not (m.focused_field() or "").startswith("a text field"):
             time.sleep(0.05)
         time.sleep(0.15)
-        m.type_text(what)
+        getattr(m, "fill", m.type_text)(what)  # (a busy browser can lose a letter: google.com/mps)
         m.press_keys("forwarddelete")  # the end that the browser adds from pages visited before
         m.press_keys("return")
         return f"Typed {what!r} into a new tab and pressed Return."
@@ -4798,6 +4845,8 @@ class Brain:
             if shot.things:
                 break
             settle(goals.SETTLE, "a busy app")  # it doesn't answer
+        if shot.page != self.page_since[0]:
+            self.page_since = shot.page, time.time()
         for t in shot.things:
             if t.slide and self.let_go.get(t.key):
                 t.slide = eyes.by_moves(t.slide, self.let_go[t.key])
@@ -4805,6 +4854,9 @@ class Brain:
             for t in shot.things:
                 t.restless = self.changes[home_page(shot.page), t.place] > 1
         self.atomizer.tabs.told(shot)
+        if self.atomizer.tabs.late and time.time() - self.page_since[1] < goals.COMES_S and not self._stop.is_set():
+            settle(goals.MOMENT, "the page it went back to")
+            return self.near(beyond, quick)
         if self.came:
             self.by_itself(shot)
         at = next((t for t in shot.things if t.cursor), None)
@@ -4815,8 +4867,8 @@ class Brain:
                          for t in shot.things if t.kind not in eyes.WORDS and not t.covered]
         shot.lines = [mac_actions.TextLine(t.name, *t.box) for t in shot.things
                       if t.kind in eyes.WORDS and not t.covered]
+        front = next((t.name for t in shot.things if t.kind == "tab" and t.own and t.state), "")
         if quick:
-            front = next((t.name for t in shot.things if t.kind == "tab" and t.own and t.state), "")
             shot.context, shot.cut = {"window_title": front}, 120
             return shot
         with clock.span("look", "the menus"):
@@ -4824,6 +4876,8 @@ class Brain:
                           if getattr(i, "enabled", True)]                         # with each step)
         with clock.span("look", "the window's title and dialogs"):
             shot.context, shot.cut = m.app_context(pid), 120
+        if front and shot.context:  # a page is called the same by each look: the window's title says more than its tab
+            shot.context["window_title"] = front
         shot.window = (shot.context or {}).pop("window_frame", None)
         return shot
 
@@ -4929,7 +4983,7 @@ class Brain:
             was = {t.place: (t.name, t.holds) for t in shot.things}
             for t in now.things:
                 if was.get(t.place, (t.name, t.holds)) != (t.name, t.holds):
-                    self.changes[home_page(now.page), t.place] += 1
+                    self.changes[home_page(now.page), t.place] += 2 if t.slide else 1  # (that of a video that plays)
         return answers, now
 
     def with_picture(self, shot: mac_actions.Shot) -> None:
@@ -4959,10 +5013,10 @@ class Brain:
         self._to_page = self._after = None
         self.pointer_placed = False  # (nobody says 'here': each thing goes by its own name)
         self._retries, waiting, ended, went, left = 0, 0.0, "", [], None
-        stood, got_on = set(), time.time()
+        stood, got_on, moved = set(), time.time(), False
         self.let_go, ways = {}, ways if ways is not None else Steps()
         self.memory.begin(said, shot)
-        places = Counter({shot.page: 0})  # where its steps were made
+        places = Counter({page_or_app(shot): 0})  # where its steps were made
 
         def view(shot: mac_actions.Shot) -> tuple:
             return shot.page.split("#")[0] or shot.app, {
@@ -4993,8 +5047,12 @@ class Brain:
                         "%A, %B %-d, %Y"), **({"what_is_known": known} if known else {}),
                     **({"text_to_write": "all of it is typed and stands there"}
                        if self.goal and self.goal.open and self.goal.open.typed else {})}
-            (a, state), _ = self.meanwhile(shot, lambda: self.ask(
+            (a, state), now = self.meanwhile(shot, lambda: self.ask(
                 said, shot, steps, look=False, small=here, read=read, taken=taken))
+            if not moved and another_page(shot, now):  # it was asked about a page that isn't there any more, such as
+                shot, moved = self.near(), True        # one that it had only just left (what changes again by itself
+                continue                               # is no other page)
+            moved = False
             ms = self.jev.last_ms
             looked = self.must_look(a, said, steps, shot, None, set(), MAX_STEPS)
             if looked:
@@ -5049,7 +5107,7 @@ class Brain:
                 else:
                     ways.take(screen, way)
                 if not (on and on.own):
-                    places[shot.page] += 1
+                    places[page_or_app(shot)] += 1
                 try:
                     result = self.do_step(do, key)
                     self.memory.did(said, action, desc, marks.get("point"), shot, result,
@@ -5065,8 +5123,8 @@ class Brain:
                 shot = self.near(before.beyond if action == "type_text" else None)
                 what = eyes.came(*eyes.alike(before, shot, beyond=True), *(
                     (s.context or {}).get("window_title", "") for s in (before, shot)),
-                    typed=(marks.get("words") or " ") if action == "type_text" else "")
-                if not what.endswith((eyes.NOTHING, eyes.YET)):
+                    typed=(marks.get("words") or " ") if action == "type_text" else "", pages=(before.page, shot.page))
+                if not what.endswith((eyes.NOTHING, eyes.YET, eyes.COMING)):
                     break
             while (action == "scroll" and what != eyes.NOTHING and not result.startswith("failed")
                    and not self._stop.is_set() and not ways.sights.look(*view(shot), way)):
@@ -5810,10 +5868,11 @@ class Brain:
             def go(url: str):  # in that browser, else as before: the one in front, or the default
                 return lambda: m.open_url(url, browser=browser) if browser else m.open_url(url)
             words = {"words": text}  # kept in the memory, for 'the same' or 'again' later
-            if action == "go_to_website" and describes_page(text):
+            # (in the jobs of a goal the sites are called by their address, so a few words mean a page there)
+            if action == "go_to_website" and describes_page(text, 3 if self.at_work else 5):
                 action = "web_search"
             if text == WRITTEN and self.written:
-                return ((lambda: m.type_text(self.written)), (action, text), {},
+                return ((lambda: getattr(m, "fill", m.type_text)(self.written)), (action, text), {},
                         f"type the text «{' '.join(self.written.split())[:60]}…»")
             if (browser in (None, shot.app) and shot.app in self.browsers and not shot.things
                     and (shot.focus or "").startswith("a text field")

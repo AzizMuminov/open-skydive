@@ -221,7 +221,7 @@ def in_one_go():
     same("done, with three questions", (b.goal.jobs[0].worked, len(model.calls)), (True, 3))
     state, q = model.calls[1]
     has("the prompt has the recipe's context", str(state["good_to_know"]), "in a browser", "takes a moment")
-    has("and the goal in one line", state["the_goal"], "dinner in Rome", "nothing but the job")
+    same("the job has a state of its own: nothing of the goal is in it", "dinner in Rome" in str(state), False)
     same("its options are the question", list(q["next"]["criteria"])[:3], ["fill", "city", "date"])
     has("with the details in them", q["next"]["criteria"]["city"], "Rome isn't in yet", "type Rome")
     same("and it asks what the recipe looks for", "look_right" in q and q["look_form"]["criteria"], {"open": None, "not here": None})
@@ -338,6 +338,32 @@ def not_known():
          (False, True))
     same("another tab is in front: to its own", ways(shot((1, "Start Page", 1), (2, "Hotels", 0), page="https://ads.example/")),
          (True, False))
+    def thing(name, kind, y, **more):
+        return eyes.Thing(name, kind, "", (.1, y, .3, y + .03), **more)
+    page = [thing("Search", "button", .1), thing("Clear search", "text area", .2, holds="a kettle"), thing("Clear search", "button", .3)]
+    same("a field to type into goes before a button of that name", [t.kind for t in atomizer.find(
+        "«Search|*search*» (text field)", page)], ["text area"])
+    s = shot((1, "Tables", 1), page="https://www.tables.example/")
+    s.things += [thing("Search", "text field", .2, holds="a kettle"), thing("Seek", "slider", .3, slide=(0, 9), holds="1 of 9")]
+    same("a video that plays is no change of what stands in the fields", atomizer.held(s), {"Search": "a kettle"})
+    same("a call that lacks what it needs is none", [bool(b.cook.call(c)) for c in (
+        CALL, CALL.replace(", date='2027-03-05'", ""), "find_table(at='Rome on Friday')")], [True, False, False])
+
+    def leads(title: str, page: str) -> str:
+        s = shot((1, title, 1), page=f"https://a.example/{page}")
+        s.things.append(eyes.Thing("Go back", "button", "", (.1, .02, .12, .04), own=True))
+        one.told(s)
+        return s.things[-1].holds
+    one = atomizer.Tabs()
+    one.see(shot((1, "Start Page", 1)))
+    same("Go back says what it leads to, however often one went there and back", [leads(*x) for x in (
+        ("A list", "list"), ("A post", "1"), ("A post", "1#more"), ("A post", "list"), ("A list", "list"), ("Another post", "2"))], [
+        f"leads to {x}" for x in ("Start Page", "A list", "A list", "Start Page", "Start Page", "A list")])
+    late = []
+    for title, page in (("Another post", "2"), ("Another post", "list"), ("Another post", "list"), ("A list", "list"), ("Another post", "2")):
+        leads(title, page)
+        late.append(one.late)
+    same("a page that it went back to isn't there as long as the title is the one it left", late, [False, True, True, False, False])
     tabs.see(shot((1, "Start Page", 0), (2, "Hotels", 0), (3, "ROM, 3/5", 0), (4, "Start Page", 1)))
     tabs.see(shot(drawn=True))
     same("a look that saw no tabs closes none", len(tabs.row), 4)
@@ -378,6 +404,27 @@ def by_meaning():
     b = work(page, Model("fill", "start", look_right=.9), CALL.replace("03-05", "03-19"))
     same("a day further down is scrolled to, not looked for in another month", (page.did[-3:], b.goal.jobs[0].worked), (
         ["scroll", "click Friday, March 19, 2027", "click Find"], True))
+
+    class Results(Form):  # one of them stands further down
+        up = False
+
+        def window_nodes(self, pid=None, beyond=False, letters=0, **_):
+            out = super().window_nodes()
+            if self.tabs[self.front] == "Tables":
+                out = [n for n in out if n.depth < 2] + [Node(2, "AXLink", "", x, "", (.4, y, .6, y + .03), far=0 if y < 1 else 1, part=(0., .13, 1., 1.)) for x, y in (
+                    ("Da Mario", .3), ("Trattoria \u201cAl Ponte\u201d", .5 if self.up else 1.4))]
+            return out if beyond else [n for n in out if not n.far]
+
+        def scroll_by(self, shot, x, y, across, down):
+            self.up = True
+            self.did.append("scroll")
+    TABLES["any page/open_one"] = {"says": "open '{name}' at {at}", "for": "opens one", "blanks": {"name": "its name"}, "options": {
+        "open": {"when": "it is there", "do": ["click «{name}*» (link)"], "ends": True}}}
+    page = Results()
+    page.tabs, page.front = ["Start Page", "Tables"], 1
+    b = work(page, model := Model("open"), "open_one(at='tables.example', name='Trattoria \"Al Ponte\"')")
+    has("a result that stands further down is scrolled to and opened", str(page.did), "scroll", "click Trattoria")
+    del TABLES["any page/open_one"]
 
     b = brain(Form(), model := Model("city", "other", look_right=.2, action="click"))
     asked, ask1 = [], model.ask
@@ -477,6 +524,106 @@ def learns():
         q["look_right"]["instructions"] for _, q in model.calls if "look_right" in q), "city: Rome; date: Friday, March 5, 2027")
 
 
+def repairs():
+    """A site calls its things by other names now. What worked instead is added to the recipe, and the next time that is
+    taken; if it is wrong, the old one is offered again."""
+    class Renamed(Form):
+        names = {"City": "Town", "Find": "Look for a table"}
+
+        def window_nodes(self, *a, **k):
+            out = super().window_nodes(*a, **k)
+            for n in out:
+                n.name = self.names.get(n.name, n.name)
+            return out
+
+        def click(self, shot, x, y, *a, **k):
+            out = super().click(shot, x, y, *a, **k)
+            last = self.did[-1].removeprefix("click ")
+            if last in self.names.values():
+                self.did[-1] = f"click {last}"
+                self.cursor = last == "Town"
+                if last == "Look for a table":
+                    self.tabs.append("Free tables")
+                    self.front = len(self.tabs) - 1
+            return out
+
+    class Writer:
+        def __init__(self, *answers):
+            self.answers, self.told = list(answers), []
+
+        def write(self, task, told):
+            self.told.append(told)
+            return self.answers.pop(0)
+
+    class Small(Model):  # what a person would do in small steps
+        def ask(self, state, questions, images=None):
+            there = questions.get("target", {}).get("criteria", {})
+            self.answers["look_right"] = .9 if self.page.city == "Rome, Italy" and self.page.day else .1
+            self.answers.update({"action": "click", "target": "Look for a table (button)"} if "Look for a table (button)" in there else {})
+            return super().ask(state, questions, images)
+    b = brain(page := Renamed(towns=("Rome, Italy",)), model := Small("fill", "other", "done"))
+    model.page = page
+    b.cook.mine = tempfile.mkdtemp()
+    page.names = {"Find": "Look for a table"}
+    b.goal.kind = "websites/food"
+    b.by_recipe(b.goal, None)
+    job = b.goal.jobs[0]
+    same("its button has another name now: a small step does it", (job.worked, page.did[-1]), (True, "click Look for a table"))
+    b.planner = w = Writer({"name": "find_table", "options": {"start": {"when": "all is right", "do": ["click «Look for a table» (button)"], "instead_of": "start"}}})
+    b._early_jev, b._early_done = lambda: model, lambda *a, **k: None
+    b.learn_from(b.goal)
+    r = b.cook.find("find_table", "tables.example")
+    same("what worked stands beside the old one, for the same thing and with its condition", [
+        (o.name, o.thing, o.needs, o.ends) for o in r.options.values() if o.thing == "start"], [
+        ("start", "start", "right", True), ("start_2", "start", "right", True)])
+    has("it heard what the recipe has, and what was done instead", w.told[0], "start: all is right: click «Find» (button)", "other: click Look for a table")
+    goal = goals.Goal("dinner in Rome", working=True)
+    goal.plan = [goals.Job("x", call=b.cook.call(CALL))]
+    page = Renamed(towns=("Rome, Italy",))
+    page.names = {"Find": "Look for a table"}
+    b2 = agent.Brain(model := Small("fill", "start_2"), Log(), env=page, planner=None)
+    model.page = page
+    b2.cook, b2.goal = b.cook, goal
+    b2.by_recipe(goal, None)
+    same("the next time without a detour", (goal.jobs[0].worked, len(model.picks), page.did[-1]), (True, 0, "click Look for a table"))
+
+    b = brain(page := Renamed(towns=("Rome, Italy",)), model := Small("fill", "stuck"))
+    model.page = page
+    b.cook.mine = tempfile.mkdtemp()
+    page.names = {"City": "Town"}
+    b.goal.kind = "websites/food"
+    b.by_recipe(b.goal, None)
+    job = b.goal.jobs[0]
+    same("a field is missing, so its options never could be done", job.never, ["fill", "city", "month"])
+    b.goal.jobs.append(goals.Job("Look for a table in Rome", n=2, worked=True, instead_of=1, page="https://www.tables.example/", trace=(
+        "https://www.tables.example/", ["click Town (text field): cursor in Town", "type 'Rome': new: Rome, Italy", "click Rome, Italy (menu item): Town: Rome, Italy now"])))
+    b.planner = w = Writer({"name": "find_table", "options": {"city": {"when": "{city} isn't in yet", "do": [
+        "click «Town» (text field)", "type {city}", "pick «{city}, *» (entry)"], "instead_of": "city"}}})
+    b._early_jev, b._early_done = lambda: model, lambda *a, **k: None
+    b.learn_from(b.goal)
+    has("it got stuck, and then went without the recipe: both are told", w.told[0], "never was on the page", "fill, city", "without the recipe", "other: type 'Rome'")
+    same("and that is learned once", (len(w.told), [j.learned for j in b.goal.jobs]), (1, [True, True]))
+    goal = goals.Goal("dinner in Rome", working=True)
+    goal.plan = [goals.Job("x", call=b.cook.call(CALL))]
+    page = Renamed(towns=("Rome, Italy",))
+    page.names = {"City": "Town"}
+    b2 = agent.Brain(model := Small("fill", "start"), Log(), env=page, planner=None)
+    model.page = page
+    b2.cook, b2.goal = b.cook, goal
+    b2.by_recipe(goal, None)
+    same("a longer option takes the part that fits now", (goal.jobs[0].worked, page.did[1:4]), (True, ["click Town", "type Rome", "click Rome, Italy"]))
+
+    r = b.cook.find("find_table", "tables.example")
+    b.cook.count(r, {"city_2": "«Town» (text field) isn't there", "city": ""})
+    b3 = brain(page := Form(), Model())
+    b3.cook = b.cook
+    run = atomizer.Running(b.cook.call(CALL))
+    page.tabs, page.front = ["Start Page", "Tables"], 1
+    s = b3.atomizer.look()
+    b3.atomizer.tabs.see(s)
+    same("the one that worked last", ("city" in b3.atomizer.stands(run, s)[1], "city_2" in b3.atomizer.stands(run, s)[1], run.best["city"]), (True, False, "city"))
+
+
 def by_eye():
     """What only a person sees, as its name doesn't tell it: the day on a button, and which of three things with the
     same name is meant."""
@@ -517,6 +664,26 @@ def by_eye():
     b.by_recipe(b.goal, None)
     has("three with the same name are told apart by what stands in them", str(offered), "Airport FCO", "City", "Airport CIA")
     same("and the one that is meant is clicked", .555 in clicked, True)
+
+    class Priced(Form):  # its price is only in the picture, and its list begins below the edge of the window
+        def read_text(self, img):
+            return [mac_actions.TextLine("$ 12", .45, .5, .5, .53)]
+
+        def window_nodes(self, pid=None, beyond=False, letters=0, **_):
+            return super().window_nodes() + [Node(2, "AXLink", "", "A table for two", "", (.4, 1.2, .6, 1.23), far=1, part=(0., .13, 1., 1.))] * beyond
+    was, (atomizer.STILL_S, atomizer.SETTLED_S) = (atomizer.STILL_S, atomizer.SETTLED_S), (.2, .1)
+    b = brain(page := Priced(), model := Model(look_there=.3), "read_all(at='tables.example')")
+    page.tabs, page.front, ask2 = ["Start Page", "Tables"], 1, model.ask
+
+    def unsure(state, questions, images=None):
+        model.picks = [{"read": .6, "stuck": .4} if "read" in questions.get("next", {}).get("criteria", {}) else "stuck"]
+        return ask2(state, questions, images)
+    model.ask = unsure
+    b.by_recipe(b.goal, None)
+    atomizer.STILL_S, atomizer.SETTLED_S = was
+    same("words from the picture are no change of the page: it comes to an end by itself", "nothing new has come" in str(b.goal.jobs[0].did), False)
+    has("in doubt it hears of what stands further down, too", str([s.get("further_down_on_the_page") for s, _ in model.calls][1]), "A table for two")
+    same("but not before", "further_down_on_the_page" in model.calls[0][0], False)
 
     class Moves(Form):  # the list is still being sorted while the model answers
         turned = False
@@ -572,6 +739,94 @@ def nothing_of_it():
     page.tabs, page.front = ["Start Page", "Tables"], 1
     b.by_recipe(b.goal, None)
     same("there is nothing left to do: done", (b.goal.jobs[0].worked, page.did), (True, []))
+
+
+def behind():
+    """Another app is in front of the browser: a job on a website gets the browser first, and nothing is typed into the other
+    app, whatever the tab behind it holds."""
+    class Desk(Form):
+        app = "Safari"
+
+        def front_app(self, was=None):
+            return (self.app, 1 if self.app == "Safari" else 2)
+
+        def window_nodes(self, *a, **k):
+            return super().window_nodes(*a, **k) if self.app == "Safari" else [
+                Node(1, "AXTextArea", "", "", "My list", (.1, .1, .9, .9), cursor=True)]
+
+        def open_app(self, name):
+            self.did.append(f"switch to {name}")
+            self.app = name
+            return "Switched."
+    b = brain(page := Desk(towns=("Rome, Italy",)), Model("fill", "start", look_right=.9), CALL, "read_it(at='tables.example')", CALL.replace("Rome", "Bern"))
+    b.told = lambda *a: ("words", None)
+    b.by_recipe(b.goal, None)
+    page.app, done = "TextEdit", len(page.did)
+    b.jev.picks = ["go", "read"]
+    b.by_recipe(b.goal, None)
+    same("its tab is the one in front, behind the other app", (b.goal.jobs[1].worked, page.did[done:]), (True, ["switch to Safari"]))
+    page.app, done = "TextEdit", len(page.did)
+    b.jev.picks = ["stuck"]
+    b.by_recipe(b.goal, None)
+    same("a new search opens in the browser", page.did[done:][:2], ["switch to Safari", "type tables.example"])
+
+
+def another_address():
+    """The address leads to a page that isn't there: it is opened once more, and not for ever."""
+    class Lost(Form):
+        wrong = 1
+
+        def press_keys(self, keys):
+            out = super().press_keys(keys)
+            if keys == "return" and self.wrong:
+                self.wrong -= 1
+                self.tabs[-1] = "Not found"
+            return out
+
+        def window_nodes(self, *a, **k):
+            return super().window_nodes(*a, **k) + [Node(1, "AXWebArea", "", "", "https://tabls.example/", (0., .13, 1., 1.)), Node(
+                2, "AXHeading", "", "404", "", (.4, .3, .6, .33), part=(0., .13, 1., 1.))] * (self.tabs[self.front] == "Not found")
+    b = work(page := Lost(towns=("Rome, Italy",)), Model("fill", "start", look_right=.9))
+    same("a page that isn't there is opened again", (page.did.count("type tables.example"), b.goal.jobs[0].worked), (2, True))
+    page = Lost()
+    page.wrong = 9
+    b = work(page, Model())
+    same("but not for ever", (page.did.count("type tables.example") < 4, b.goal.jobs[0].worked), (True, False))
+
+
+def in_an_app():
+    """A recipe for an app: a command from its menus, and nothing of what one waits for in a browser."""
+    TABLES["apps/textedit/new_document"] = {"at": "TextEdit", "says": "open a new document in TextEdit", "for": "an empty document",
+                                            "done": "the field is empty", "options": {
+        "open": {"when": "another app is in front", "do": ["open {at}"]},
+        "new": {"when": "the field isn't empty", "do": ["menu «File > New»"], "ends": True}}}
+
+    class Desk(Form):
+        app, text = "Finder", "An old list"
+
+        def front_app(self, was=None):
+            return (self.app, 2)
+
+        def window_nodes(self, *a, **k):
+            return [Node(1, "AXTextArea", "", "", self.text, (.1, .1, .9, .9), cursor=True)] if self.app == "TextEdit" else [
+                Node(1, "AXButton", "", "A file", "", (.1, .1, .2, .2))]
+
+        def open_app(self, name):
+            self.did.append(f"open {name}")
+            self.app = name
+            return "Opened."
+
+        def menu_items(self, budget=0.0, pid=None):
+            return [mac_actions.MenuItem("File > New", "cmd+n"), mac_actions.MenuItem("File > Open…", "cmd+o")]
+
+        def press_menu(self, item):
+            self.did.append(item.path)
+            self.text = ""
+            return "Chose it."
+    b = work(page := Desk(), Model("new"), "new_document(at='TextEdit')")
+    same("the app comes to the front, then its command", (page.did, b.goal.jobs[0].worked), (["open TextEdit", "File > New"], True))
+    has("and what it brought is seen", str(b.goal.jobs[0].call and b.goal.jobs[0].running.steps[-1]), "new: done", "empty now")
+    del TABLES["apps/textedit/new_document"]
 
 
 def called():
@@ -664,6 +919,16 @@ def rows_of_jobs():
     same("a last click waits for a yes", (bool(b.pending), "click Find" in page.did), (True, False))
 
 
+def names_as_written():
+    b = brain(Form(), Model())
+    call = b.cook.call(CALL.replace("Rome", "St. John\u2019s (Canada) | East"))
+    same("a name may be written in another way on the page, words that are typed may not", [call.move(x) for x in (
+        "pick «{city}, *» (entry)", "type {city} into «City» (text field)")], [
+        "pick «St* John*s *Canada* * East, *» (entry)", "type St. John\u2019s (Canada) | East into «City» (text field)"])
+    call = b.cook.call(CALL.replace("Rome", "A city whose name is so long that no page would tell all of it to the end"))
+    same("of a long name the beginning is enough", call.move("pick «{city}*» (entry)"), "pick «A city whose name is so long that no page would tell all of**» (entry)")
+
+
 def calls():
     same("a call", book.parse("find_table(at='a.com', city='L\\'Aquila', n=\"2\")"), ("find_table", {"at": "a.com", "city": "L'Aquila", "n": "2"}))
     same("a job in words is none", book.parse("Open the website a.com (the second one)"), None)
@@ -675,7 +940,7 @@ def calls():
 
 
 if __name__ == "__main__":
-    for check in (calls, in_one_go, several_fit, surprises, slow_pages, not_known, no_circles, by_meaning, learns, by_eye, nothing_of_it, called, told, conditions, rows_of_jobs):
+    for check in (calls, names_as_written, in_one_go, several_fit, surprises, slow_pages, not_known, no_circles, by_meaning, learns, repairs, by_eye, nothing_of_it, behind, another_address, in_an_app, called, told, conditions, rows_of_jobs):
         check()
     print("\n".join(wrong) or "Recipes: one pick, all its moves, and no step after a surprise.")
     sys.exit(bool(wrong))

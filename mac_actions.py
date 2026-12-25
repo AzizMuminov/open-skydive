@@ -57,15 +57,19 @@ class Hands:
     looks then, waits. A move that waits hasn't begun: if what is under way is stopped meanwhile, it isn't made."""
 
     def __init__(self) -> None:
-        self.held: frozenset[str] = frozenset()  # for whom they are still
+        self.held: frozenset[str] = frozenset()  # for whom they are still,
+        self.free_at = 0.0                       # and until when after that
         self.moved = 0.0                         # when the last click or key went out
         self.given_up = lambda: False            # whether what is under way was stopped (agent.Brain)
         self._change = threading.Condition()
 
-    def hold(self, who: str, still: bool) -> None:
-        """For `who`, from when this returns until it is taken back. They are free when nobody holds them."""
+    def hold(self, who: str, still: bool, back: float = 0.0) -> None:
+        """For `who`, from when this returns until it is taken back. They are free when nobody holds them, and `back` s
+        after that."""
         with self._change:
             self.held = self.held | {who} if still else self.held - {who}
+            if not still:
+                self.free_at = max(self.free_at, time.monotonic() + back)
             self._change.notify_all()
         while still and (left := self.moved + LANDS_S - time.monotonic()) > 0:  # (a drag that has begun goes on to its end)
             time.sleep(left)
@@ -77,10 +81,11 @@ class Hands:
 
     def free(self) -> bool:
         """Waits until they are. False: what is under way was stopped meanwhile."""
-        if not self.held:
+        if not self.held and time.monotonic() >= self.free_at:
             return True
         with self._change:
-            self._change.wait_for(lambda: not self.held or self.given_up())
+            while (self.held or time.monotonic() < self.free_at) and not self.given_up():
+                self._change.wait(None if self.held else max(0.0, self.free_at - time.monotonic()))
             return not self.given_up()
 
     def move(self, goes_on: bool = False) -> None:

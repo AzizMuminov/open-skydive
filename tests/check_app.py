@@ -563,6 +563,17 @@ def still() -> None:
     h.hold("app", False)
     t.join(1.0)
     same("a look waits, too", (waits, went, time.monotonic() - h.moved >= mac_actions.LANDS_S), (True, [True], True))
+    h.hold("app", True)
+    h.hold("app", False, 0.3)
+    h.hold("app", True)  # opened again before the keyboard was back
+    began = time.monotonic()
+    t = threading.Thread(target=lambda: (h.free(), went.append(time.monotonic() - began)), daemon=True)
+    t.start()
+    t.join(0.4)
+    waits = len(went) == 1
+    h.hold("app", False, 0.1)
+    t.join(1.0)
+    same("free only once the last one has let go, and a moment after that", (waits, 0.48 < went[-1] < 0.7), (True, True))
 
 
 def told() -> None:

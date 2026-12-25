@@ -29,7 +29,6 @@ import json
 import os
 import sys
 import threading
-import time
 
 MARK = "\x1e"
 END_S = 5.0  # s: so long it may take to end by itself once the app has gone
@@ -75,9 +74,7 @@ def follow(brain, mic, lines=None) -> threading.Thread:
                 brain.hold("words", True)
             mic.say(words)
         if isinstance(what.get("hold"), bool):
-            if not what["hold"] and not words:
-                time.sleep(BACK_S)
-            brain.hold("app", what["hold"])
+            brain.hold("app", what["hold"], 0.0 if words else BACK_S)
             out(held=what["hold"])
         if isinstance(what.get("listen"), bool):
             mic.listen(what["listen"])

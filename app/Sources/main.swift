@@ -7,6 +7,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     lazy var setup = Setup(agent: agent)
     lazy var ask = AskPanel(agent: agent)
     var item: NSStatusItem!
+    var clicks: Any?
+    var isOpen = false              // the menu
     var window: NSWindow?
     var changes: Set<AnyCancellable> = []
     var reasons: Set<String> = []   // why nobody is there: the screen is locked, somebody else uses this Mac
@@ -21,6 +23,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
+        // The agent's hands are still before the menu opens: macOS gives it the keyboard a moment before it says so (menuWillOpen),
+        // and a letter typed in that moment would be lost
+        clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
+            guard let self, e.window === item.button?.window else { return e }
+            agent.hold(for: .menu)
+            DispatchQueue.main.async { if !self.isOpen { self.agent.letGo(for: .menu) } }  // (it didn't open: the icon was moved)
+            return e
+        }
         agent.$state.receive(on: RunLoop.main).sink { [weak self] in self?.draw($0) }.store(in: &changes)
         agent.trouble = { [weak self] in self?.lost() }
         let here = NSWorkspace.shared.notificationCenter, screen = DistributedNotificationCenter.default()
@@ -139,8 +149,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
     private func short(_ s: String) -> String { s.count > 60 ? s.prefix(58) + "…" : s }
 
     // As long as the menu is open, the agent holds still. (What was chosen in it comes first: Stop, or the field, which goes on holding.)
-    func menuWillOpen(_ menu: NSMenu) { agent.hold(for: .menu) }
-    func menuDidClose(_ menu: NSMenu) { DispatchQueue.main.async { self.agent.letGo(for: .menu) } }
+    func menuWillOpen(_ menu: NSMenu) {
+        isOpen = true
+        agent.hold(for: .menu)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        isOpen = false
+        DispatchQueue.main.async { self.agent.letGo(for: .menu) }
+    }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()

@@ -5369,11 +5369,11 @@ class Brain:
             self.end_it(stop)
             self.tell("Stopping.")
 
-    def hold(self, who: str, still: bool) -> None:
+    def hold(self, who: str, still: bool, back: float = 0.0) -> None:
         """Hands off the mouse and the keyboard for a while (mac_actions.Hands)."""
         hands = getattr(self.mac, "HANDS", None)
         if hands:
-            hands.hold(who, still)
+            hands.hold(who, still, back)
 
     def new_key(self) -> None:
         """There is another key in the Keychain: it goes on with that one."""

@@ -460,6 +460,24 @@ def meanwhile() -> None:
     same("said while the last answer is on its way: it is done, too", b.did, [cg.SHOTS, cg.BILLS])
     app.quit()
 
+    b, app = goal({"and the bills, too": {**cg.GOAL, "meant": "more"}}, cg.job(cg.SHOTS, **cg.FIRST), end(), cg.job(cg.BILLS, **cg.FIRST), end(), wait=0.0)
+    ask, b.jev.ask = b.jev.ask, lambda s, q, i=None: (time.sleep(0.5 if "meant" in q else 0), ask(s, q, i))[1]
+    real, said = b.finish, []
+
+    def finish(*a) -> None:
+        if not said:  # typed now, it is understood only once the goal is over
+            said.append(app.send(say="and the bills, too"))
+            time.sleep(0.2)
+            real(*a)
+            time.sleep(0.5)
+        else:
+            real(*a)
+    b.finish = finish
+    app.send(say=TIDY)
+    app.until(lambda: cg.BILLS in b.did)
+    same("said just as the goal ends: it comes next", (b.did, "OK." in app.all("tells")), ([cg.SHOTS, cg.BILLS], False))
+    app.quit()
+
     b, n = cg.brain({TIDY: cg.GOAL, "stop": {"meant": "stop"}}, *all_of_it, works=lambda c: time.sleep(0.1) or True), []
     real = b.overhear
 
@@ -490,7 +508,7 @@ def still() -> None:
             time.sleep(0.03)
             try:
                 h.move()
-            except RuntimeError:
+            except mac_actions.Halted:
                 return False
             moves.append(c)
             return True
@@ -530,6 +548,11 @@ def still() -> None:
         act(app)
         same(f"{how} while its hands are still: it ends at once, without another move", (app.left.wait(1.5), len(moves) - n), (True, 0))
         app.into.closed or app.quit()
+    b = cg.brain({TIDY: cg.GOAL}, *[cg.job(f"job {i}", **cg.FIRST) for i in range(9)], works=lambda c: (app.send(say="quit"), time.sleep(0.2), 1 / 0))
+    app = App(b, listen=False)
+    app.send(say=TIDY)
+    same("quit, and then the job ends in an error: it ends all the same", (app.left.wait(2.0), app.error, b.did), (True, None, ["job 0"]))
+    app.quit()
     h, went = mac_actions.Hands(), []
     h.move()
     h.hold("app", True)

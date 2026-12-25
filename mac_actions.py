@@ -47,6 +47,10 @@ def screen_recording_ok() -> bool:
 LANDS_S = 0.15   # s: so long it may take until a click or a key has had its effect
 
 
+class Halted(RuntimeError):
+    """A move that waited, and wasn't made any more."""
+
+
 class Hands:
     """The agent's hands, which can be told to be still. While the person has the Mac app's menu or field open, a click
     would take the keyboard away from it, and what the agent types would land in it: whoever clicks, types, opens or
@@ -82,7 +86,7 @@ class Hands:
     def move(self, goes_on: bool = False) -> None:
         """Before each move, and each part of one (goes_on: it has begun)."""
         if not goes_on and not self.free():
-            raise RuntimeError("the person said so")
+            raise Halted("it was stopped")
         self.moved = time.monotonic()
 
 

@@ -26,6 +26,9 @@ the Mac and open it once more.
 
 **A permission is on, but the app says it isn't?** Press "Allow…" in its window: that takes the old entry out and asks again.
 
+**What it costs.** OpenRouter bills the models: about 1 to 5 cents a goal, and US$0.003 a command. While it listens, talk near
+the microphone costs, too, as each pause is looked at: up to about 50 cents an hour. Silence costs nothing.
+
 ## What is where
 
 | What | Where |

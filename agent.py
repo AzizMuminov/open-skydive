@@ -5413,7 +5413,7 @@ class Brain:
                 self._early_done(jev, asked=True)
             self._overheard = (said, typed), what
         what = self._overheard[1]
-        if not goal.working or self._stop is not stop:  # the goal ended while it asked
+        if self.goal is not goal or not goal.working or self._stop is not stop:  # the goal ended while it asked
             return not typed
         if what == "stop":
             self.stopped_at = max(self.stopped_at, at or time.monotonic())
@@ -5925,10 +5925,8 @@ class Brain:
         with clock.span("act", str(key[0] if isinstance(key, tuple) else key)):
             try:
                 result = do()
-            except RuntimeError:
-                if self._stop.is_set():  # it waited, with its hands still, as the stop came
-                    return SAID_STOP
-                raise
+            except mac_actions.Halted:
+                return SAID_STOP
             end = time.time() + COPIED_S
             while copies and copies() == before:
                 if time.time() > end:
@@ -6614,13 +6612,18 @@ def voice_loop(brain: Brain, source: str | None = None, app: bool = False, liste
         except Exception as e:
             if not app:
                 raise
+            if brain.leaving:
+                return
             # an error ends what was said, not the app, which goes on listening
-            if not isinstance(e, (decide.DecisionError, PermissionError)):
+            if not isinstance(e, (decide.DecisionError, PermissionError, mac_actions.Halted)):
                 traceback.print_exc()
             why = str(e).rstrip(".") or type(e).__name__
-            link.out(trouble=why)
-            if kind == "typed" or why != trouble:  # (talk nearby would bring it up again and again)
-                brain.tell(f"I can't do that now: {why}.")
+            if isinstance(e, mac_actions.Halted):
+                brain.tell("Stopped.")
+            else:
+                link.out(trouble=why)
+                if kind == "typed" or why != trouble:  # (talk nearby would bring it up again and again)
+                    brain.tell(f"I can't do that now: {why}.")
             trouble, seen, hearing = why, None, False
             mic.cut()
             show_state()

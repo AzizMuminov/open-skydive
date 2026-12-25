@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/AzizMuminov/open-skydive/releases/download/v0.0.0/Open-Skydive-0.0.0.dmg"><img alt="Download for macOS, version 0.0.0" src="https://img.shields.io/badge/Download_for_macOS-0.0.0-2F6FEB?style=for-the-badge&logo=apple&logoColor=white"></a>
+</p>
+
+<p align="center">
   <sub>An independent project, not affiliated with OpenAI or its Skydive.</sub>
 </p>
 
@@ -49,7 +53,7 @@ You need a Mac with Apple silicon, macOS 14 or later and an [OpenRouter](https:/
 ### The app
 
 [**Download Open Skydive 0.0.0**](https://github.com/AzizMuminov/open-skydive/releases/download/v0.0.0/Open-Skydive-0.0.0.dmg)
-(175 MB, with everything inside)
+(176 MB, with everything inside)
 
 1. Open the disk image and drag Open Skydive into Applications.
 2. Open it from there. macOS says that it was not opened, because the app isn't registered with Apple. Click **Done**.

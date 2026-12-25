@@ -131,9 +131,9 @@ Tried on the real Booking.com with two names in the recipe that were wrong on pu
 DeepSeek had the recipe repaired 4 s later, and the next search took 12 s.
 
 The code checks each recipe: only moves that exist, only things that really were on the page. If its moves repeat a name from the
-job, such as that of a city, DeepSeek is asked whether that is a blank. Never saved: what you say or
-type, and names of mails, files or people. A recipe goes to Jev only, which can do no more than pick, so words from a web page
-never turn into instructions.
+job, such as that of a city, DeepSeek is asked whether that is a blank. Never saved in it: what you say or
+type, and names of mails, files or people. (A goal it reached is kept apart from these recipes, in your words, on your Mac.)
+A recipe goes to Jev only, which can do no more than pick, so words from a web page never turn into instructions.
 
 ## The state
 

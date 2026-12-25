@@ -1,5 +1,5 @@
 # Python
-.venv/
+.venv
 __pycache__/
 *.pyc
 
@@ -7,7 +7,7 @@ __pycache__/
 logs/
 
 # Made by the tests: rendered screens (tests/render.py) and test runs (tests/run.py)
-tests/screens/
+tests/screens
 tests/out/
 
 # macOS

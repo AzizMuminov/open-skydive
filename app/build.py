@@ -119,7 +119,7 @@ def licences(resources: Path, site: Path) -> None:
              ("Python: code from others in it", ours["python-parts"])]
     parts += [(f"{name}, in Python", ours[key]) for name, key in (("OpenSSL", "openssl-3"), ("libffi", "libffi"), ("Expat", "expat"), ("mpdecimal", "mpdecimal"),
                                                                  ("bzip2", "bzip2"), ("liblzma", "liblzma"), ("libuuid", "libuuid"))]
-    parts += [("PortAudio, in sounddevice", ours["portaudio"])]
+    parts += [("PortAudio, in sounddevice", ours["portaudio"]), ("mlx: code from others in it", ours["mlx-parts"]), ("tiktoken: code from others in it", ours["tiktoken-parts"])]
     for info in sorted(site.glob("*.dist-info")):
         name = re.search(r"^Name: (.+)$", (info / "METADATA").read_text(), re.M)[1]
         texts = [f.read_text(errors="replace") for f in sorted(info.rglob("*")) if f.is_file() and re.match(r"(?i)(licen[cs]e|copying|notice|authors)", f.name)]
@@ -177,7 +177,7 @@ def signed(app: Path) -> bool:
         run("codesign", "--force", *key, *inside)
         run("codesign", "--force", *key, "--options", "runtime", "--entitlements", HERE / "entitlements.plist", "--identifier", ID, app)
     run("codesign", "--verify", "--deep", "--strict", app)
-    return bool(SIGN) or certificate.rule(ID) in run("codesign", "-d", "-r-", app)
+    return certificate.rule(ID) in run("codesign", "-d", "-r-", app)
 
 
 def size(p: Path) -> str:
@@ -191,6 +191,8 @@ def main() -> None:
     say(f"Open Skydive {version} ({commit})" + (", with changes that aren't committed" if changed else ""))
     contents, resources = APP / "Contents", APP / "Contents/Resources"
     python = resources / "python/bin" / f"python{PYTHON}"
+    for old in OUT.glob("*.dmg"):  # an image that lies there is always of the app that lies there
+        old.unlink()
     quick = "--quick" in sys.argv[1:] and (contents / "Info.plist").exists()  # (written last: that build was whole)
     if quick:
         shutil.rmtree(resources / "agent")
@@ -221,13 +223,13 @@ def main() -> None:
     fits(APP)
     known = signed(APP)
     leaks(APP)
-    say("signed, and to macOS the same app as every version" if known else "signed without the certificate: for trying out only")
+    other = SIGN not in ("", "-")
+    say("signed, and to macOS the same app as every version" if known else f"signed by {SIGN}: to macOS another app than the published versions" if other
+        else "signed without the certificate: for trying out only")
     if quick:
         return
     say("the disk image")
-    image = OUT / f"Open-Skydive-{version}{'' if known else '-try'}.dmg"
-    for old in OUT.glob("*.dmg"):
-        old.unlink()
+    image = OUT / f"Open-Skydive-{version}{'' if known or other else '-try'}.dmg"
     import dmgbuild
     dmgbuild.build_dmg(str(image), f"Open Skydive {version}", settings={
         "format": "ULMO", "files": [str(APP)], "symlinks": {"Applications": "/Applications"}, "icon": str(art / "AppIcon.icns"),

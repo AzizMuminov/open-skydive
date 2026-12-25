@@ -168,7 +168,6 @@ levels are described. `box` is a place in a picture. These are the main question
 | **Some words of a line** | | |
 | `select_start`, `select_end` | choice | Where the words you mean start and end, from the text of the paragraph they are in: a short request of its own, without the screenshot, when `select_part` says some words |
 | `select_exact` | choice | Which of the likeliest selections, word for word, is exactly what you mean: a second short request, about 75 ms, because a start and an end picked apart don't always go together |
-
 | **Several files at once** (Finder) | | |
 | `named_0`, `named_1`, … | noul | This file or folder is one of those you mean: one question for each, by its name and type, all in one request (0.15 s) |
 | `scope`, `kinds` | choice | You mean all of them, all but some, those of a kind, one, or the ones selected now; and files, folders or both |
@@ -418,6 +417,7 @@ mac-agent --voice                    # from any folder (launcher in ~/.local/bin
 | `--no-sounds` | No sound when a command starts acting, waits for a yes, or isn't understood |
 | `--voice-input PATH` | Speech from a WAV file or a FIFO instead of the microphone, in real time (for tests and demos) |
 | `"a command"` | Run one command and exit |
+| `--version` | Print the version and exit |
 
 To run it as `mac-agent` from any folder, add a launcher (run this inside the project
 folder):
@@ -437,9 +437,9 @@ The first `--voice` run downloads the Whisper speech model (about 145 MB). It ac
 pause, and prints each step in the terminal. Say "quit", "exit", "stop listening" or "goodbye"
 to stop, or press Ctrl-C.
 
-**Keyboard layout:** shortcuts are sent as key positions on a U.S. keyboard. Use the ABC or
-U.S. layout while the agent runs. On other layouts a shortcut can land on a different key: on
-French AZERTY, ⌘A arrives as ⌘Q and quits the app.
+**Keyboard layout:** the Mac app knows the layout you have chosen. From a terminal, shortcuts are sent
+as key positions on a U.S. keyboard: use the ABC or U.S. layout while the agent runs. On other layouts
+a shortcut can land on a different key: on French AZERTY, ⌘A arrives as ⌘Q and quits the app.
 
 
 ## Local models in detail
@@ -722,8 +722,8 @@ Looked at on 18 December 2026:
 | `DECISIONS_URL` (or `JEV_URL`) | `https://openrouter.ai/api/v1/decisions`; `http://127.0.0.1:8080/v1/systemone` with `--local` | Another server with the same API (with `--local`, one on this Mac). OpenRouter is always reached over HTTPS |
 | `DECISIONS_KEY` | not set | A key for a server other than OpenRouter, if it wants one |
 | `DECISIONS_PICTURES` | `1` on OpenRouter, `0` elsewhere | Whether the model gets screenshots; of the models on OpenRouter, only Jev also gets box questions |
-| `SKYDIVE_RECIPES` | `my_recipes` in the app's folder | The folder of the recipes you taught it and those it learned |
-| `SKYDIVE_MEMORY` | `my_memory` in the app's folder | The folder of its own notes on websites and apps |
+| `SKYDIVE_RECIPES` | `my_recipes` in the project's folder ([the Mac app](../app/README.md#what-is-where) has its own) | The folder of the recipes you taught it and those it learned |
+| `SKYDIVE_MEMORY` | `my_memory`, beside it | The folder of its own notes on websites and apps |
 | `GOAL_MODEL` | `deepseek/deepseek-v4.1-flash-1214` | The language model for [goals](#goals), on OpenRouter; it has to read pictures |
 | `SKYDIVE_GOALS` | on | `off`: commands only, and nothing goes to a language model |
 | `SKYDIVE_LOCAL_REQUESTS` | `staged` | How `--local` asks: `staged` in passes, as the agent reads the answers ([Local models in detail](#local-models-in-detail)); `packed` every question at once, in as few passes as fit; `one` each step in one request, as without `--local` |
@@ -739,6 +739,7 @@ Looked at on 18 December 2026:
 | `SKYDIVE_POINTER` | on | `off` hides the gold pointer |
 | `SKYDIVE_SOUNDS` | on | `off` plays no sounds (the same as `--no-sounds`); `silent` prints the `(sound: …)` lines without playing them |
 | `AGENT_LOG` | on | `0` saves nothing to `logs/`, the times included |
+| `SKYDIVE_LOGS` | `logs` in the project's folder | The folder of the logs |
 
 The `SKYDIVE_LOCAL_*` settings apply only with `--local`, and the last five only when it asks
 in passes (not with `SKYDIVE_LOCAL_REQUESTS=one` or `DECISIONS_PICTURES=1`). They are read once,
@@ -777,6 +778,7 @@ Jev they need the API key but no permissions.
 .venv/bin/python tests/check_look.py           # what a look at a window tells (no model)
 .venv/bin/python tests/check_eyes.py           # lists, sliders, pop-ups and names on real pages (no model)
 .venv/bin/python tests/check_files.py          # many files at once, on a made-up Finder (--jev: with the model)
+.venv/bin/python tests/check_app.py            # the agent as the Mac app runs it: typed words, stop, the microphone (no model)
 .venv/bin/python -B tests/check_requests.py local .   # the main suite as --local asks (no model)
 .venv/bin/python tools/record_demo.py --selftest   # the demo recorder, on a stand-in screen
 ```
@@ -928,7 +930,7 @@ a Log with Screenshots" is on in its menu.
 - macOS has one pointer: yours jumps to each spot the agent clicks, and only the gold pointer
   glides there.
 - Whisper base can mishear rare words, even with the hints.
-- Shortcuts need the ABC or U.S. keyboard layout (see [Run](#run)).
+- From a terminal, shortcuts need the ABC or U.S. keyboard layout (see [Run](#run)).
 - A local model gets no screenshot (see [Local models in detail](#local-models-in-detail)).
 - When the words to select sit in a coloured box, as Google's answers draw an address, the
   selection can take the space before them.

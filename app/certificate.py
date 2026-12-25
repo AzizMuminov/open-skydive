@@ -104,6 +104,9 @@ def make() -> None:
     if KEYCHAIN.exists() or PUBLIC.exists():
         raise SystemExit(f"There is one already ({KEYCHAIN if KEYCHAIN.exists() else PUBLIC}). Move it away first if you mean it: "
                          "everybody would have to allow everything again.")
+    if password():
+        raise SystemExit(f"The login keychain still has the password of an earlier key, as {SERVICE}. Rename that item first: a new password "
+                         "would replace it, and the earlier key could never be used again.")
     was = listed()
     word, once = secrets.token_hex(24), secrets.token_hex(24)
     with tempfile.TemporaryDirectory() as d:  # (only this user can look into it; the bare key never gets there)

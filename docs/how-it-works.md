@@ -2,8 +2,8 @@
 
 [Back to the README](../README.md) · [What you can say](commands.md)
 
-This page is for the curious, and for anyone who wants to change the code: how a spoken
-sentence becomes clicks, what the model is asked, how fast and how well it does, every option
+This page is for the curious, and for anyone who wants to change the code: how a command
+becomes clicks, how a [goal](#goals) becomes jobs, what the model is asked, how fast and how well it does, every option
 and setting, the tests, and exactly what leaves your Mac.
 
 ## How a command is handled
@@ -279,6 +279,24 @@ The held-out commands are the 49 in `tests/scenarios.py` (`--held-out`) and 82 m
 of this repository, so that nothing was tuned on them. Most of the misses are among the 43 kept
 out for turning one command into several actions, or several commands into one: 97 of 129 runs
 passed there.
+
+### Decision models compared
+
+The same 345 tests with other models on OpenRouter (`--model`):
+
+| Model | Tests passed, of 345 | Cost of the 345 tests |
+|---|---|---|
+| Jev 1.14 (`typesafe/jev-1.14`), the default | 332 to 336 | US$0.33 |
+| Gemini Decision 2 (`google/gemini-decision-2`) | 331 | US$0.50 |
+| Jev 1.16 (`typesafe/jev-1.16`) | 326 to 330 | US$0.26 |
+| Liquid d1.3 (`liquid/d1.3`) | 302 | US$0.09 |
+| Baseten groundhog-1 (`baseten/groundhog-1`) | 279 (rate-limited) | US$0.19 |
+| Microsoft Decision 1.1 (`microsoft/microsoft-decision-1.1`) | 268 | US$0.21 |
+| Baseten elephant-1 (`baseten/elephant-1`) | 235 | US$0.18 |
+| Respan span-02 (`respan/span-02`) | 208 | US$0.10 |
+| Perplexity pplx-decider-flash v1.2 (`perplexity/pplx-decider-flash-v1.2`) | 176 | US$0.05 |
+
+Only Jev can point at a spot in a screenshot; with the others, icons without a name can't be clicked.
 
 ## The gold pointer is the agent's
 
@@ -814,7 +832,11 @@ results above used.
 
 ## The demo video
 
-The demo was recorded on a real Mac with `tools/record_demo.py`: the real screen, the real
+The flights in the README (`flights.mp4`) are one run of the app on a real Mac, in real time and in one
+piece. Its spoken sentence is a text-to-speech clip, the picture follows the pointer, and Safari's start
+page and the city that the sites guess for the person at the Mac are covered.
+
+The demo of single commands (`demo.mp4`) was recorded on a real Mac with `tools/record_demo.py`: the real screen, the real
 agent and Jev's real decisions, in one take. The spoken lines are text-to-speech clips
 (`docs/demo/voice/<scene>.wav`) fed to the agent as microphone audio, so nothing plays out
 loud. The recorder sets the scene up (a sample document in TextEdit and a private Safari
@@ -891,7 +913,7 @@ are saved in `logs/` on your Mac (`AGENT_LOG=0` turns that off).
 
 ## Known limits
 
-- It only acts. It doesn't talk and can't answer questions; it prints what it did in the
+- It doesn't speak. What it does and what it found is written by the gold pointer and in the
   terminal.
 - Drag and drop between windows, games, canvas apps (Figma, maps) and apps without
   Accessibility labels rely on Jev's box alone.

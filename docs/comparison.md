@@ -3,20 +3,20 @@
 OpenAI's Skydive, in the ChatGPT desktop app on macOS since 14 December 2026 and on Windows since
 18 December, is closed source. [awesome-skydive-alternatives][awesome] indexes about 255 related
 open-source repositories. The table shows Skydive and the most-starred projects that publish speed
-or cost figures, as of 18 December 2026. Each measured on its own machines and tasks, so the
+or cost figures, as of 24 December 2026. Each measured on its own machines and tasks, so the
 figures are rough guides only.
 
 | Project | Stars | Platforms | Local model | Speed, as published | Cost, as published |
 |---|---|---|---|---|---|
-| Open Skydive | – | macOS (Apple silicon) | Yes (d1-2B) | First action 0.54 to 1.08 s after speech ends (real Mac, one take); 0.71 s median on a simulated desktop (17 December, earlier code); decision model 0.17 s per step, median (Jev 1.14) | About US$0.0026 per command, estimated (Jev 1.14 on OpenRouter) |
+| Open Skydive | – | macOS (Apple silicon) | Yes (d1-2B) | First action 0.54 to 1.08 s after speech ends (real Mac, one take); 0.71 s median on a simulated desktop (17 December, earlier code); decision model 0.17 s per step, median (Jev 1.14); goals: three flight sites compared in 46 to 53 s, three hotel sites in 66 to 68 s (real Mac) | About US$0.0026 per command, estimated (Jev 1.14 on OpenRouter); 1 to 5 US cents per goal |
 | [Skydive][skydive] (OpenAI) | Closed source | ChatGPT desktop app: macOS 26 or later, Windows | No | Mostly relative: responds 17 times (Default) or 26 times (Fastest) faster than ChatGPT's earlier computer use; about 2 min per OSWorld 2.1 task, against 11 | In ChatGPT Pro, from US$100 a month (not in the EEA, UK or Switzerland), and in Business Premium seats (US$100 a month billed annually, US$125 monthly); Plus users can try it free, up to 60 minutes a week, during a holiday promotion |
-| [Freefall][freefall] | 31,483 | macOS 14+ (Apple silicon); Windows and Linux in preview | Yes (Ollama, LM Studio, vLLM) | 1.2 s to first token (Gemini 3.1 Flash Lite), plus about 0.4 s for a safety check before a click; on a simulated app with the model's time as a fixed stand-in, 1.23 s (typing) to 1.68 s (clicking) from releasing the talk keys, 2.06 to 2.45 s hands-free | US$0.0012 to 0.0023 per test task (estimate, in [BENCHMARKS.md][ff-bench]) |
-| [Opensky][opensky] | 5,831 | macOS (Apple silicon), Windows, Linux | Yes (Qwen3-VL 2B) | 1.16 to 1.31 s from the end of the audio clip to an action handed to a simulated desktop (Gemini Live); 3.47 s from end of speech to the first action request (ChatGPT, Linux) | A ChatGPT plan, US$0 with its local model, or US$0.02 to 3.08 an hour with API keys, at 30 commands an hour (estimate, in [docs/costs.md][os-costs]) |
-| [DeskDive][deskdive] | 3,543 | Linux, macOS, Windows | Yes (Ollama) | 1.36 s to first token (DeepSeek, Linux); local decision models 0.01 to 0.17 s (RTX 4090) | US$0 with local models; not published for API models |
-| [iCode Dive][icode] | 561 | Windows, Linux, macOS | No | 5.2 to 6.1 s for a one-click test task, whole turn, median (Qwen Omni, Gemini Live) | Not published |
-| [localdive][localdive] | 427 | macOS, Windows, Linux | Only local (Ollama) | Not published for Macs | US$0 (local) |
-| [Valen-Team/open-skydive][valen] | 397 | macOS (Apple silicon), Windows, Linux; desktop control on macOS and Windows is experimental | Yes (Ollama, LM Studio) | 0.88 s from end of speech to a click for one command, and with several in a sentence the first click lands before you finish (Linux); 0.33 to 0.52 s from screenshot to proposed action (DeepSeek); 0.10 to 0.23 s per decision (Valen 4B, its decision model); three checked results 1.23 to 1.69 s after speech ends | Not published |
-| [airglide][airglide] | 272 | macOS 14+ (Apple silicon), Windows 10 and 11 | Yes (a text-only server you run) | 2.8 s per step, median (gpt-6-luna; 2.2 s at low effort) | Not published; about 2,100 tokens in (mostly cached) and 150 to 200 out per step |
+| [Freefall][freefall] | 42,860 | macOS 14+ (Apple silicon); Windows and Linux in preview | Yes (Ollama, LM Studio, vLLM) | 1.2 s to first token (Gemini 3.1 Flash Lite), plus about 0.4 s for a safety check before a click; on a simulated app with the model's time as a fixed stand-in, 1.23 s (typing) to 1.68 s (clicking) from releasing the talk keys, 2.06 to 2.45 s hands-free | US$0.0012 to 0.0023 per test task (estimate, in [BENCHMARKS.md][ff-bench]) |
+| [Opensky][opensky] | 8,215 | macOS (Apple silicon), Windows, Linux | Yes (Qwen3-VL 2B) | 1.16 to 1.31 s from the end of the audio clip to an action handed to a simulated desktop (Gemini Live); 3.47 s from end of speech to the first action request (ChatGPT, Linux); a shopping task in 73 s (ChatGPT, Linux) | A ChatGPT plan, US$0 with its local model, or US$0.02 to 5.02 an hour with API keys, at 30 commands an hour (estimate, in [docs/costs.md][os-costs]) |
+| [DeskDive][deskdive] | 6,162 | Linux, macOS, Windows | Yes (Ollama) | 1.36 s to first token (DeepSeek, Linux); local decision models 0.01 to 0.17 s (RTX 4090) | US$0 with local models; not published for API models |
+| [Valen-Team/open-skydive][valen] | 718 | macOS (Apple silicon), Windows, Linux; desktop control on macOS and Windows is experimental | Yes (Ollama, LM Studio) | 0.88 s from end of speech to a click for one command, and with several in a sentence the first click lands before you finish (Linux); 0.33 to 0.52 s from screenshot to proposed action (DeepSeek); 0.10 to 0.23 s per decision (Valen 4B, its decision model); three checked results 1.23 to 1.69 s after speech ends | Not published |
+| [localdive][localdive] | 655 | macOS, Windows, Linux | Only local (Ollama) | Not published for Macs | US$0 (local) |
+| [iCode Dive][icode] | 607 | Windows, Linux, macOS | No | 5.2 to 6.1 s for a one-click test task, whole turn, median (Qwen Omni, Gemini Live) | Not published |
+| [airglide][airglide] | 342 | macOS 14+ (Apple silicon), Windows 10 and 11 | Yes (a text-only server you run) | 2.8 s per step, median (gpt-6-luna; 2.2 s at low effort) | Not published; about 2,100 tokens in (mostly cached) and 150 to 200 out per step |
 
 ## Cost per command
 
@@ -30,7 +30,7 @@ table turns them into one spoken command.
 | Opensky, DeepSeek V4.1 Flash | About US$0.0008 off-peak, 0.0017 at peak | Its hourly estimate ÷ its 30 commands an hour, each one action and a check |
 | Freefall | US$0.0012 to 0.0023 per test task | Its own estimate for three planner models on ten test tasks, which it doesn't describe; the method isn't published |
 | airglide, gpt-6-luna | About US$0.0001 to 0.0004 per step; steps per command not published | Its tokens per step at OpenAI's list prices, not counting reasoning tokens, if any |
-| Opensky, realtime and live models | About US$0.007 (OpenAI Realtime mini) to 0.10 (Gemini Live, sharing the screen all hour) | Its hourly estimates ÷ 30 commands of one action and a check |
+| Opensky, realtime and live models | About US$0.007 (OpenAI Realtime mini) to 0.17 (Gemini Live, sharing the screen all hour; 0.03 when shared for 20 s per request) | Its hourly estimates ÷ 30 commands of one action and a check |
 | Opensky, Gemini 4 Neon | About US$0.018 (OpenRouter) to 0.031 (Vercel) | Its hourly estimates ÷ 30 commands of one action and a check |
 | Skydive | About US$0.15 at Default, 1.4 at Fastest | A plan's monthly fee ÷ its Skydive hours a month (5 a week on Pro 100 at US$100; 2.7 a week at Fastest, only on Pro 500, taken as US$500), at 30 commands an hour, if the whole fee pays for Skydive |
 | Local models (Freefall, Opensky, DeskDive, localdive, Valen, airglide) | US$0 | Hardware and power not counted |
@@ -63,9 +63,13 @@ Per step, Open Skydive's decision model takes 0.19 s (median, Jev 1.14, with the
 models are as fast elsewhere (Valen 4B 0.10 to 0.23 s, DeskDive's local ones 0.01 to 0.17 s), and
 Freefall and Valen can use Jev too; general-purpose models take 0.33 to 2.8 s.
 
+Whole tasks, each project's own: Open Skydive compares three flight sites in 46 to 53 s and three hotel
+sites in 66 to 68 s. Opensky finds a camera in a shop, checks a review and puts it into the cart in 73 s
+(ChatGPT, Linux). Skydive takes about 2 min per OSWorld 2.1 task. The tasks differ, so this is no ranking.
+
 ## Sources
 
-Checked on 18 December 2026; several of these pages change often.
+Checked on 24 December 2026 (Skydive's own pages on 18 December); several of these pages change often.
 
 - Skydive: [announcement][skydive], [help][sk-help], [rate card][sk-rate],
   [ChatGPT pricing][sk-price], [business pricing][sk-biz]

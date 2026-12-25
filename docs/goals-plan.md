@@ -25,6 +25,7 @@ each job into options, and Jev picks them one by one.
 | What people say on Reddit or Facebook | the same ones, and going back to the list | 24 to 43 s, one to four threads |
 | Places: a cafe that is open now, the sights of a city | searching Google Maps | 19 s; 44 to 56 s with a list written down |
 | A post for social media | a new document in TextEdit | 7 to 10 s; it is never posted |
+| Files in Finder: sorting a messy folder | none needed: a job is one of the app's own commands | 35 s for 24 files |
 | Mails | a note on how to go about it, no recipe | not tried: it takes your own mailbox |
 | Anything else | none yet, so it goes in small steps, and what worked becomes a recipe | 26 to 180 s |
 

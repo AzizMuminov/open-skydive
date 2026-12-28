@@ -23,7 +23,7 @@ import json, os, sys, time, wave
 app, agent, clip = sys.argv[1:4]
 sys.path.insert(0, agent)
 t = time.time()
-import atomizer, book, clock, decide, eyes, goals, link, local_dm, local_ollama, mac_actions, notes, recipes, steplog, ways
+import atomizer, book, clock, decide, drawn, eyes, goals, link, local_dm, local_ollama, mac_actions, notes, recipes, steplog, ways
 import agent as main
 import numpy as np
 a = time.time() - t; t = time.time()

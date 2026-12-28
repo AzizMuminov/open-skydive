@@ -1,0 +1,10 @@
+{"at": "Blender",
+ "says": "end the drawing and show the whole model",
+ "for": "the end of every 3D model, once all its parts are drawn: leaves the drawing and shows the model alone in one big view",
+ "done": "the model is seen alone in one big view: «User Perspective (Local)»",
+ "options": {
+   "show":  {"when": "the drawing is still open («Edit Mode»): ends it and shows the whole model in one big view", "needs": "«Edit Mode», «Front»", "do": ["point at «Right»", "press tab", "one", "alone"], "ends": true},
+   "one":   {"when": "it is in «Object Mode», but there are still four views", "needs": "«Front», «Object Mode»",
+             "do": ["click «View» in «Object Mode»", "pick «Area» (entry)", "pick «Toggle Quad View» (entry)"]},
+   "alone": {"when": "there is one big view, but the camera and the light are in it, too: shows only the model, as big as it fits", "needs": "no «Front», «Object Mode»",
+             "do": ["click «View» in «Object Mode»", "pick «Local View» (entry)", "pick «Toggle Local View» (entry)", "point at «User Perspective*»", "press alt+a"], "ends": true}}}

@@ -33,6 +33,8 @@ import Foundation
 import Quartz
 import Vision
 
+from overlay import GLIDE_S, beside
+
 # ---------------------------------------------------------------- permissions
 
 
@@ -137,8 +139,16 @@ def installed_apps(limit: int = 250) -> list[str]:
 
 
 def exact_app(name: str) -> str | None:
-    """Path of the app called exactly `name` (any case), if installed."""
+    """Path of the app called exactly `name` (any case), if installed. The usual folders are looked through first: that
+    takes a millisecond, and asking Spotlight takes over half a second."""
     want = name.strip().lower().removesuffix(".app")
+    for d in (*APP_DIRS, "/System/Library/CoreServices"):  # (the last one has Finder)
+        try:
+            found = next((f for f in os.listdir(d) if f.lower() == want + ".app"), None)
+        except OSError:
+            continue
+        if found:
+            return os.path.join(d, found)
     return next((p for p in find_app_paths(want)
                  if os.path.basename(p)[:-4].lower() == want), None)
 
@@ -326,18 +336,19 @@ def app_context(pid: int | None = None) -> dict:
 def open_app(name: str, timeout: float = 8.0) -> str:
     """Launch or switch to an app by name or path; waits until it is in front."""
     target = name if name.startswith("/") else (exact_app(name) or name)
+    want = os.path.basename(target).removesuffix(".app").lower()
+    shows = want in (x.lower() for x in windows_behind(None, 99))  # a window of it is on the screen already
     HANDS.move()
     proc = subprocess.run(["open", "-a", target], capture_output=True, text=True)
     if proc.returncode != 0:
         options = [os.path.basename(p)[:-4] for p in find_app_paths(name)[:5]]
         return f"No app called {name!r}." + (f" Close matches: {', '.join(options)}" if options else "")
-    want = os.path.basename(target).removesuffix(".app").lower()
     deadline = time.time() + timeout
     while time.time() < deadline:
         if frontmost_app().lower() == want:
-            time.sleep(0.4)  # let its window draw
+            time.sleep(0.05 if shows else 0.4)  # let its window draw
             return f"{frontmost_app()} is open and in front."
-        time.sleep(0.1)
+        time.sleep(0.03)
     return f"Asked to open {name}; {frontmost_app()} is in front."
 
 
@@ -420,6 +431,7 @@ class Shot:
     letters: list = field(default_factory=list)  # and all the words there (eyes.alike)
     pid: int = 0                               # the process of the app in front, for such a look
     both: bool = False                         # its things are told by names and by a picture (Brain.and_seen)
+    look: object = None                        # of a window that is all read from the picture: what its reader keeps (drawn.Look)
     cut: int = 70                              # letters of a name told to the decision model
 
     def to_screen(self, fx: float, fy: float) -> tuple[float, float]:
@@ -596,8 +608,8 @@ GOING_ON = (Quartz.kCGEventLeftMouseUp, Quartz.kCGEventRightMouseUp, Quartz.kCGE
             Quartz.kCGEventLeftMouseDragged)  # parts of a move that has begun
 
 
-def _mouse(kind: int, x: float, y: float, button: int, clicks: int = 1, held: int = 0) -> None:
-    HANDS.move(goes_on=kind in GOING_ON)
+def _mouse(kind: int, x: float, y: float, button: int, clicks: int = 1, held: int = 0, goes_on: bool = False) -> None:
+    HANDS.move(goes_on=goes_on or kind in GOING_ON)
     ev = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), button)
     Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, clicks)
     _plain(ev)
@@ -640,6 +652,28 @@ def moved(el, box: tuple) -> tuple[float, float] | None:
     return now[0] - box[0], now[1] - box[1]
 
 
+def window_box(pid: int | None) -> tuple[float, float, float, float] | None:
+    """Where the front window of an app is, in fractions of the screen, by the list of windows: also of an app that tells
+    nothing of itself. None: it has none, or none yet."""
+    screen = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+    for w in Quartz.CGWindowListCopyWindowInfo(  # (the one on top comes first)
+            Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, Quartz.kCGNullWindowID) or []:
+        b = w.get("kCGWindowBounds") or {}
+        if w.get("kCGWindowOwnerPID") == pid and int(w.get("kCGWindowLayer", 1) or 0) == 0 and b.get("Height", 0) > 100:
+            box = ((b["X"] - screen.origin.x) / screen.size.width, (b["Y"] - screen.origin.y) / screen.size.height)
+            return (max(0.0, box[0]), max(0.0, box[1]), min(1.0, box[0] + b["Width"] / screen.size.width),
+                    min(1.0, box[1] + b["Height"] / screen.size.height))
+    return None
+
+
+def _stir(x: float, y: float) -> None:
+    """No hand is quite still. A window that an app draws by itself goes on with what it has begun, such as opening a list or
+    closing one, only when the pointer moves again."""
+    for by in (1, 0):
+        _mouse(Quartz.kCGEventMouseMoved, x + by, y, Quartz.kCGMouseButtonLeft)
+        time.sleep(0.008)
+
+
 def window_over(shot: Shot, fx: float, fy: float) -> str:
     """The app whose window lies over this place, if it isn't the one that the look was at: a call or an alarm can come
     up at any moment, also while that app is still the one in front. "" if there is none."""
@@ -661,6 +695,7 @@ def click(shot: Shot, fx: float, fy: float, button: str = "left", count: int = 1
     _need_ax()
     held = Quartz.kCGEventFlagMaskCommand if command else 0
     x, y = _point(shot, fx, fy)
+    HANDS.move()  # (while they are to be still, the arrow shows no click either)
     wait = _went(x, y, {"click": [x, y], "n": count, "button": button})
     if button == "right":
         down, up, btn = Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight
@@ -668,6 +703,8 @@ def click(shot: Shot, fx: float, fy: float, button: str = "left", count: int = 1
         down, up, btn = Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft
     _mouse(Quartz.kCGEventMouseMoved, x, y, btn)
     time.sleep(max(0.05, wait))  # pressed when the gold arrow gets there, not before
+    if shot.drawn:
+        _stir(x, y)
     try:
         for n in range(1, count + 1):
             _mouse(down, x, y, btn, n, held)
@@ -676,6 +713,8 @@ def click(shot: Shot, fx: float, fy: float, button: str = "left", count: int = 1
             time.sleep(0.05)
     finally:
         _let_go(held)
+    if shot.drawn:
+        _stir(x, y)
     what = "Right-clicked" if button == "right" else "Command-clicked" if command else {
         1: "Clicked", 2: "Double-clicked", 3: "Triple-clicked"}.get(count, "Clicked")
     return f"{what} at ({x:.0f}, {y:.0f})."
@@ -689,17 +728,17 @@ def drag(shot: Shot, start: tuple[float, float], end: tuple[float, float],
     x0, y0 = _point(shot, *start)
     x1, y1 = _point(shot, *end)
     moves, pause, step = (30, 0.25, 0.02) if slow else (12, 0.0, 0.012)
-    # the arrow glides to the start, then to the end as long as the real drag takes
-    wait = _went(x1, y1, {"drag": [[x0, y0], [x1, y1]], "secs": pause + moves * step},
-                 via=(x0, y0))
+    HANDS.move()
+    wait = _went(x0, y0, {"click": [x0, y0]})
     btn = Quartz.kCGMouseButtonLeft
     _mouse(Quartz.kCGEventMouseMoved, x0, y0, btn)
     time.sleep(max(0.05, wait))
     _mouse(Quartz.kCGEventLeftMouseDown, x0, y0, btn)
     time.sleep(pause)
     for i in range(1, moves + 1):
-        t = i / moves
-        _mouse(Quartz.kCGEventLeftMouseDragged, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, btn)
+        x, y = x0 + (x1 - x0) * i / moves, y0 + (y1 - y0) * i / moves
+        _went(x, y, secs=step)  # the arrow goes along
+        _mouse(Quartz.kCGEventLeftMouseDragged, x, y, btn)
         time.sleep(step)
     time.sleep(0.3 if slow else 0)
     _mouse(Quartz.kCGEventLeftMouseUp, x1, y1, btn)
@@ -710,6 +749,7 @@ def scroll(shot: Shot, fx: float, fy: float, direction: str = "down", lines: int
     """Scroll whatever is under that point."""
     _need_ax()
     x, y = _point(shot, fx, fy)
+    HANDS.move()
     wait = _went(x, y)
     _mouse(Quartz.kCGEventMouseMoved, x, y, Quartz.kCGMouseButtonLeft)
     time.sleep(wait)  # scrolls when the gold arrow is there
@@ -727,6 +767,7 @@ def scroll_by(shot: Shot, fx: float, fy: float, right: float, down: float) -> No
     that much further to the right or down comes to where the point is."""
     _need_ax()
     x, y = _point(shot, fx, fy)
+    HANDS.move()
     wait = _went(x, y)
     _mouse(Quartz.kCGEventMouseMoved, x, y, Quartz.kCGMouseButtonLeft)
     time.sleep(wait)
@@ -741,13 +782,51 @@ def scroll_by(shot: Shot, fx: float, fy: float, right: float, down: float) -> No
         time.sleep(0.01)
 
 
+DOT_S = 0.05         # s from one point of a drawing to the next
+
+
+def dots(shot: Shot, at: list[tuple[float, float]], button: str = "left", held: str = "") -> str:
+    """Draw point by point: a click at each of these places, one right after the other. The gold arrow leaves for the next one as
+    soon as one is pressed, so that the line grows behind its tip. held: a key that is down meanwhile. Once it is, the drawing
+    goes on to its end: nobody else may have the keyboard with that key down."""
+    _need_ax()
+    down, up, btn = ((Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight) if button == "right"
+                     else (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft))
+    flags = MODIFIERS[held] if held else 0
+    places = [_point(shot, *p) for p in at]
+    HANDS.move()
+    wait = _went(*places[0])
+    GOLD.send({"draw": [end(side) for end in (min, max) for side in zip(*places)]})  # (its words make room)
+    try:
+        for n, (x, y) in enumerate(places):
+            _mouse(Quartz.kCGEventMouseMoved, x, y, btn, held=flags, goes_on=n > 0)
+            if not n:
+                time.sleep(wait)
+                HANDS.move()
+                _hold(flags)
+            time.sleep(DOT_S / 3)
+            _mouse(down, x, y, btn, 1, flags, goes_on=True)
+            if places[n + 1:]:
+                _went(*places[n + 1], secs=DOT_S)
+            time.sleep(DOT_S / 3)
+            _mouse(up, x, y, btn, 1, flags)
+            time.sleep(DOT_S / 3)
+    finally:
+        _let_go(flags)
+    return f"Drew {len(at)} points."
+
+
 def move_mouse(shot: Shot, fx: float, fy: float) -> str:
     """Move the pointer there without clicking: what is under it shows its hover state or
     tooltip."""
     _need_ax()
     x, y = _point(shot, fx, fy)
+    HANDS.move()
     _went(x, y)
     _mouse(Quartz.kCGEventMouseMoved, x, y, Quartz.kCGMouseButtonLeft)
+    if shot.drawn:
+        time.sleep(0.05)
+        _stir(x, y)
     return f"Moved the mouse to ({x:.0f}, {y:.0f})."
 
 
@@ -791,17 +870,14 @@ class _Gold:
 GOLD = _Gold()
 
 
-GLIDE_S = 0.16  # overlay.py's GLIDE_S: the gold arrow's glide to a new place
-
-
-def _went(x: float, y: float, msg: dict | None = None, via=None) -> float:
-    """Send the gold arrow to (x, y) (by `msg`). Returns how long it takes to get there, or
-    to `via` first (a drag's start): press only then, so the user sees move, press, release in
-    that order."""
-    far = GOLD.at is None or math.dist(GOLD.at, via or (x, y)) > 2
+def _went(x: float, y: float, msg: dict | None = None, secs: float = GLIDE_S) -> float:
+    """Send the gold arrow to (x, y) (by `msg`), to be there in `secs`. Returns how long it takes
+    to get there: press only then, so the user sees move, press, release in that order. It is
+    told by when, so it never falls behind the hands."""
+    wait = secs if gold_on() and (GOLD.at is None or math.dist(GOLD.at, (x, y)) > 2) else 0.0
     GOLD.at = (x, y)
-    GOLD.send(msg or {"to": [x, y]})
-    return GLIDE_S if far and gold_on() else 0.0
+    GOLD.send({**(msg or {"to": [x, y]}), "by": time.time() + wait})
+    return wait
 
 
 def _real_pointer() -> tuple[float, float]:
@@ -819,6 +895,22 @@ def say(text: str, secs: float = 6.0) -> None:
     """Show a line of text in a bubble by the gold arrow: a question, or what was learned. Left
     out of screenshots, like the arrow."""
     GOLD.send({"say": text, "secs": secs})
+
+
+def aside() -> None:
+    """The gold arrow goes beside the window in front, if there is room: what it says at the end mustn't cover what it has
+    just written there. Only the arrow moves, not the mouse."""
+    pid = front_pid()
+    app = AX.AXUIElementCreateApplication(pid) if pid and gold_on() else None
+    win = app and (_get(app, "AXFocusedWindow") or _get(app, "AXMainWindow"))
+    frame = _points(*_attrs(win, ["AXPosition", "AXSize"])) if win else None
+    if frame:
+        size = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID()).size
+        at = GOLD.at or _real_pointer()
+        GOLD.send({"off": list(frame)})  # (a long text may need more room than most)
+        to = beside(tuple(frame), at, (size.width, size.height))
+        if to != at:
+            _went(*to)
 
 
 def pointer(shot: Shot) -> tuple[float, float] | None:
@@ -979,6 +1071,20 @@ def wait_sounds(timeout: float = 2.0) -> None:
 
 # ---------------------------------------------------------------- keyboard
 
+A_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def keys(row: str) -> str:
+    """Press these keys one after the other in an app that goes by the keys themselves; numbers among them are typed: "g x -1.5
+    return"."""
+    for k in row.split():
+        if A_NUMBER.fullmatch(k):
+            type_text(k, real=True)
+        else:
+            press_keys(k, real=True)
+    return f"Pressed {row}."
+
+
 KEYCODES = {
     **{c: k for c, k in zip("asdfhgzxcv", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])},
     "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
@@ -1034,18 +1140,57 @@ MODIFIER_KEYS = [(Quartz.kCGEventFlagMaskShift, 56), (Quartz.kCGEventFlagMaskCon
                  (Quartz.kCGEventFlagMaskCommand, 55)]
 
 
-def _key(code: int, flags: int = 0, text: str | None = None) -> None:
+WRITES = {KEYCODES[k] for k in ("return", "delete", "forwarddelete")}  # keys that change a text, beside those with a letter
+
+
+def _counted(kind: int) -> int:
+    """How many events of a kind have got through to the apps so far, as macOS counts them."""
+    return Quartz.CGEventSourceCounterForEventType(Quartz.kCGEventSourceStateCombinedSessionState, kind)
+
+
+def _lost(downs: int, ups: int) -> bool:
+    """The key just pressed came up without ever going down: an app that listens to all keys can lose one on the way (one in
+    900 with such an app open). Without it, a number or a word lacks a letter, and what comes after a Return goes wrong."""
+    for _ in range(5):
+        if _counted(Quartz.kCGEventKeyUp) > ups:  # (asked first: what went down before that is counted by then)
+            return _counted(Quartz.kCGEventKeyDown) <= downs
+        if _counted(Quartz.kCGEventKeyDown) > downs:
+            break
+        time.sleep(0.002)
+    return False  # (nor when neither is counted: then an app has taken the key for itself, or it is late)
+
+
+def _key(code: int, flags: int = 0, text: str | None = None, real: bool = False) -> None:
+    """A key goes down and up; once more if it got lost on the way. real: the modifiers go down as keys of their own."""
     HANDS.move()
+    # (another app can take the press of a shortcut, of Tab or of Escape for itself, and let the rest through)
+    ours = real or not flags and (text is not None or code in WRITES)
     try:
-        for down in (True, False):
-            ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
-            Quartz.CGEventSetFlags(ev, flags)
-            if text is not None:
-                Quartz.CGEventKeyboardSetUnicodeString(ev, len(text.encode("utf-16-le")) // 2, text)
-            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)  # goes to the app in front
-            time.sleep(0.003)
+        if real:
+            _hold(flags)
+        for again in (False, True):
+            downs, ups = _counted(Quartz.kCGEventKeyDown), _counted(Quartz.kCGEventKeyUp)
+            for down in (True, False):
+                ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
+                Quartz.CGEventSetFlags(ev, flags)
+                if text is not None:
+                    Quartz.CGEventKeyboardSetUnicodeString(ev, len(text.encode("utf-16-le")) // 2, text)
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)  # goes to the app in front
+                time.sleep(0.003)
+            if again or not ours or not _lost(downs, ups):
+                break
     finally:
         _let_go(flags)  # even when Ctrl-C lands mid-shortcut
+
+
+def _hold(flags: int) -> None:
+    """The keys of these modifiers go down. An app that draws its windows by itself can go by the keys alone, and not by what an event
+    says of them."""
+    on = 0
+    for mask, code in MODIFIER_KEYS:
+        if flags & mask:
+            on |= mask
+            _modifier(code, True, on)
 
 
 def _let_go(flags: int) -> None:
@@ -1055,21 +1200,41 @@ def _let_go(flags: int) -> None:
     for mask, code in MODIFIER_KEYS:
         if flags & mask:
             flags &= ~mask
-            ev = Quartz.CGEventCreateKeyboardEvent(None, code, False)
-            Quartz.CGEventSetFlags(ev, flags)
-            Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
-            time.sleep(0.003)
+            _modifier(code, False, flags)
+
+
+def _modifier(code: int, down: bool, flags: int) -> None:
+    """A modifier key goes down or up; once more if that got lost on the way, as a key can (_lost): twice down is no more than
+    down. Without its Control, a drawing is right clicks: the first opens a menu, and the next ones choose something in it."""
+    for _ in range(2):
+        before = _counted(Quartz.kCGEventFlagsChanged)
+        ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
+        Quartz.CGEventSetFlags(ev, flags)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+        time.sleep(0.003)
+        for _ in range(5):
+            if _counted(Quartz.kCGEventFlagsChanged) > before:
+                return
+            time.sleep(0.002)
 
 
 SHORT_TEXT = 60      # letters: more than would go into a field with a list that follows each letter
 LONG_TEXT = 300      # letters: fill() types a longer text AT_ONCE letters at a time. One by one, 2,000 of
 AT_ONCE = 8          # them take 15 s
 SLOWLY = (0.02, 0.06)  # s between two keys, when it went wrong before
+REAL_S = 0.012       # and in an app that goes by the keys themselves
 
 
-def type_text(text: str, size: int = 1, pause: float = 0.0) -> str:
-    """Type into whatever has keyboard focus in the app in front."""
+def type_text(text: str, size: int = 1, pause: float = 0.0, real: bool = False) -> str:
+    """Type into whatever has keyboard focus in the app in front. real: with the keys that have these letters, as far as there are
+    any, for an app that goes by them."""
     _need_ax()
+    if real:
+        for c in text:
+            key = {"\n": "return", "\t": "tab", " ": "space"}.get(c, c)
+            _key(KEYCODES.get(key, 0), text=c if len(key) == 1 or c == " " else None)
+            time.sleep(REAL_S)
+        return f"Typed {text!r}."
     for piece in re.findall(rf"\n|\t|[^\n\t]{{1,{size}}}", text):
         if piece == "\n":
             _key(KEYCODES["return"])
@@ -1081,10 +1246,14 @@ def type_text(text: str, size: int = 1, pause: float = 0.0) -> str:
     return f"Typed {text!r} into {frontmost_app()}."
 
 
-def fill(text: str, instead: bool = False) -> str:
+def fill(text: str, instead: bool = False, real: bool = False) -> str:
     """Type into the field with the cursor, instead of what it holds or where the cursor is, and see that
     it stands there. A page that is busy can lose letters ("LEG IcnsEifelToer1007") or take two pieces in
-    the wrong order: then again, slower."""
+    the wrong order: then again, slower. real: for an app that goes by the keys and tells nothing of its fields."""
+    if real:
+        if instead:
+            press_keys("cmd+a", real=True)
+        return type_text(text, real=True)
     size = AT_ONCE if len(text) > LONG_TEXT else 1
     if instead:
         press_keys("cmd+a")
@@ -1128,12 +1297,12 @@ def _garbled(text: str) -> bool:
     return lost_letters(text, was or "")
 
 
-def press_keys(keys: str) -> str:
-    """Press shortcuts in the app in front, e.g. 'cmd+t' or 'down down return'."""
+def press_keys(keys: str, real: bool = False) -> str:
+    """Press shortcuts in the app in front, e.g. 'cmd+t' or 'down down return'. real: see type_text."""
     _need_ax()
     for code, flags in parse_keys(keys):
-        _key(code, flags)
-        time.sleep(0.05)
+        _key(code, flags, real=real)
+        time.sleep(REAL_S if real else 0.05)
     return f"Pressed {keys} in {frontmost_app()}."
 
 
@@ -2140,6 +2309,7 @@ def press_menu(item: MenuItem) -> str:
     if item.ref is not None:
         at = _menu_title(item.ref)
         if at:
+            HANDS.move()
             time.sleep(_went(*at))
         HANDS.move()
         err = AX.AXUIElementPerformAction(item.ref, "AXPress")

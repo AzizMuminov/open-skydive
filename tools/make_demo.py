@@ -55,6 +55,7 @@ PAUSE_S = 0.5                       # voice.PAUSE_S: quiet this long, and it act
 BLOCK_S, LOUD = 0.05, 0.01          # voice.py: 50 ms blocks, speech above this RMS (its floor)
 WAIT_S, WEB_WAIT_S = 0.15, 1.0      # the agent's wait before it looks again (Brain.run)
 KEY_S = 0.25                        # on screen for an action without the pointer
+DRAG_S = 0.45                       # and for a drag
 CAP_S = 2.5                         # a longer request or wait is shown shortened, and says so
 TTS_MODEL, TTS_VOICE = "elevenlabs/eleven-v4-turbo", "sarah"
 CORNER = "Rendered test screens · real Jev decisions · not a screen recording"
@@ -659,10 +660,10 @@ class TurnScene:
         if kind == "drag":
             s, e = (tuple(q) for q in m["drag"])
             g = overlay.GLIDE_S if far(p0, s) else 0.0
-            self.moves += [(t0, t0 + g, p0, s), (t0 + g, t0 + g + overlay.DRAG_S, s, e)]
+            self.moves += [(t0, t0 + g, p0, s), (t0 + g, t0 + g + DRAG_S, s, e)]
             self.ripples.append((t0 + g, False))
             # the gold pointer gets there first; a file drag lets go after the app's waits
-            dur = max(g + overlay.DRAG_S, waits)
+            dur = max(g + DRAG_S, waits)
             if m.get("target"):  # what is dragged stays with the pointer until the drop
                 self.ghosts.append((t0 + g, t0 + dur, a["before"], m["target"], s))
             switch, self.mouse = t0 + dur, e

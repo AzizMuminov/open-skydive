@@ -7165,7 +7165,7 @@ def selftest_recorder_lavfi(root: str, res: Results) -> None:
     info = rec.info()
     children.stop_all()
     span = info["last"] - info["first"]
-    res.add(abs(info["first"] - t0) < 1.5 and abs(info["last"] - t1) < 0.5 and
+    res.add(abs(info["first"] - t0) < 1.5 and abs(info["last"] - t1) < 0.8 and  # (it looks for a key every half second)
             abs(info["frames"] / max(span, 0.01) - FPS) < 2,
             "recorder with lavfi testsrc2: wall-clock frames, stops on 'q'",
             f"{info['frames']} frames in {span:.2f} s, first {info['first'] - t0:+.2f} s after "
@@ -8110,8 +8110,12 @@ def selftest(args) -> int:
     selftest_cleanup(clips_dir, root, res, signal.SIGINT)
     selftest_cleanup(clips_dir, root, res, signal.SIGKILL)
     res.add(not _LIVE, "nothing touched the real Mac (no live action was allowed)")
+    kept = f"files in {root}"
+    if res.ok and not args.work:  # about 55 MB a run, and nothing in it to look at
+        shutil.rmtree(root, ignore_errors=True)
+        kept = "its files are removed again"
     say(f"\n{'SELFTEST PASSED' if res.ok else 'SELFTEST FAILED'}: "
-        f"{sum(ok for ok, _, _ in res.rows)} of {len(res.rows)} checks; files in {root}")
+        f"{sum(ok for ok, _, _ in res.rows)} of {len(res.rows)} checks; {kept}")
     return 0 if res.ok else 1
 
 

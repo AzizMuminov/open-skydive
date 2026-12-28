@@ -67,6 +67,7 @@ class Thing:
     at: tuple | None = None  # where its name stands: there it is clicked
     el: object = field(default=None, compare=False, repr=False)  # what macOS knows it by (Node.el)
     drawn: bool = False  # words read from a picture: the page or the app didn't tell them in time
+    by_eye: bool = False  # and in a window that is always read so, with what kind of thing it is (drawn.py)
     restless: bool = False  # it changes by itself, such as a counter that runs (Brain.meanwhile)
     slide: tuple = ()    # a slider: the place of its handle (from the left, from the top), what it is
     #                      set to, from where to where it goes, over how much of the screen's width,

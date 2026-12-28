@@ -2,13 +2,18 @@
 
 It runs as its own small process (AppKit needs a run loop of its own) and reads one command
 per line on stdin, positions in screen points from the top-left of the main display:
-    {"to": [x, y]}                     glide the tip there
+    {"to": [x, y], "by": 1798453935.2} glide the tip there, to be there at this time (time.time())
     {"click": [x, y], "n": 2}          glide there, then a ripple for each click
     {"click": [x, y], "button": "right"}
-    {"drag": [[x0, y0], [x1, y1]], "secs": 0.8}
-                                       glide to the start, then slowly to the end (in secs)
     {"say": "Which place?", "secs": 8} a bubble of text by the arrow
+    {"off": [left, top, right, bottom]}
+                                       the next text stands beside this place
+    {"draw": [left, top, right, bottom]}
+                                       it is about to draw there: the text makes room, and stands beside all
+                                       that was drawn as long as that app is in front
     {"hide": true} / {"show": true}
+The agent says by when the arrow has to be there, and presses then. It is always on its way to the newest
+place, so it keeps up with the agent however fast that goes.
 It quits when stdin closes, so it never outlives the agent; the agent starts it in a session
 of its own, so Ctrl-C in the terminal reaches only the agent. Clicks pass straight through the
 window, and screenshots leave it out, so it never covers what the agent reads on screen (the
@@ -35,8 +40,7 @@ from PyObjCTools import AppHelper
 SIZE = 150            # the window, in points
 TIP = 42              # where the tip sits in it, from its top-left (room for the ripple)
 SCALE = 2.1           # the arrow is this many times a normal pointer
-GLIDE_S = 0.16        # time to glide to a new place
-DRAG_S = 0.45
+GLIDE_S = 0.16        # time to glide to a new place, if it isn't told
 RIPPLE_S = 0.38
 # the classic arrow, tip at 0,0, y down, about the size of the normal pointer
 ARROW = [(0, 0), (0, 25.5), (6.2, 19.8), (10.6, 29.8), (15.2, 27.8), (10.9, 18.1), (19, 18.1)]
@@ -49,6 +53,32 @@ def _rgb(hexstr: str, alpha: float = 1.0):
 
 def _ease(t: float) -> float:
     return 1 - (1 - t) ** 3
+
+
+def front() -> int:
+    """The process of the app in front (macOS keeps it up to date here: this program has a run loop)."""
+    app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+    return app.processIdentifier() if app else 0
+
+
+WORDS_NEAR = (500, 190)  # points: so much room the arrow's words take, to its right and below
+
+
+def beside(window: tuple, at: tuple, screen: tuple, room: tuple = WORDS_NEAR) -> tuple[float, float]:
+    """Where the arrow goes so that neither it nor its words lie on a window: beside it or below it, where there is room;
+    where it is, if they don't. A window that leaves no room has them in its lower corner: there they cover the least of it.
+    window: left, top, right, bottom; screen: width, height; room: what is to stand there, as wide and high as this."""
+    (l, t, r, b), (x, y), (w, h), (wide, high) = window, at, screen, room
+    if x + wide <= l or x >= r or y + high <= t or y >= b:
+        return at
+    y = min(max(y, t + 20), h - high)
+    if w - r >= wide + 24:
+        return r + 24, y
+    if h - b >= high + 20:
+        return min(x, w - wide), b + 20
+    if l >= wide + 12:
+        return l - wide - 12, y
+    return max(l, 0) + 20, min(b, h) - high
 
 
 class PointerView(AppKit.NSView):
@@ -109,7 +139,7 @@ class BubbleView(AppKit.NSView):
         words = AppKit.NSAttributedString.alloc().initWithString_attributes_(text[:600], {
             AppKit.NSFontAttributeName:
                 AppKit.NSFont.systemFontOfSize_weight_(17, AppKit.NSFontWeightSemibold),
-            AppKit.NSForegroundColorAttributeName: _rgb("#fff3b0"),
+            AppKit.NSForegroundColorAttributeName: _rgb("#ffffff"),
             AppKit.NSParagraphStyleAttributeName: style})
         size = words.boundingRectWithSize_options_(
             (560 if len(text) > 200 else 420, 400), AppKit.NSStringDrawingUsesLineFragmentOrigin).size
@@ -127,10 +157,10 @@ class BubbleView(AppKit.NSView):
         w, h = self.bounds().size
         box = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
             ((1, 1), (w - 2, h - 2)), 12, 12)
-        _rgb("#2a2110", 0.95).setFill()
+        _rgb("#1c1c1e", 0.95).setFill()
         box.fill()
-        box.setLineWidth_(1.6)
-        _rgb("#ffc21a", 0.95).setStroke()
+        box.setLineWidth_(1.2)
+        _rgb("#ffffff", 0.3).setStroke()
         box.stroke()
         self.words.drawWithRect_options_(((17, 12), (w - 34, h - 24)),
                                          AppKit.NSStringDrawingUsesLineFragmentOrigin)
@@ -140,9 +170,9 @@ class Bubble:
     """Text by the arrow, in a window of its own, for a few seconds."""
 
     def __init__(self):
-        self.window, self.until = None, 0.0
+        self.window, self.until, self.at = None, 0.0, (0.0, 0.0)
 
-    def show(self, text: str, near: tuple, height: float, secs: float) -> None:
+    def show(self, text: str, near: tuple, height: float, secs: float, off: list | None = None) -> None:
         self.hide()
         view = BubbleView.alloc().initWithText_(text)
         w, h = view.bounds().size
@@ -161,8 +191,18 @@ class Bubble:
         win.setCollectionBehavior_(AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
                                    | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary)
         win.setContentView_(view)
+        self.window, self.until, self.at = win, time.time() + secs, (x, y)
+        if off:
+            self.keep_off(off, height)
         win.orderFrontRegardless()
-        self.window, self.until = win, time.time() + secs
+
+    def keep_off(self, place: list, height: float) -> None:
+        """Beside this place of the screen, if the text lies on it."""
+        if self.window is not None:
+            screen, size = AppKit.NSScreen.screens()[0].frame().size, self.window.frame().size
+            x, y = beside(place, self.at, (screen.width, screen.height), (size.width, size.height))
+            self.at = min(max(x, 12), screen.width - size.width - 12), min(max(y, 40), screen.height - size.height - 12)
+            self.window.setFrameOrigin_((self.at[0], height - self.at[1] - size.height))
 
     def hide(self) -> None:
         if self.window is not None:
@@ -193,9 +233,10 @@ class Pointer(Foundation.NSObject):
         w.setContentView_(self.view)
         loc = AppKit.NSEvent.mouseLocation()  # start where the real pointer is
         self.pos = (loc.x, self._height() - loc.y)
-        self.queue: list = []   # pending moves: (x, y, seconds, ripples, right button)
-        self.move = None        # (from, to, start, seconds, ripples, right)
+        self.move = None        # its way to the newest place: (from, to, start, when to be there, ripples, right button)
         self.timer = None
+        self.drawn = None       # (the app in front, all that was drawn there: left, top, right, bottom)
+        self.off = None         # what the next text mustn't lie on
         self.bubble = Bubble()
         self._place()
         w.orderFrontRegardless()
@@ -217,19 +258,26 @@ class Pointer(Foundation.NSObject):
         if msg.get("show"):
             self.window.orderFrontRegardless()
             return
-        if msg.get("say"):
-            self.bubble.show(str(msg["say"]), self.pos, self._height(), float(msg.get("secs") or 6))
+        drawn = self.drawn[1] if self.drawn and self.drawn[0] == front() else None
+        if msg.get("draw"):
+            (l, t, r, b), (l0, t0, r0, b0) = msg["draw"], drawn or msg["draw"]
+            self.drawn = front(), [min(l, l0), min(t, t0), max(r, r0), max(b, b0)]
+            self.bubble.keep_off(self.drawn[1], self._height())
+            return
+        if msg.get("off"):
+            self.off = msg["off"]
+            return
+        if msg.get("say"):  # (by the place that the arrow is on its way to)
+            at = self.move[1] if self.move else self.pos
+            self.bubble.show(str(msg["say"]), at, self._height(), float(msg.get("secs") or 6), self.off or drawn)
+            self.off = None
             AppHelper.callLater(float(msg.get("secs") or 6) + 0.05, self.fade)
             return
-        if "to" in msg:
-            self.queue.append((*msg["to"], GLIDE_S, 0, False))
-        elif "click" in msg:
-            self.queue.append((*msg["click"], GLIDE_S, int(msg.get("n", 1)),
-                               msg.get("button") == "right"))
-        elif "drag" in msg:
-            (x0, y0), (x1, y1) = msg["drag"]
-            self.queue += [(x0, y0, GLIDE_S, 1, False),
-                           (x1, y1, float(msg.get("secs") or DRAG_S), 0, False)]
+        if "to" in msg or "click" in msg:
+            now = time.time()
+            self._go(now)  # (from wherever it has come to by now)
+            self.move = (self.pos, tuple(msg.get("to") or msg["click"]), now, float(msg.get("by") or now + GLIDE_S),
+                         int(msg.get("n", 1)) if "click" in msg else 0, msg.get("button") == "right")
         self.window.orderFrontRegardless()
         if self.timer is None:
             self.timer = Foundation.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
@@ -240,23 +288,23 @@ class Pointer(Foundation.NSObject):
         if time.time() >= self.bubble.until:  # else a newer text is showing
             self.bubble.hide()
 
-    def tick_(self, _timer):
-        now = time.time()
-        if self.move is None and self.queue:
-            x, y, secs, ripples, right = self.queue.pop(0)
-            far = math.dist(self.pos, (x, y))
-            self.move = (self.pos, (x, y), now, secs if far > 2 else 0.0, ripples, right)
+    @objc.python_method
+    def _go(self, now: float) -> None:
+        """As far on its way as it has to be by now. A ripple for each click when it gets there."""
         if self.move:
-            (x0, y0), (x1, y1), start, secs, ripples, right = self.move
-            t = 1.0 if secs <= 0 else min(1.0, (now - start) / secs)
+            (x0, y0), (x1, y1), start, by, ripples, right = self.move
+            t = 1.0 if now >= by else (now - start) / (by - start)
             k = _ease(t)
             self.pos = (x0 + (x1 - x0) * k, y0 + (y1 - y0) * k)
-            self._place()
             if t >= 1.0:
                 self.view.ripples += [(now + i * 0.12, right) for i in range(ripples)]
                 self.move = None
+
+    def tick_(self, _timer):
+        self._go(time.time())
+        self._place()
         self.view.setNeedsDisplay_(True)
-        if self.move is None and not self.queue and not self.view.ripples:
+        if self.move is None and not self.view.ripples:
             self.timer.invalidate()
             self.timer = None
 

@@ -1,0 +1,7 @@
+{"at": "google.com/maps",
+ "options": {
+   "open":  {"when": "another page is in front", "do": ["open {at}"]},
+   "route": {"when": "the way from {from} to {to} hasn't been searched for yet", "do": ["click «Directions» (button) unless «Choose starting point» (text field)",
+                                                                                        "type {from} into «Choose starting point|Starting point» (text field)",
+                                                                                        "type {to} into «Choose destination|Destination» (text field)", "press return"],
+             "then": "«Send directions|Copy link|Details»"}}}

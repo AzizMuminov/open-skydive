@@ -189,6 +189,7 @@ each with a comment.
 | `recipes.py` | What you teach it ([Recipes](#recipes)), kept in `my_recipes/` |
 | `goals.py` | [Goals](#goals): what the language model is told and answers |
 | `atomizer.py` | A job of a goal by its recipe: which options can be done now, and the moves of the one that was picked |
+| `drawn.py` | What is in a window that tells macOS nothing, such as Blender's: words, fields, menus and views, read from its picture |
 | `book.py`, `recipes/` | The recipes for goals, in folders by kind of site, and how new ones are written. Learned ones go to `my_recipes/` |
 | `eyes.py` | What is on the screen, by the names macOS tells: buttons, fields, lists, what lies over a page |
 | `ways.py` | Why nothing goes in circles: the ways already taken from each state |
@@ -197,7 +198,7 @@ each with a comment.
 | `app/`, `link.py` | [The Mac app](../app/README.md), and how it talks to the agent |
 | `steplog.py` | Saves each command's screenshots, answers and seconds in `logs/` |
 | `clock.py` | Times every look at the screen, request, action and pause. `python clock.py` shows where the time of the last run went |
-| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_click.py`, which checks where links are clicked; `check_outcome.py`, which checks what happens when a step didn't work; `check_recipes.py`, which checks teaching and recipes; `check_goals.py`, `check_atomizer.py` and `check_steps.py`, which check goals, jobs by a recipe and small steps; `check_look.py` and `check_eyes.py`, which check what is seen of a window; `check_files.py`, which checks commands about many files, on `finder_world.py`, a made-up Finder; `check_times.py`, which checks the timing; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
+| `tests/` | The offline tests; `check_voice.py`, which times the voice path; `check_select.py`, which checks where text selections start and end; `check_page_wait.py`, which checks the wait for a page after opening a site or a search; `check_modifiers.py`, which checks that shortcuts let go of their modifier keys; `check_arrow.py`, which checks that the gold arrow is where the agent clicks; `check_click.py`, which checks where links are clicked; `check_outcome.py`, which checks what happens when a step didn't work; `check_recipes.py`, which checks teaching and recipes; `check_goals.py`, `check_atomizer.py` and `check_steps.py`, which check goals, jobs by a recipe and small steps; `check_look.py`, `check_eyes.py` and `check_drawn.py`, which check what is seen of a window; `check_files.py`, which checks commands about many files, on `finder_world.py`, a made-up Finder; `check_times.py`, which checks the timing; `check_requests.py`, which checks the requests offline, `--local`'s passes too |
 | `tools/record_demo.py` | Records the demo on a real Mac: feeds the spoken lines to the agent as microphone audio, records the screen, checks each scene, adds the captions, can put music under it, and with `--tighten` shortens the still pauses between commands ([more](#the-demo-video)) |
 | `tools/make_music.py`, `tools/add_music.py` | Music for the demo, written from scratch, and its mix under the voice (the demo in `docs/` has none) |
 | `tools/make_sounds.py`, `sounds/swoosh.wav` | The soft swoosh a command makes when it starts acting, made from filtered noise (nothing recorded) |
@@ -301,7 +302,10 @@ Only Jev can point at a spot in a screenshot; with the others, icons without a n
 ## The gold pointer is the agent's
 
 When the agent clicks, moves the mouse or drags, a big gold arrow glides there, and a ring
-ripples at each click (orange for a right click). The arrow is the agent's pointer: the model is
+ripples at each click (orange for a right click). The arrow is told by when it has to be there, and
+the click comes then. In a drawing it goes from corner to corner without rings, sixteen of them a
+second, the line grows behind its tip, and what it says stands beside. The arrow is the agent's
+pointer: the model is
 told where its tip is and what is under it, so "click here", "scroll down here" and "drag it
 there" work right after a move ([examples](commands.md#the-gold-pointer)).
 
@@ -357,7 +361,8 @@ question about them adds about 2,300 tokens to a command with 100 recipes (US$0.
 A goal is work that takes many steps and some thought: "find the cheapest hotel in Chicago, January 15
 to 17", "my desktop is a mess, sort it out". The decision model picks among the things that are there;
 it doesn't make plans. So for a goal, and only then, a language model says which jobs it takes. Every
-click is still a pick of the decision model.
+click is still a pick of the decision model. Only in a drawing one pick stands for a whole part, and
+the language model has given its corner points.
 
 ![How a goal runs](goals-1-how.png)
 
@@ -386,9 +391,9 @@ click is still a pick of the decision model.
 - **Done.** At the start the language model says what will be true on the screen at the end. The decision
   model checks that, and the last sentence against the page.
 - **You stay in charge.** It listens while it works: "stop" stops it, and anything else you say about the
-  goal is passed on. It asks when it can't tell what you want, waits for a yes before it moves something
-  to the Trash, sends or buys, and stops after 20 jobs until you say "go on". It never signs in and
-  leaves "I'm not a robot" checks to you. When something else comes to the front by itself, such as a
+  goal is passed on. It asks when it can't tell what you want, and waits for a yes before it moves
+  something to the Trash, sends or buys. After 20 plans of the language model it stops until you say
+  "go on". It never signs in and leaves "I'm not a robot" checks to you. When something else comes to the front by itself, such as a
   call, it touches nothing and waits for "go on".
 
 The language model is DeepSeek V4.1 Flash with little thinking (1 to 2 s an answer), on OpenRouter. A
@@ -769,11 +774,13 @@ Jev they need the API key but no permissions.
 .venv/bin/python tests/check_select.py         # where text selections start and end (no model)
 .venv/bin/python tests/check_page_wait.py      # the wait for a page after a site or a search (no model)
 .venv/bin/python tests/check_modifiers.py      # shortcuts let go of their modifiers; clicks carry none (nothing sent)
+.venv/bin/python tests/check_arrow.py          # the gold arrow is where the hands are, and its words cover nothing (nothing drawn)
 .venv/bin/python tests/check_click.py          # links are clicked on their title, not in the space beside it
 .venv/bin/python tests/check_outcome.py        # what didn't work is tried again; risky steps never are
 .venv/bin/python tests/check_recipes.py        # teaching it, finding a recipe, filling in the details (--jev: with the model)
 .venv/bin/python tests/check_goals.py          # goals: job by job, stopped on a word, known the next time (--jev: with the models)
 .venv/bin/python tests/check_atomizer.py       # a job by its recipe, and what is learned from one (no model)
+.venv/bin/python tests/check_drawn.py          # windows that an app draws by itself, and drawing in them (no model)
 .venv/bin/python tests/check_steps.py          # a job in small steps (no model)
 .venv/bin/python tests/check_look.py           # what a look at a window tells (no model)
 .venv/bin/python tests/check_eyes.py           # lists, sliders, pop-ups and names on real pages (no model)
@@ -900,13 +907,19 @@ sharper crop around it (up to 1024 px) follows. Close anything private before gi
 command. TypeSafe says Jev's image
 and box features aren't ready for production yet.
 
-While it works on a [goal](#goals), and at no other time, the language model gets, through
-OpenRouter and between jobs: the words of the page or window in front (all of a page that a job was to
-read, also what is further down), a screenshot of the main display (1280 px) where they say too little,
-the names of the browser's tabs, what was done for the jobs, what you said about the goal, the date, and
-the country and currency the Mac is set to. After a goal on websites it gets the steps that were made
-there, to write a recipe from. Only hosts that store nothing and don't train on it are used. A goal it
-reached is kept in `my_recipes/`, in your words, and what it learned about websites and apps in
+While it works on a [goal](#goals), and at no other time, more is sent, through OpenRouter:
+
+- The decision model gets the words of the window in front (up to 6,000 letters) for a step, and to check
+  that a job or the goal is done, the text of the page or document in front (up to 7,000 letters, also
+  what is out of view) with a screenshot.
+- The language model gets, between jobs: the words of the page or window in front (all of a page that a
+  job was to read, also what is further down), a screenshot of the main display (1280 px) unless it's a
+  web page with words enough, the names of the browser's tabs, what was done for the jobs, what you said
+  about the goal, the date, and the country and currency the Mac is set to. After a goal on websites it
+  gets the steps that were made there, to write a recipe from. It runs only at hosts that store nothing
+  and don't train on it.
+
+A goal it reached is kept in `my_recipes/`, in your words, and what it learned about websites and apps in
 `my_recipes/` and `my_memory/`: names of buttons, fields and menus, not what you typed.
 
 With a local model (`--local`), requests go only to the server on this Mac, and none of this
@@ -920,8 +933,8 @@ a Log with Screenshots" is on in its menu.
 
 - It doesn't speak. What it does and what it found is written by the gold pointer and in the
   terminal.
-- Drag and drop between windows, games, canvas apps (Figma, maps) and apps without
-  Accessibility labels rely on Jev's box alone.
+- Drag and drop between windows, games, canvas apps (Figma, maps) and, for single commands, apps
+  without Accessibility labels rely on Jev's box alone. A goal reads such a window from its picture.
 - Chrome hides web-page elements from Accessibility unless asked. The agent asks, but this is
   untested on a real Mac; on-screen text and boxes cover pages either way.
 - Screenshots cover the main display only.

@@ -1,0 +1,14 @@
+{"at": "Blender",
+ "says": "start a new model in the colour {colour}",
+ "for": "the beginning of every 3D model: an empty drawing in four views, with a mirror that makes both sides of the model the same, and its first colour. After it, its parts are drawn with draw_part",
+ "blanks": {"colour": "like #8a8f96"},
+ "context": ["Every new scene in Blender comes with a cube. The cube is made into the model: it gets the mirror and the colour, then its points are deleted, and the parts are drawn instead."],
+ "options": {
+   "open":   {"when": "another app is in front", "do": ["open {at}"]},
+   "views":  {"when": "there is only one view, «User Perspective», and no «Front» and no «Right» yet, or a welcome window lies over it: makes the four views", "needs": "no «Front»",
+              "do": ["click «View» in «Object Mode»", "pick «Area» (entry)", "pick «Toggle Quad View» (entry)", "point at «Right»", "press z", "click «Material Preview»"]},
+   "mirror": {"when": "the four views are there («Front», «Right»), and the cube has no mirror yet", "needs": "«Front», «Object Mode», «Cube»",
+              "do": ["click «Cube» in «Camera» unless «(1) Collection*Cube»", "click «Object» in «Object Mode»", "pick «Modifiers» (entry)", "pick «Add Modifier» (entry)", "pick «Generate» (entry)", "pick «Mirror» (entry)"]},
+   "colour": {"when": "the cube has its mirror, but not its colour yet", "needs": "mirror",
+              "do": ["type New Material into «Search» in «Transform»", "press return", "click «New Mat*»", "press cmd+a delete return", "click «Base Color» (text field)", "type {colour} into «Hex»", "press return", "click «Right»"]},
+   "empty":  {"when": "the cube has its colour: deletes its points, for drawing", "needs": "colour", "do": ["point at «Right»", "press tab a x v"], "then": "«Edit Mode»", "ends": true}}}

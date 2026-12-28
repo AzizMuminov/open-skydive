@@ -55,9 +55,14 @@ STILL_S = 5.0        # nothing more comes to a page on which nothing has changed
 PATIENCE = 20.0      # and so long anything at all that is on its way: a page, results, the next state
 AGAIN_S = 0.05       # between two looks for the same thing
 STEADY = 0.06        # s: the cursor is in a field once it was there twice, so far apart
+AT_ONCE = 0.4        # s: a window that an app draws by itself shows by then what a click has opened
+LAGS_S = 2.0         # so long a page with a new address may still show the one before it
+PAGE = "a page"      # what comes `then`: a page of its own, whosever it is, and the job goes on there
+MISSED_S = 0.9       # a field that has no cursor so long after the click on it has missed that
 A_MOMENT = 0.3       # s: when the model picks to wait
 SLOW_S = 0.45        # a look that takes longer isn't taken again while the model answers
 YES = 0.5
+CLEARLY = 0.6        # what an option needs is there, this surely: then it doesn't wait for it any more
 SURE, SETTLED_S = 0.75, 1.0  # less sure than that, an option that ends the job waits until the page is still
 TOLD = 6000          # letters of what is on the screen are told, a line of a list as one row,
 MORE = 120           # of what stands further down so many things, where it is in doubt
@@ -69,20 +74,25 @@ DATES = (re.compile(rf"\b(?P<m>{_MONTH})\.? (?P<d>\d{{1,2}})(?:st|nd|rd|th)?,? (
          re.compile(rf"\b(?P<d>\d{{1,2}})(?:st|nd|rd|th|\.)? (?P<m>{_MONTH})\.?,? (?P<y>\d{{4}})\b", re.I))
 MONTH_OF = re.compile(rf"\b(?P<m>{_MONTH})\.? (?P<y>\d{{4}})\b", re.I)
 REF = re.compile(r"«([^»]*)»(?: in «([^»]*)»)?(?: \(([a-z -]+)\))?")
+DRAW = re.compile(r"(?P<points>[^«]+?)(?P<above> from above)? in (?P<name>«[^»]+»)(?: \((?P<wide>[\d.]+) wide\))?(?: with (?:(?P<held>\w+)\+)?(?P<button>left|right) click)?")
+WIDE, HIGH = 100, 70  # the measure of a drawing
+A_NAME, A_WORD = 8, 5  # letters: so long are a name and a word in it that can be told although one letter was read wrong,
+A_PICTURE = 2        # and so much a little picture in front of it can be taken for
 LIKE = {"entry": [("option", "menu item", "item", "link", "button")], "button": [("menu button", "pop-up menu", "link")],
         "option": [("tab", "button", "checkbox", "entry")], "text": [("entry", "option", "button", "item")],
         "text field": [("search field", "text area"), ("pop-up menu", "button")]}  # (some open the field with a button)
 ENTRIES = ("entry", "option", "menu item")  # of a list that opens over the page
 CLICKED = {*eyes.WHOLE, "item"} - {"heading", *eyes.FIELDS}  # one visit a site has a button there, another one a tick box
 OTHER = {
-    "other": "none of the others does what is needed now, but something else on the page does: closing a notice or an "
-             "offer that covers it, or a thing that none of them uses",
+    "other": "none of the others does what is needed now, but something else on the page does",
     "wait": "what is needed is still on its way, such as a list or the results. Not while one of the others can be "
             "done: a page can be used while it is still loading",
     "done": "all of the job is done",
     "stuck": "the job can't be done here: what it needs isn't on this page and won't come"}
 
 
+COVERED = OTHER["other"] + (": closing a notice or an offer that covers it, or a thing that none of them uses")  # said only
+#           while something does lie over the page: else it went looking for a notice instead of reading a list
 LEAVE = {"type": "noul", "instructions":  # asked while other jobs wait. As one more option of the big question it
          "The `other_jobs` can go on while this page is still at work. Is it better to do them first and to come "
          "back to it then? Yes if it was loaded again, or still searches or fetches offers. No if it is only "  # was
@@ -141,10 +151,17 @@ class Running:
     tried: dict[str, str] = field(default_factory=dict)  # how each option went the last time: "", or what was wrong
     there: list[str] = field(default_factory=list)       # what the page had where a thing of the recipe was missing
     scrolled: str | None = None                          # the way it has just scrolled
+    told: set[str] = field(default_factory=set)          # what stood on its pages so far, without the numbers in it
+    clicked: object = None                               # the field that was clicked last
+    pressed: tuple | None = None                         # the thing that was clicked last in a window that an app draws by
+    #                                                      itself, and when, as long as nothing has come of it
+    typed: list[tuple] = field(default_factory=list)     # what the option under way has typed there: the field, the values
     could: set[str] = field(default_factory=set)         # the options that could be done at some time
     below: list = field(default_factory=list)            # what stands further down on the page, where something that the
     looked: tuple = ()                                   # job calls by its name isn't in view, and as of when
     asked: int = 0
+    led: tuple | None = None                             # a step led on to another page, whosever that is: the tab in which
+    #                                                      it was done, and those that there were
 
     def at(self, state: State) -> None:
         """It is in this state now. The clock starts anew when it never was there before."""
@@ -185,7 +202,7 @@ class Running:
 
     def left(self, name: str) -> list[tuple[str, str]]:
         """The moves of an option that are still to do, filled in."""
-        return [(part, self.call.move(move)) for part, move in self.call.recipe.moves(name, self.best)
+        return [(part, self.call.move(move)) for part, move in self.call.moves(name, self.best)
                 if part == name or not self.is_done(part)]
 
     def is_done(self, name: str) -> bool:
@@ -206,6 +223,8 @@ def find(ref: str, T: list[eyes.Thing]) -> list[eyes.Thing]:
     names, group, kind = m[1].split("|"), (m[2] or "").lower(), m[3] or ""
     own, kind = kind.startswith("browser "), kind.removeprefix("browser ")
     T = [t for t in T if not t.covered and (t.own == own or kind == "tab")]
+    if T and all(t.by_eye for t in T):
+        return seen(names, group, kind, T)
     if group:
         T = [t for t in T if t.group.lower() == group] or [t for t in T if t.group.lower().startswith(group)]
     for kinds in ((kind,), *LIKE.get(kind, ()), CLICKED if kind in CLICKED else ()) if kind else ((),):
@@ -220,6 +239,47 @@ def find(ref: str, T: list[eyes.Thing]) -> list[eyes.Thing]:
     # a picture tells no kinds: the words by themselves have to do there
     return next((hits for name in names if (hits := [t for t in T if t.drawn and re.match(
         ".*".join(map(re.escape, name.split("*"))) + r"(?!\w)" * name[-1:].isalnum(), t.name, re.I)])), [])
+
+
+def seen(names: list[str], group: str, kind: str, T: list[eyes.Thing]) -> list[eyes.Thing]:
+    """The same in a window that is read from its picture (drawn.py). A whole name goes before the beginning of one. An entry is
+    only what came with the last step: the same words can have stood somewhere else before. group: the panel that it is in,
+    or something that stands in the same row, or else next to it."""
+    marks = [t for t in T if group and t.name.lower() == group]
+
+    def grouped(hits: list[eyes.Thing]) -> list[eyes.Thing]:
+        if not group or not hits:
+            return hits
+        return [t for t in hits if t.group.lower() == group] or [t for t in hits if any(
+            x is not t and eyes.in_line(x, t) for x in marks)] or ([min(hits, key=lambda t: min(apart(t, x) for x in marks))] if marks else [])
+    kinds = (kind, *(k for some in LIKE.get(kind, ()) for k in some))
+    those = [[t for t in T if t.kind == "entry"]] if kind in ENTRIES else [[t for t in T if t.kind in kinds], T] if kind else [T]
+    for end in (r"$", None):
+        for some in those:
+            for name in names:
+                rx = ".*".join(map(re.escape, name.split("*"))) + (end or r"(?!\w)" * name[-1:].isalnum())
+                hits = grouped([t for t in some if re.match(rx, t.name, re.I)])
+                if hits:
+                    return hits
+    return next((hits for some in those for name in names if (hits := grouped([t for t in some if nearly(name, t.name)]))), [])
+
+
+def nearly(name: str, read: str) -> bool:
+    """It was meant, but wasn't read as it is written: the space between two words is missing, the little picture in front of an
+    entry was read as a letter or two, or a letter of a longer word was read wrong, as a menu can have one of each entry
+    underlined. A short word, or a short name, has too many others that are a letter away: "Location Y" is not "Location X",
+    "Light" not "Right"."""
+    a, b = name.lower().split(), read.lower().split()
+    if "*" in name:
+        return False
+    if "".join(a) in ("".join(b), "".join(b[1:]) if len(b[0]) <= A_PICTURE else None):
+        return True
+    return len(name) >= A_NAME and len(b) >= len(a) and all(
+        x == y or len(x) >= A_WORD and len(x) == len(y) and sum(c != d for c, d in zip(x, y)) == 1 for x, y in zip(a, b))
+
+
+def apart(a: eyes.Thing, b: eyes.Thing) -> float:
+    return max(0.0, a.box[0] - b.box[2], b.box[0] - a.box[2]) + max(0.0, a.box[1] - b.box[3], b.box[1] - a.box[3])
 
 
 def begins(moves: list[tuple[str, str]], shot) -> int:
@@ -319,10 +379,20 @@ class Tab:
     been: list[tuple[str, str]] = field(default_factory=list)  # the pages it showed before this one, by address and title
     due: str = ""         # it went back to a page with this title,
     left: str = ""        # and still has that of the page it left: the page isn't there yet, only its address
+    there: frozenset = frozenset()  # what was on the page at the last look,
+    old: frozenset = frozenset()    # and what the page before it showed, as long as nothing else has come,
+    since: float = 0.0              # and since when it has its new address
 
-    def shows(self, page: str, title: str) -> None:
-        """Its page now. One that it showed before is there again when it went back to it."""
+    def shows(self, page: str, title: str, there: frozenset = frozenset()) -> None:
+        """Its page now. One that it showed before is there again when it went back to it. there: what is on it."""
         page = page.split("#")[0]
+        if self.old and time.time() - self.since > LAGS_S:
+            self.old = frozenset()
+        if page and page != self.page:  # (an address can change several times before anything else does: that is one wait)
+            self.old, self.since = self.old or self.there, self.since if self.old else time.time()
+        if len(there - self.old) * 20 >= len(there) > 0:  # (a sign that it is loading is no new page yet)
+            self.old = frozenset()
+        self.there = there
         if page and page != self.page:
             pages, self.due = [at for at, _ in self.been], ""
             if page in pages:
@@ -370,7 +440,8 @@ class Tabs:
             tab.changed, tab.el = tab.changed or tab.title != title, el or tab.el
             if t is None or t.state == "in front":
                 front = tab
-                tab.shows(shot.page, title)
+                tab.shows(shot.page, title, frozenset(
+                    t.key for t in shot.things if not t.own and not t.restless and t.kind not in eyes.FIELDS))
             tab.title = title
             self.row.append(tab)
         if front and shot.page:
@@ -382,6 +453,11 @@ class Tabs:
     def late(self) -> bool:
         """It went back, and the page isn't there yet: what shows is still the one that it left, or parts of both."""
         return bool(self.front and self.front.due not in ("", self.front.title))
+
+    @property
+    def stale(self) -> bool:
+        """The page has a new address but still shows only what was there before it, such as the results of the last search."""
+        return bool(self.front and self.front.old and time.time() - self.front.since < LAGS_S)
 
     def told(self, shot) -> None:
         """Each tab says what it holds, also where a job has no recipe: its title can be "NYC to MIA, 1/2", and
@@ -426,11 +502,13 @@ class Atomizer:
 
     def __init__(self, brain, guards: dict[str, tuple[dict, float, str]]):
         self.brain, self.guards, self.tabs = brain, guards, Tabs()
+        self.eye = False  # the window in front draws all of it by itself: only its picture tells what is there (drawn.py)
 
     def look(self, beyond: bool = False):
         began = time.time()
         shot = self.brain.near(beyond=None if beyond else [], quick=True)
         shot.took = time.time() - began
+        self.eye = bool(shot.things) and all(t.by_eye for t in shot.things)
         return shot
 
     def all_days(self, run: Running, shot) -> None:
@@ -477,7 +555,28 @@ class Atomizer:
             return bool(find(into, [*shot.things, *shot.beyond]) if into else any(t.cursor for t in shot.things))
         if verb == "day":
             return any(day_on(t) for t in shot.things)
+        if verb == "point":
+            return bool(find(what, shot.things))
+        if verb == "draw":
+            return bool(find(move.partition(" in ")[2], shot.things))
+        return verb != "read" or not empty(shot)  # (a page of which nothing is there yet has nothing to read)
+
+    @staticmethod
+    def ready(run: Running, o: book.Option, shot, here: bool) -> bool:
+        """What an option needs is so, as far as the screen or the job tells it by itself: something is there («name»), or isn't (no
+        «name»), or another option of the recipe was done. What has to be asked is asked (met)."""
+        for need in filter(None, map(str.strip, o.needs.split(","))):
+            if "«" in need and (not here or bool(find(need, shot.things)) == need.startswith("no ")):
+                return False
+            if need in run.call.recipe.options and not run.is_done(need):
+                return False
         return True
+
+    @staticmethod
+    def needless(move: str, shot) -> bool:
+        """What makes this move needless is there."""
+        unless = conditions(move)[1]
+        return bool(unless and find(unless, shot.things))
 
     def sent_away(self, run: Running, shot) -> bool:
         """The tab of the job is in front, but it shows another site: some send it on to a partner by themselves."""
@@ -485,6 +584,14 @@ class Atomizer:
             not book.same_site(shot.page, run.call.at))
 
     def here(self, run: Running, shot) -> bool:
+        """The job can go on on this page: on one of its own site, or on the one that a step of it has led to, such as the
+        page of a result, whosever that is, in the same tab or in a new one."""
+        if self.home(run, shot) or not run.led or not in_browser(shot):
+            return self.home(run, shot)
+        front, (tab, there) = self.tabs.front, run.led
+        return front is tab or front is not None and all(front is not t for t in there)
+
+    def home(self, run: Running, shot) -> bool:
         """The page or the app of the job is in front. As long as a page doesn't tell its address, its tab
         says whose it is."""
         at, tab = run.call.at, self.tabs.front
@@ -501,6 +608,7 @@ class Atomizer:
             same.setdefault(o.thing, []).append(o)
         run.best = {}
         for thing, some in same.items():
+            some = [o for o in some if run.call.has(o.name)] or some
             if len(some) > 1 and thing in run.call.recipe.options:
                 run.best[thing] = max(some, key=lambda o: (
                     bool(o.do) and self.can(run.call.move(o.do[0]), run, shot, here), o.went != "failed", o.went == "worked")).name
@@ -515,10 +623,14 @@ class Atomizer:
         self.best(run, shot, here)
         for name, o in call.recipe.options.items():
             moves = run.left(name)
-            if (run.is_done(name) or not moves
-                    or not all(map(call.known, [o.when, *(m for _, m in call.recipe.moves(name, run.best))]))):
+            if not self.ready(run, o, shot, here):
                 continue
-            if len(call.recipe.parts(name, run.best)) > 1 and len({part for part, _ in moves}) < 2:
+            if (run.is_done(name) or not moves
+                    or not all(map(call.known, [o.when, *(m for _, m in call.moves(name, run.best))]))):
+                continue
+            if here and all(self.needless(move, shot) for _, move in moves):
+                continue  # (what it is for is there already)
+            if len(call.parts(name, run.best)) > 1 and len({part for part, _ in moves}) < 2:
                 continue  # of the options that it is made of only one is left: that one is offered itself
             if self.can(moves[begins(moves, shot)][1], run, shot, here):
                 out.append(name)
@@ -536,7 +648,7 @@ class Atomizer:
         """What the job calls by its name, such as one of the results, can stand further down: then it is looked up on the
         whole page, and once more when that has changed."""
         call = run.call
-        out = [m for n in call.recipe.options if not run.is_done(n) for _, m in call.recipe.moves(n, run.best)[:1] if re.match(
+        out = [m for n in call.recipe.options if not run.is_done(n) for _, m in call.moves(n, run.best)[:1] if re.match(
             r"(?:click|pick) «[^»]*\{", m) and call.known(m) and not self.can(call.move(m), run, shot, True)]
         if not out or shot.beyond or loading(shot):
             return
@@ -551,9 +663,10 @@ class Atomizer:
         state, out = self.stands(run, shot)
         run.at(state)
         page, new = shot.page.split("#")[0] or shot.app, {t.key for t in shot.things if not t.own and not t.restless}
-        if self.here(run, shot) and run.small.sights.look(page, new, run.scrolled):  # (it goes on, so the clock
-            run.since = time.time()                                                  # starts anew)
-        run.scrolled = None
+        told = {re.sub(r"\d+", "0", str(k)) for k in new}  # (what differs only in its numbers may be a clock that runs)
+        if self.here(run, shot) and run.small.sights.look(page, new, run.scrolled) and (run.scrolled or not told <= run.told):
+            run.since = time.time()  # (it goes on, so the clock starts anew)
+        run.told, run.scrolled = run.told | told, None
 
         def is_open(name: str) -> bool:
             ways = [m for _, m in run.left(name) if m.startswith("scroll ")]  # to scroll goes by what has been seen of the
@@ -574,7 +687,7 @@ class Atomizer:
         offers = [n for n in offers if n not in not_yet]
         state = {
             "the_job": str(call),  # (not the goal: that draws it on to what comes after this job)
-            "details": {k: call.fill("{" + k + "}") for k in call.details if k != "at"},
+            "details": {k: v if len(v) <= LETTERS else v[:LETTERS] + "..." for k in call.details if k != "at" for v in [call.fill("{" + k + "}")]},
             **({"good_to_know": r.context} if r.context else {}),
             **({"found_before": run.found} if run.found else {}),
             "done_of_the_job": {n: run.brought.get(n) or "done" for n in run.done} or "nothing yet",
@@ -586,7 +699,8 @@ class Atomizer:
                 on := eyes.over_page(shot.things)) else {}),
             **({"not_right_yet": [f"{call.fill(asks[r.options[n].needs]['ask'])} No. So «{n}» can't be done yet"
                                   for n in not_yet]} if not_yet else {}),
-            **({"page": shot.page.split("?")[0][:80],
+            **({"page": shot.page.split("?")[0][:80] + (
+                "" if self.home(run, shot) else f" (a step of the job has led here from {call.at})"),
                 "what_stands_in_the_fields": eyes.fields(shot.things) or "no fields here",
                 "still_loading": run.loads(shot), "things_on_screen": names([*shot.things, *(t for t in shot.beyond if day_on(t))], run.days),
                 **({"further_down_on_the_page": names(below[:MORE])} if shot.both and (
@@ -603,13 +717,13 @@ class Atomizer:
             return (f"{call.fill(o.when)}: " if o.when else "") + (
                 "does all of these in one go: " + ", ".join(parts) if len(parts) > 1 else
                 ", ".join(m for _, m in run.left(name)))
-        other = {**OTHER, **({"done": call.fill(r.done)} if r.done else {})}
+        other = {**OTHER, **({"done": call.fill(r.done)} if r.done else {}), **({"other": COVERED} if "lies_over_the_page" in state else {})}
         ends = reads(r) and not r.done  # (what is to be read isn't done before that)
         q = {"next": {"type": "choice", "criteria": {
             **{n: words(n) for n in offers}, **{
                 k: v for k, v in other.items() if run.ways.open(run.state, k) and (k != "done" or not ends) and (
                     k != "wait" or here and still <= STILL_S)
-                and (k != "other" or here)}},
+                and (k != "other" or here) and (k != "stuck" or here or not offers)}},  # (it can't say that of another page)
             "instructions": "What is next for `the_job`, going by `what_stands_in_the_fields`, `things_on_screen` and "
                             "what is done of it? Where several are right, the one that does the most of what is left."}}
         if any(r.options[n].times for n in offers):
@@ -653,8 +767,8 @@ class Atomizer:
     @staticmethod
     def form(run: Running) -> set[str]:
         """The options that a longer one is made of, such as the fields of a form."""
-        r = run.call.recipe
-        return {p for o in r.options.values() for p in r.parts(o.name, run.best) if len(r.parts(o.name, run.best)) > 1}
+        of = [run.call.parts(name, run.best) for name in run.call.recipe.options]
+        return {p for parts in of if len(parts) > 1 for p in parts}
 
     def filled(self, run: Running) -> bool:
         return bool(self.form(run)) and all(map(run.is_done, self.form(run)))
@@ -663,6 +777,10 @@ class Atomizer:
         """The option that is next. Several can be right, such as each field of a form: they share the
         probability, so it counts together against waiting, being done or stuck. Then the likeliest one."""
         p = {k: v or 0.0 for k, v in ((a.get("next") or {}).get("probabilities") or {}).items()}
+        for n in offers:  # to wait for what is there by the other answer: the two contradict each other, and in 60 recorded
+            o = run.call.recipe.options[n]  # runs the other one was right
+            if n in p and o.other == "wait" and f"look_{o.needs}" in a and decide.noul(a, f"look_{o.needs}") >= CLEARLY:
+                p[n] += p.pop("wait", 0.0)
         mine = {n: p.get(n, 0.0) for n in offers if n in p}
         rest = {n: v for n, v in p.items() if n in OTHER}
         if mine and sum(mine.values()) >= max(rest.values(), default=0.0):
@@ -672,7 +790,7 @@ class Atomizer:
     def answered(self, run: Running, shot, offers: list[str], more: bool) -> tuple:
         """The answers, the state they are for, and the screen as it is now if the job is in another state
         meanwhile: a calendar was still closing, a page still building."""
-        if shot.took > SLOW_S or shot.both:  # by then it has come to rest
+        if shot.took > SLOW_S or shot.both or self.eye:  # by then it has come to rest, or nothing changes there by itself
             return *self.ask(run, shot, offers, more)[:2], None
         (a, state, _), now = self.brain.meanwhile(shot, lambda: self.ask(run, shot, offers, more))
         now.took = shot.took
@@ -689,6 +807,8 @@ class Atomizer:
             if unless and find(unless, shot.things):
                 return needless
             hits = find(what, shot.things)
+            if not hits and run.pressed and time.time() - run.pressed[1] > AT_ONCE:
+                self.once_more(run, shot)
             before.append(hits)
             if entry and not hits:
                 others[:] = like(what, shot.things)
@@ -747,6 +867,14 @@ class Atomizer:
                 raise Surprise(f"«{name}» isn't there any more")
         return now, t
 
+    def once_more(self, run: Running, shot) -> None:
+        """Nothing has come over the window since the last click, and what the next move needs isn't there: such a click only
+        closes what was open before, as many apps have it. So it is made again."""
+        t, run.pressed = run.pressed[0], None
+        now = next((x for x in shot.things if x.name == t.name and at_one_place(x, t)), None)
+        if now is not None and not any(x.kind == "entry" for x in shot.things):
+            self.press(shot, now)
+
     def press(self, shot, t: eyes.Thing) -> None:
         b = self.brain
         try:
@@ -754,16 +882,41 @@ class Atomizer:
         except RuntimeError as e:
             raise Surprise(str(e)) from None
 
-    def cursor(self, secs: float = 2.0) -> str:
-        """What the field with the cursor holds, once the cursor stays in one."""
-        end, was = time.time() + secs, None
-        while time.time() < end:
+    def cursor(self, run: Running, secs: float = 2.0) -> str:
+        """What the field with the cursor holds, once the cursor stays in one. A page that is still being built can miss a
+        click: then its field is clicked once more."""
+        begun, was, field = time.time(), None, run.clicked
+        if self.eye:
+            return self.cursor_seen(run, secs)
+        while time.time() - begun < secs:
             now = self.brain.mac.field_now()
             if now is not None and now == was:
                 return now[1]
             was = now
+            if field is not None and time.time() - begun > min(MISSED_S, secs / 2):
+                shot = self.look()
+                again = next((t for t in shot.things if t.key == field.key and not t.covered), None)
+                begun, field = time.time(), None
+                if again is not None and not any(t.cursor for t in shot.things):
+                    self.press(shot, again)
             settle(STEADY, "for the cursor")
         raise Surprise("no field has the cursor")
+
+    def cursor_seen(self, run: Running, secs: float) -> str:
+        """The same where only the picture shows it: words typed while no field is open can be commands to such an app."""
+        into = run.clicked
+
+        def there(shot):
+            t = next((t for t in shot.things if t.cursor and (into is None or t.key == into.key or at_one_place(t, into))), None) or (
+                into if into is not None and self.brain.reader.cursor_at(into.box) else None)
+            if t is None and run.pressed and time.time() - run.pressed[1] > AT_ONCE:
+                self.once_more(run, shot)
+            return t
+        t = self.until(there, secs, "for the cursor")[1]
+        if t is None:
+            raise Surprise("no field has the cursor" if into is None else f"the cursor isn't in «{into.name}»")
+        run.clicked = t
+        return t.holds or "something"
 
     def move(self, run: Running, move: str, shot):
         """One move. Returns the look it went by if nothing has changed since, else None."""
@@ -779,14 +932,20 @@ class Atomizer:
             if t is None:
                 return shot
             self.press(shot, t)
+            run.clicked, run.pressed = t if t.kind in eyes.FIELDS else None, (t, time.time()) if self.eye else None
         elif verb == "type":
             words, _, into = rest.partition(" into ")
+            values = [v.strip() for v in words[5:].split(",")] if words.startswith("each ") else [words]
             if into:
                 shot, t = self.await_(run, into, shot)
-                if not t.cursor:
+                if not t.cursor or self.eye:  # (a click marks all that stands in it)
                     self.press(shot, t)
-            holds = self.cursor()
-            b.do_step(lambda: m.fill(words, bool(holds)), ("type_text", words))
+                    run.clicked, run.pressed = t, (t, time.time()) if self.eye else None
+            holds, run.pressed = self.cursor(run), None
+            text = "\t".join(values)
+            b.do_step(lambda: m.fill(text, bool(holds), real=True) if self.eye else m.fill(text, bool(holds)), ("type_text", words))
+            if self.eye:
+                run.typed.append((run.clicked, values))
         elif verb == "day":
             self.press(*self.day(run, rest, shot))
         elif verb == "menu":
@@ -798,7 +957,12 @@ class Atomizer:
                 raise Surprise(f"«{path}» can't be chosen now")
             b.do_step(lambda: m.press_menu(it), ("menu_command", path))
         elif verb == "press":
-            b.do_step(lambda: m.press_keys(rest), ("press", rest))
+            b.do_step(lambda: m.keys(rest) if self.eye else m.press_keys(rest), ("press", rest))
+        elif verb == "point":  # what the keys are for can go by where the pointer is
+            shot, t = self.await_(run, rest, shot)
+            b.do_step(lambda: m.move_mouse(shot, *t.spot), ("point", t.key))
+        elif verb == "draw":
+            self.draw(run, rest, shot)
         elif verb == "open" and "." not in rest:  # an app
             b.do_step(lambda: m.open_app(rest), ("open_app", rest))
         elif verb == "open":
@@ -827,12 +991,31 @@ class Atomizer:
             shot = shot or self.look()
             b.do_step(lambda: m.scroll_by(shot, 0.5, 0.5, 0.0, -0.6 if "up" in rest else 0.6), ("scroll", rest))
         elif verb == "read":
-            words, picture = b.told(shot or self.look(), True, f"The page of {run.call.at}")
-            b.goal.saw(words, picture)
+            shot = shot or self.look()
+            words, picture = b.told(shot, True, f"The page of {run.call.at}" if self.home(run, shot) else f"The page that {run.call.at} led to")
+            b.goal.saw(words, picture, str(run.call))
             return shot
         else:
             raise Surprise(f"no such move: {move}")
         return None
+
+    def draw(self, run: Running, rest: str, shot) -> None:
+        """A drawing, point by point, on the canvas that has this name in its corner. Its measure goes from 0 to 100 from the left and
+        from 0 up; so much of it is as wide as the canvas, else it takes most of it. From above, a point says how far back it is, and
+        how far out from the middle."""
+        how = DRAW.fullmatch(rest)
+        points = [tuple(map(float, re.findall(r"-?\d+(?:\.\d+)?", p))) for p in re.split(r"[;,]", how["points"])] if how else []
+        if len(points) < 2 or any(len(p) != 2 for p in points):
+            raise Surprise("these are no points of a drawing")
+        if how["above"]:
+            points = [(WIDE / 2 + out, HIGH / 2 + back - WIDE / 2) for back, out in points]
+        shot, name = self.await_(run, how["name"], shot)
+        (l, t, r, b), (_, _, w, h) = self.brain.reader.canvas(name.box), shot.bounds
+        one = (r - l) * w / float(how["wide"]) if how["wide"] else 0.86 * min((r - l) * w / WIDE, (b - t) * h / HIGH)
+        at = [((l + r) / 2 + (x - WIDE / 2) * one / w, (t + b) / 2 - (y - HIGH / 2) * one / h) for x, y in points]
+        if any(not (l < x < r and t < y < b) for x, y in at):
+            raise Surprise("the drawing goes beyond the canvas")
+        self.brain.do_step(lambda: self.brain.mac.dots(shot, at, how["button"] or "left", how["held"] or ""), ("draw", rest[:40]))
 
     def to_browser(self, shot):
         """A job on a website begins in the browser: with another app in front of it, that comes to the front first."""
@@ -873,6 +1056,8 @@ class Atomizer:
         verb = move.split(" ", 1)[0]
 
         def changed(shot) -> bool:
+            if self.eye and verb in ("press", "draw"):  # (what keys do, and a drawing, needn't bring any words)
+                return self.brain.reader.changed(before.look, shot.look)
             return not eyes.same(*([t for t in T if not t.own] for T in eyes.alike(before, shot)))
 
         def came(shot) -> bool:
@@ -883,6 +1068,8 @@ class Atomizer:
                 return changed(shot) and (another(shot) or not in_browser(before))
             if then == "loading":
                 return loading(shot)
+            if then == PAGE:
+                return another(shot)
             if then:
                 return bool(find(then, shot.things))
             return changed(shot)
@@ -894,7 +1081,7 @@ class Atomizer:
         before, moves = shot, run.left(name)
         moves = moves[begins(moves, shot):] * times
         ended, was, last = "", shot, shot
-        run.last = name
+        run.last, run.typed, run.pressed = name, [], None
 
         def is_done(part: str, now) -> None:
             before, after = held(was), held(now)
@@ -905,12 +1092,19 @@ class Atomizer:
                 ended = "it was stopped"
                 break
             if n and moves[n - 1][0] != part:  # one part is done: what it left in the fields
+                then = run.call.recipe.options[moves[n - 1][0]].then
+                if then and then != PAGE and shot is None:
+                    shot, there = self.effect(run, moves[n - 1][1], last, False, run.call.move(then))
+                    if not there:
+                        ended, shot = f"it stopped after «{moves[n - 1][0]}», as what that should bring didn't come", None
+                        break
                 shot = shot or self.look()
                 is_done(moves[n - 1][0], shot)
                 run.tried[moves[n - 1][0]] = ""
                 was = shot
             try:
-                last = shot = shot or self.look()
+                if not (self.eye and move.startswith("press ")):  # (keys need no look)
+                    last = shot = shot or self.look()
                 shot = self.move(run, move, shot)
             except (Surprise, RuntimeError) as e:
                 ended = f"it stopped at «{part}», as {e}"
@@ -920,12 +1114,17 @@ class Atomizer:
                 shot = None
                 break
         o = run.call.recipe.options[name]
+        if not ended and o.then == PAGE:  # (it can come a while later)
+            run.led = self.tabs.front, list(self.tabs.row)
         verb = moves[-1][1].split(" ", 1)[0] if moves else ""
         if not ended and shot is None:  # (a move that only looks leaves its look)
             shot, there = self.effect(run, moves[-1][1], last, o.ends, run.call.move(o.then))
             ended = "" if there else "what it should bring didn't come"
             run.tried[moves[-1][0]] = ended
         shot = shot or self.look()
+        if not ended and run.typed:
+            shot, ended = self.read_back(run, shot)
+            run.tried[moves[-1][0]] = ended
         if not ended:
             run.since = time.time()
         part = "" if ended or o.times or verb in ("open", "go", "return") else moves[-1][0]
@@ -934,6 +1133,16 @@ class Atomizer:
         run.went = name, ended, before, part, was
         run.steps.append(run.last)
         return shot, ended, self.as_of_now(run, shot)
+
+    def read_back(self, run: Running, shot) -> tuple:
+        """What was typed is read back where only the picture shows it. Returns the look, and what isn't there."""
+        def wrong(shot) -> str:
+            return next((w for first, values in run.typed if (w := missing(shot.things, first, values))), "")
+        shot, right = self.until(lambda s: not wrong(s), AT_ONCE, "for what was typed", shot)
+        if not right:  # before it says so, it looks closer
+            self.brain.reader.doubt([t.box for t in shot.things if t.kind in eyes.FIELDS])
+            shot = self.look()
+        return shot, wrong(shot)
 
     @staticmethod
     def as_of_now(run: Running, shot) -> str:
@@ -963,6 +1172,10 @@ class Atomizer:
             if run.went:
                 self.as_of_now(run, shot)
             here = self.here(run, shot)
+            if here and self.tabs.stale:
+                settle(0.1, "for the page")
+                shot = None
+                continue
             if here:
                 run.look(shot)
                 self.named_below(run, shot)
@@ -1028,7 +1241,7 @@ class Atomizer:
             times = int(decide.choice(a, "times")[0] or 1) if name in offers and call.recipe.options[name].times else 1
             record = {"kind": "option", "said": str(call), "option": name, "sure": round(sure, 2), "offered": offers,
                       "ms": round(ms), "state": state, "answers": a}
-            parts = [p for p in call.recipe.parts(name, run.best) if not run.is_done(p)] if name in offers else []
+            parts = [p for p in call.parts(name, run.best) if not run.is_done(p)] if name in offers else []
             print(f"  [{ms:.0f} ms] {name}" + (f" ({', '.join(parts)})" if len(parts) > 1 else "")
                   + (f" × {times}" if times > 1 else "") + f" ({sure:.2f})")
             if name == "wait":  # (this one can be taken again, until the page has been still for a while)
@@ -1121,6 +1334,42 @@ class Atomizer:
 def key(shot) -> frozenset:
     """What tells one screen from another: its things, not the days of a calendar or the tabs."""
     return frozenset((t.key[:3], t.holds, t.state) for t in shot.things if not t.own)
+
+
+def missing(T: list[eyes.Thing], first: eyes.Thing, values: list[str]) -> str:
+    """Which of these values, typed one after the other from this field on, isn't in the fields, in words. "" if all are."""
+    F = [t for t in T if t.kind in eyes.FIELDS]
+    at = next((i for i, t in enumerate(F) if t.key == first.key or at_one_place(t, first)), None)
+    if at is None:
+        return ""  # (it has closed with the last key)
+    column = sorted((t for t in F if abs(t.box[0] - F[at].box[0]) < 0.01), key=lambda t: t.box[1])
+    n = column.index(F[at])
+    rest = iter(column[n:] + column[:n])  # (after the last field Tab leads to the first one)
+    for v in values:
+        if v and not any(as_much(v, t.holds) for t in rest):
+            return f"{v} isn't in the fields: " + ", ".join(f"{t.name} holds «{t.holds}»" for t in column)
+    return ""
+
+
+def at_one_place(a: eyes.Thing, b: eyes.Thing) -> bool:
+    return all(abs(x - y) < 0.006 for x, y in zip(a.box, b.box))
+
+
+def as_much(typed: str, holds: str) -> bool:
+    """A field holds what was typed: the same number, which it can write with a unit and with fewer or more places, or the same
+    letters."""
+    try:
+        want, m = float(typed), re.search(r"[-\u2212\u2013]?\s*\d+(?:[.,]\d+)?", holds)
+    except ValueError:
+        return bool(bare(typed)) and bare(typed) in bare(holds)
+    if not m:
+        return False
+    text = re.sub(r"[\u2212\u2013]", "-", m[0]).replace(" ", "").replace(",", ".")
+    return abs(want - float(text)) <= 0.6 * 10.0 ** -len(text.partition(".")[2]) if "." in text else want == float(text)
+
+
+def bare(s: str) -> str:
+    return "".join(re.findall(r"\w", s.lower()))
 
 
 def held(shot) -> dict[str, str]:

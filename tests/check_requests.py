@@ -124,7 +124,7 @@ sizes    per request of the main variant: questions, the most options of one que
          refine where pictures are sent).
 local    the --local request structure of a tree with local_dm.py (FINAL_DESIGN section 11.3),
          offline: recordings with --config local in a folder of their own (--out, by default
-         a new one in this repo's tests/out), then
+         a new one in this repo's tests/out, removed again when nothing failed), then
            L1  every pass of every run (staged and packed; main, early and gap variants): at
                most 16 questions, no set_size, assets, box questions or scroll_part, no
                instruction that starts with whitespace, at most 255 options, action always
@@ -235,6 +235,7 @@ import os
 import platform
 import random
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -4761,8 +4762,12 @@ def cmd_local(args) -> int:
     print()
     for check in sorted(checks):
         print(f"{check}: {chk.verdict(check)}")
-    print(f"recordings and logs: {out} ({time.time() - t0:.0f}s)")
-    return 1 if any(chk.fails.values()) else 0
+    failed, kept = any(chk.fails.values()), out
+    if not failed and not args.out:                  # 165 MB a run, and nothing in it to look at
+        shutil.rmtree(out, ignore_errors=True)
+        kept = "not kept, nothing failed"
+    print(f"recordings and logs: {kept} ({time.time() - t0:.0f}s)")
+    return 1 if failed else 0
 
 
 # ================================================================ selftest

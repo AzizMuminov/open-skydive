@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agent  # noqa: E402
+import drawn  # noqa: E402
 import decide  # noqa: E402
 from mac_actions import Element, MenuItem, Shot  # noqa: E402
 
@@ -61,6 +62,7 @@ class Brain(agent.Brain):
 
     def __init__(self, mac: Mac, action: str = "click", risky: float = 0.0, fails: bool = False,
                  key: str = "copy"):
+        self.reader = drawn.Reader(None)
         self.mac, self.action, self.risky, self.fails, self.key = mac, action, risky, fails, key
         self.checks, self.memory, self.browsers = 0, agent.Memory(), []
         self.log = SimpleNamespace(save=lambda *a, **k: None)

@@ -194,8 +194,8 @@ Then, in another terminal: `.venv/bin/python agent.py --local --voice`. llama.cp
 - With a model on OpenRouter, each step sends what you said, your last few commands and the
   names of what is on screen and of what you taught it, plus a screenshot when a step needs one.
   While it listens, this also goes for talk nearby that isn't meant for it.
-- While it works on a goal, the language model gets the words of the page or window in front, or a
-  screenshot where they say too little, only at hosts that store nothing.
+- While it works on a goal, both models get the words of the page or document in front, also what is
+  out of view, and screenshots. The language model runs only at hosts that store nothing.
   [What is sent](docs/how-it-works.md#privacy)
 - Screenshots and decisions are logged in `logs/` on the Mac; `AGENT_LOG=0` turns this off. The app
   keeps no log unless you switch it on.

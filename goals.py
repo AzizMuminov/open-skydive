@@ -100,9 +100,7 @@ LONGEST = 10.0       # and after so long without any change the language model h
 GLIDES = 0.25        # s: a page that was scrolled comes to rest
 VIEWS = 3            # so many views of a list are read where a page keeps words back that only the eye sees
 SCROLL = 0.8         # so much of what scrolls goes by with one scroll
-MOST_JOBS = 20       # then it stops and waits for "go on"
-MOST_PARTS = 12      # that each need a result of their own, in one goal
-MOST_AT_ONCE = 12    # jobs in one answer
+MOST_ANSWERS = 20    # of the language model, each with as many jobs as it likes: then it stops and waits for "go on"
 COMES_S = 3.0        # so long a page that came just now may take until the language model hears of it
 LOADING_S = 2.0      # a page that is still loading gets this long until the next look at it, and after LONGEST
 #                      the language model has to go on with what is there
@@ -225,7 +223,7 @@ soon as you know them, `site` only for a website. Later each one that is over, w
 {"part": "Ticketmaster", "result": "48 euros with all fees, balcony, 3 May, the cheapest of 214", "good": \
 true}, or, when it leads nowhere, the reason in a few words that are true another day, too: {"part": \
 "StubHub", "result": "asks for a proof that one is no robot", "good": false}. And any new one
-- jobs: the next jobs, in order, at most 12. Say as many as you can: a row of jobs is done much faster \
+- jobs: the next jobs, in order. Say as many as you can: a row of jobs is done much faster \
 than one at a time. For the birth dates of three painters the row is: open the page about the first \
 one (`read`), and so on to the third. When you know what to write, it is: open a new TextEdit document, \
 type the text into it. For a folder with many kinds of files it is one job for each kind. Leave out only \
@@ -343,7 +341,7 @@ class Job:
 
     def __str__(self) -> str:
         went = {True: "done", False: "got stuck", None: "not over yet"}[self.worked]
-        return f"{self.n}. «{self.command}»: {went}" + (f". What was done: {self.did}" if self.did else "")
+        return f"{self.n}. «{self.raw if self.call else self.command}»: {went}" + (f". What was done: {self.did}" if self.did else "")
 
 
 @dataclass
@@ -398,6 +396,8 @@ class Goal:
     heard: list[str] = field(default_factory=list)      # said by the user, not looked at yet
     told: tuple = (0, 0, 0)                     # so many of the news, pages and words went along
     did: list[str] = field(default_factory=list)        # what was done for the job under way
+    has_read: dict[str, str] = field(default_factory=dict)  # the page that a job has read, and the job that
+    same_again: str = ""                                    # has just read the very same one once more
     passed: list[str] = field(default_factory=list)     # and the screens passed while scrolling for it
     working: bool = False                       # else it waits for the user: for a yes,
     ask: str = ""                               # for an answer to this question,
@@ -405,7 +405,7 @@ class Goal:
     app: str = ""                               # the app it was in when something else came up
     resting: bool = False                       # or, stopped, for "go on"
     since: float = field(default_factory=time.time)     # when it began to wait
-    turns: int = 0                              # jobs since the user last said something to it
+    turns: int = 0                              # answers of the language model since the user last said something
     answers: int = 0                            # how often the language model has answered
     done: Turn | None = None                    # its word that the goal is reached, until that is seen
     unmet: list[str] = field(default_factory=list)      # what that check found not to be true
@@ -452,7 +452,7 @@ class Goal:
         """How a job went (`did`: its steps). Of one that got stuck the language model hears the last
         steps and what came of them; of a command on files or in an app, what was done."""
         job.worked = worked
-        if not worked:
+        if not worked or job.command == self.same_again:
             self.ways.take(self.stands(job), job.command)
         job.did = "" if worked and not job.until else "; ".join(self.did[-STUCK_TOLD:]) or "nothing"
         self.news += self.passed
@@ -466,7 +466,7 @@ class Goal:
                 old.result, old.good = p.result, p.good
             elif old:
                 old.site = old.site or p.site
-            elif len(self.parts) < MOST_PARTS:
+            else:
                 self.parts.append(p)
 
     def part(self, named: Part) -> Part | None:
@@ -498,13 +498,38 @@ class Goal:
                         rf"|(?<=\bin ){name}\b|(?<=\bfrom ){name}\b")
         return [it.sub("this window", w) for w in words if not opens.match(w)]
 
-    def saw(self, words: str, picture: decide.Image | None) -> None:
-        """The screen as a job left it, for the language model: it wanted to read this one."""
+    def saw(self, words: str, picture: decide.Image | None, by: str = "") -> None:
+        """The screen as a job left it, for the language model: it wanted to read this one. by: the job that read it, if a
+        recipe did. When it brings the very same words as the last time, it leads nowhere new, and isn't begun once more until
+        something else has worked there (over)."""
         self.pages.append((words, picture))
+        page = words.split("says, from the top", 1)[-1]  # (not the tabs: there are more of them each time)
+        self.same_again = by if by and self.has_read.get(by) == page else ""
+        if self.same_again:
+            self.news.append(f"«{by}» brought the very same words as before: what isn't there doesn't come by looking again.")
+        self.has_read[by] = page
 
-    def message(self, screen: str, picture: decide.Image | None) -> list[dict]:
+    @staticmethod
+    def after(job: Job) -> str:
+        """What the screen is called that a job has left to be read,"""
+        return f"The screen after job {job.n}"
+
+    def has_seen(self, job: Job) -> bool:
+        """and whether it is among those that the language model gets already."""
+        return any(words.startswith(self.after(job) + ":") for words, _ in self.pages)
+
+    def message(self, screen: str, picture: decide.Image | None, after: int | None = None) -> list[dict]:
         """All that the language model is told: the goal, what is known, how things went and the
-        screen now. Always the state as it is, not a conversation."""
+        screen now. Always the state as it is, not a conversation. after: the number of the job that left
+        this screen, if it was there to read it: like all pages that were read, it stays until something
+        of it is noted (answered). So does the screen that the goal was said at (0): "this folder" means
+        what is on it."""
+        kept = f"The screen after job {after}" if after else "The screen when the goal was said"
+        if after is not None and self.pages and self.pages[-1][0].startswith(kept):  # (an earlier look at it, while it was loading)
+            self.pages.pop()
+        read = [*self.pages, (screen, picture)]
+        if after is not None:
+            self.pages.append((screen.replace("The screen now", kept, 1), picture if after else None))
         self.told = len(self.news), len(self.pages), len(self.heard)
         out = [f"The goal: «{self.said}»", time.strftime("It is %A, %-d %B %Y, %H:%M.")
                + (f" The Mac is set to: {self.place}." if self.place else "")]
@@ -528,11 +553,11 @@ class Goal:
             out.append("The tabs, from the left, and what was done there:\n" + "\n".join(self.tabs))
         out += self.results()
         if self.jobs:
-            out.append("The jobs so far:\n" + "\n".join(map(str, self.jobs[-MOST_JOBS:])))
+            out.append("The jobs so far:\n" + "\n".join(map(str, self.jobs)))
         content = piece("\n\n".join([*out, *self.news]), None)
-        for words, seen in self.pages:
+        for words, seen in read:
             content += piece(words, seen)
-        return content + piece(screen, picture)
+        return content
 
     def answer(self, heard: list[str]) -> list[str]:
         """What the user said, with the question it answers."""
@@ -550,7 +575,9 @@ class Goal:
         self.asked = turn.question if turn.status == "ask" else "" if heard else self.asked
         del self.heard[:heard]
         if turn.status != "wait":  # (else it hears all of it again, with a new look at the screen)
-            del self.news[:news], self.pages[:pages]
+            del self.news[:news]
+            if turn.found or any(p.result for p in turn.parts):  # what was read and not noted would be lost: it is told again
+                del self.pages[:pages]
         for j in self.jobs:
             j.did = "" if j.worked else j.did
         if turn.found:
@@ -610,22 +637,24 @@ class Planner:
     def __init__(self, key: str, model: str = MODEL):
         self.key, self.model = key, model
         self.last_ms = 0.0
+        self.spent, self.lock = 0.0, threading.Lock()  # US$ for the answers that came, also for those that weren't needed any more
 
     def next(self, told: list[dict], first: bool = False, knows_when: bool = False,
              may_wait: bool = True, stopped=lambda: False) -> Turn:
         """Its answer to what it is told. Asked again, from another host, when an answer can't be used:
         some hosts break the JSON. first: its first answer about a goal."""
-        body = {"model": self.model, "reasoning": {"effort": EFFORT}, "max_tokens": 8000,
+        body = {"model": self.model, "reasoning": {"effort": EFFORT}, "max_tokens": 16000,
                 "messages": [{"role": "system", "content": ROLE}, {"role": "user", "content": told}],
                 "response_format": {"type": "json_schema", "json_schema": schema(first)},
                 "usage": {"include": True}}
         bad: list[str] = []  # hosts whose answer couldn't be used
-        why, cost, begun = "no answer", 0.0, time.time()
+        why, begun = "no answer", time.time()
         for attempt in range(TRIES):
             if attempt and stopped():
                 break  # told to stop meanwhile: nothing more of the screen goes out
+            lenient = knows_when or attempt == TRIES - 1
             try:
-                d = self._soonest(body, bad)
+                d = self._soonest(body, bad, lambda d: not stopped() and read(d, lenient, may_wait)[0] is None)
             except PlannerError as e:
                 why = str(e)
                 if e.args[1:] == (False,):  # asking again won't help
@@ -633,16 +662,15 @@ class Planner:
                 time.sleep(0.5 * (attempt + 1))
                 continue
             use = d.get("usage") or {}
-            cost += float(use.get("cost") or 0.0)
-            turn, why = read(d, knows_when or attempt == TRIES - 1, may_wait)
+            turn, why = read(d, lenient, may_wait)
             if turn:
                 self.last_ms = (time.time() - begun) * 1000
+                with self.lock:
+                    cost, self.spent = self.spent, 0.0
                 turn.use = {"host": d.get("provider"), "tokens": use.get("prompt_tokens"), "cost": cost,
                             "cached": (use.get("prompt_tokens_details") or {}).get("cached_tokens"),
                             "wrote": use.get("completion_tokens")}
                 return turn
-            if d.get("provider"):
-                bad.append(str(d["provider"]).lower())
         raise PlannerError(why)
 
     def write(self, task: str, told: str) -> dict:
@@ -659,10 +687,13 @@ class Planner:
                 bad.append(str(d.get("provider") or "").lower())
         raise PlannerError("the language model's answer can't be read")
 
-    def _soonest(self, body: dict, bad: list[str]) -> dict:
-        """The first answer that comes. A host that takes long isn't waited for: after SLOW_S the next
-        one is asked as well."""
-        hosts = [h for h in HOSTS if h.split("/")[0] not in bad] if self.model == OURS else []
+    def _soonest(self, body: dict, bad: list[str], useless=lambda d: False) -> dict:
+        """The first answer that comes and is of use, or else the last one. A host that takes long isn't waited for: after
+        SLOW_S the next one is asked as well. One that sends something broken isn't asked any more (bad). One that ran out of
+        room while it was still thinking is: the next time it may think less."""
+        def fit(host: str) -> bool:
+            return host.split("/")[0] not in bad
+        hosts, last = list(filter(fit, HOSTS)) if self.model == OURS else [], None
         came: queue.SimpleQueue = queue.SimpleQueue()
 
         def ask(host: str) -> None:
@@ -670,7 +701,10 @@ class Planner:
                      **({"max_price": MOST_PAID} if self.model == OURS else {}),
                      **({"ignore": bad} if bad else {})}
             try:
-                came.put(self._post({**body, "provider": where}))
+                d = self._post({**body, "provider": where})
+                with self.lock:
+                    self.spent += float((d.get("usage") or {}).get("cost") or 0.0)
+                came.put(d)
             except PlannerError as e:
                 came.put(e)
         todo, out, end = hosts or [""], 0, time.time() + TIMEOUT_S
@@ -687,10 +721,18 @@ class Planner:
                 continue
             out -= 1
             if isinstance(got, dict):
-                return got
+                if not useless(got):
+                    return got
+                last = got
+                if (got.get("choices") or [{}])[0].get("finish_reason") != "length" and got.get("provider"):
+                    bad.append(str(got["provider"]).lower())
+                    todo = list(filter(fit, todo))
+                continue
             why = got
             if why.args[1:] == (False,):
                 break
+        if last is not None:
+            return last
         raise why
 
     def _post(self, body: dict) -> dict:
@@ -723,7 +765,7 @@ def read(d: dict, knows_when: bool = False, may_wait: bool = True) -> tuple[Turn
                     bool(x.get("read")), str(x.get("until") or "").strip(), str(x.get("text") or ""),
                     int(x.get("instead_of") or 0), raw=str(x.get("job") or "").strip())
                 for x in a.get("jobs") or []]
-        turn = Turn(str(a["status"]), [j for j in jobs if j.command][:MOST_AT_ONCE],
+        turn = Turn(str(a["status"]), [j for j in jobs if j.command],
                     true_when=[str(x).strip() for x in a.get("true_when") or [] if str(x).strip()][:4],
                     keep=[int(n) for n in a.get("keep") or []],
                     first=QUOTES.sub("", str(a.get("first") or "")).strip(),

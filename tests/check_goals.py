@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FOLDER = tempfile.mkdtemp(prefix="goals-")
@@ -31,6 +32,7 @@ sys.path[:0] = [os.path.dirname(HERE), HERE]
 import agent  # noqa: E402
 import goals  # noqa: E402
 import recipes  # noqa: E402
+import mac_actions  # noqa: E402
 from mac_actions import Element, Shot, TextLine  # noqa: E402
 
 TIDY = "my desktop is a mess, sort it out"
@@ -267,6 +269,26 @@ def another_day() -> None:
          BILLS + " in this window"], ["this window shows only folders"]))
 
 
+def last_words() -> None:
+    """At the end the arrow and its words don't lie on what was just written."""
+    note, screen = (18, 44, 696, 841), (1470, 956)
+    for what, window, at, want in (
+            ("on the note: to its right", note, (284, 285), (720, 285)),
+            ("beside it already", note, (735, 540), (735, 540)),
+            ("its words would lie on it: to the left", (760, 44, 1440, 841), (560, 300), (248, 300)),
+            ("no room on any side: in its lower corner", (0, 33, 1470, 956), (500, 500), (20, 766)),
+            ("only below", (0, 33, 1470, 700), (500, 500), (500, 720))):
+        same(what, mac_actions.beside(window, at, screen), want)
+    import overlay
+    arrow, shown = overlay.Pointer.alloc().init(), []
+    arrow.window = SimpleNamespace(orderFrontRegardless=lambda: None)
+    arrow.bubble = SimpleNamespace(show=lambda text, near, height, secs, off: shown.append(tuple(near)))
+    arrow.move, arrow.timer, arrow.pos, arrow.drawn, arrow.off, arrow._height = None, "made up", (500, 500), None, None, lambda: 956
+    for msg in ({"say": "On it"}, {"to": [20, 766]}, {"say": "Done"}):
+        arrow.command(msg)
+    same("the words stand where the arrow is going, not where it still is", shown, [(500, 500), (20, 766)])
+
+
 def told_in_words() -> None:
     """The screen in words, without the names of files that the text recognition misread."""
     def line(text: str, x: float, y: float) -> TextLine:
@@ -313,6 +335,13 @@ def rows() -> None:
     has("it reads the screens it asked for", b.planner.told[1], "The screen after job 2: Finder",
         "The screen after job 3: Finder", "The screen now: Finder")
     same("and no others", ("after job 1" in b.planner.told[1], b.planner.pictures), (False, [1, 3]))
+    letters = [goals.Job("open the letter", read=True), goals.Job("open the bill", read=True)]
+    for note, again in (("", True), ("The bill is 40 euros", False)):
+        b = brain({TIDY: GOAL}, goals.Turn("next", [replace(j) for j in letters], true_when=list(WHEN)), goals.Turn(
+            "next", [goals.Job("open the calendar")], last="yes", found=note), goals.Turn(**{**DONE, "keep": []}))
+        hear(b, TIDY)
+        same("what it read and noted nothing of is told again, also the last page" if again else "once it is noted, it isn't", [
+            f"The screen after job {n}: Finder" in b.planner.told[2] for n in (1, 2)], [again] * 2)
 
     other = "put the mp3 files into a folder called Music"
     b = brain({TIDY: GOAL}, row(songs, bills), job(other, last="no", instead_of=2, then=[bills]),
@@ -356,7 +385,7 @@ def rows() -> None:
         b = brain(says, row(trash, bills), *[job(BILLS)] * (answers - 2), goals.Turn(**{**DONE, "keep": []}),
                   works=lambda c: "yes?" if c == trash.command else True)
         hear(b, TIDY)
-        has("a row waits for a yes, too", b.mac.said[-1], f"{trash.command}? Next: move 9 files to the Trash")
+        has("a row waits for a yes, too", b.mac.said[-1], f"{trash.command[0].upper()}{trash.command[1:]}? Next: move 9 files to the Trash")
         hear(b, said)
         same(f"after «{said}»", (b.did, len(b.planner.told), b.goal),
              ([SHOTS, trash.command, *did], answers, None))
@@ -404,8 +433,8 @@ def parts() -> None:
     has("where the Mac is", told[0], "The Mac is set to: United States, USD.")
     same("they differ another day: no recipe", b.book.recipes, [])
     g = goals.Goal(said)
-    g.take_in([part(f"receipt {n}") for n in range(goals.MOST_PARTS + 3)])
-    same("not too many parts", len(g.parts), goals.MOST_PARTS)
+    g.take_in([part(f"receipt {n}") for n in range(30)])
+    same("each part of it is kept", {p.name for p in g.parts} >= {f"receipt {n}" for n in range(30)}, True)
 
 
 def knows() -> None:
@@ -533,7 +562,7 @@ def needs_a_yes() -> None:
         b = brain(says, job(trash, **FIRST), job(SHOTS, last="no"), goals.Turn(**{**DONE, "keep": []}),
                   works=lambda c: "yes?" if c == trash else True)
         hear(b, TIDY)
-        has("asks for a yes", b.mac.said[-1], f"{trash}? Next: move 9 files to the Trash. Yes or no?")
+        has("asks for a yes", b.mac.said[-1], f"{trash[0].upper()}{trash[1:]}? Next: move 9 files to the Trash. Yes or no?")
         return b
     b = start()
     b.pending.since -= 60  # its question stays on the screen: it waits longer than a command
@@ -581,9 +610,22 @@ def stops() -> None:
     hear(b, TIDY)
     same("Ctrl-C stops the goal, not the agent", (b.did, b.goal.resting), ([SHOTS], True))
 
-    b = brain(says, *[job(f"job {n}", **FIRST) for n in range(goals.MOST_JOBS + 5)])
+    b = brain(says, *[job(f"job {n}", **FIRST) for n in range(goals.MOST_ANSWERS + 5)])
     hear(b, TIDY)
-    same("a limit", (len(b.did), b.goal.resting), (goals.MOST_JOBS, True))
+    same("it doesn't go on asking for ever", (len(b.did), b.goal.resting), (goals.MOST_ANSWERS, True))
+
+
+def called_like_a_recipe() -> None:
+    b = brain({TIDY: GOAL}, job("sort_files_placeholder", raw="sort_files_placeholder", then=[goals.Job(BILLS, raw=BILLS)], **FIRST),
+              goals.Turn(**DONE))
+    hear(b, TIDY)
+    same("a job that only has a recipe's name isn't done", b.did, [BILLS])
+    has("and the language model hears of it", b.planner.told[1], "no such recipe: sort_files_placeholder")
+    b = brain({TIDY: GOAL}, job("sort_files_placeholder", raw="sort_files_placeholder", **FIRST), job(BILLS, raw=BILLS), goals.Turn(**DONE))
+    hear(b, TIDY)
+    same("nothing else in the answer: it is asked again", (b.did, len(b.planner.told)), ([BILLS], 3))
+    done = goals.Job("search a.com for kettles", n=3, raw="search_site(at='a.com', what='kettles')", worked=True, call=object())
+    has("a job by a recipe is told as it was called", str(done), "3. «search_site(at='a.com', what='kettles')»: done")
 
 
 def not_there_yet() -> None:
@@ -741,7 +783,7 @@ def answers() -> None:
     same("jobs come without quotation marks", read(jobs=[one, {
         "job": "Rename «b.txt» to \u201cNotes\u201d", "until": "There is a file «Notes»", "instead_of": 2}]).jobs,
          [goals.Job(SHOTS), goals.Job("Rename b.txt to Notes", until="There is a file «Notes»", instead_of=2)])
-    same("not too many of them", len(read(jobs=[one] * 20).jobs), goals.MOST_AT_ONCE)
+    same("as many as it says", len(read(jobs=[one] * 40).jobs), 40)
     for form in [f for first in (True, False) for f in goals.schema(first)["schema"]["anyOf"]]:
         inside = form["properties"].get("jobs", {}).get("items", {"properties": {}})
         same("each part of an answer is explained",
@@ -790,6 +832,19 @@ def answers() -> None:
     except goals.PlannerError:
         bodies.append("given up")
     same("nothing goes out after a stop", bodies[1:], ["given up"])
+
+    class Thinks(goals.Planner):
+        """It thinks about something new until there is no room for an answer. Another host is at the same question."""
+        def _post(self, body):
+            bodies.append(body["provider"])
+            time.sleep(0.1 if len(bodies) == 1 else 0.2)
+            return {**paid, "provider": "Fireworks", "choices": [{"message": {"content": ""}, "finish_reason": "length"}]} if len(bodies) == 1 else paid
+    bodies.clear()
+    slow, goals.SLOW_S = goals.SLOW_S, 0.05
+    turn = Thinks("").next(told, True)
+    goals.SLOW_S = slow
+    same("an answer that was cut off is no answer: the next one that comes is taken, and its host may be asked again", (
+        turn.jobs[0].command, len(bodies), [x.get("ignore") for x in bodies]), (SHOTS, 2, [None, None]))
 
     class Slow(goals.Planner):
         """The first host takes long."""
@@ -900,8 +955,8 @@ def for_real(words: list[str]) -> int:
 def main() -> int:
     if "--jev" in sys.argv:
         return for_real([a for a in sys.argv[1:] if not a.startswith("-")])
-    checks = [reached_then_known, another_day, told_in_words, rows, parts, knows, by_hand, split_up, asks, needs_a_yes, stops,
-              not_there_yet, still_loading, no_answer, commands_stay_commands, dates, writes, answers]
+    checks = [reached_then_known, another_day, last_words, told_in_words, rows, parts, knows, by_hand, split_up, asks, needs_a_yes, stops,
+              called_like_a_recipe, not_there_yet, still_loading, no_answer, commands_stay_commands, dates, writes, answers]
     try:
         for check in checks:
             before = len(wrong)

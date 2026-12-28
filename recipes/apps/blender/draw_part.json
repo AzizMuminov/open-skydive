@@ -1,0 +1,16 @@
+{"at": "Blender",
+ "says": "draw the {part} from the side",
+ "for": "draws one part of a 3D model from the side and gives it its width. The mirror makes the same on the other side. The model was started with start_model before",
+ "blanks": {"part": "its name", "outline": "its corner points in order around it: how far back and how high, like '20 45, 31.5 47, 35 40'",
+            "from": "where it begins, from the middle to the side, like 0", "deep": "how far it reaches from there, like 6", "edge": "and its bevelled edge beyond that, like 3"},
+ "must": ["outline", "from", "deep", "edge"],
+ "words": {"from": {"times": 0.15}, "deep": {"times": 0.15}, "edge": {"times": 0.15}},
+ "options": {
+   "back":  {"when": "the drawing is closed («Object Mode»): opens it again, which has to be done before anything else", "needs": "«Object Mode», no «Front», no «User Perspective (Local)»",
+             "do": ["click «View» in «Object Mode»", "pick «Area» (entry)", "pick «Toggle Quad View» (entry)", "point at «Right»", "press tab"], "then": "«Edit Mode»"},
+   "back_2": {"when": "comes first, as the drawing is closed («Object Mode», «User Perspective (Local)»): the way back to it", "needs": "«Object Mode», «User Perspective (Local)»",
+             "do": ["click «View» in «Object Mode»", "pick «Local View» (entry)", "pick «Toggle Local View» (entry)",
+                    "click «View» in «Object Mode»", "pick «Area» (entry)", "pick «Toggle Quad View» (entry)", "point at «Right»", "press tab"], "then": "«Edit Mode»"},
+   "free":  {"when": "the part before is still selected («Select Linked All»): it would be drawn on", "needs": "«Edit Mode», «Select Linked All»", "do": ["press alt+a"]},
+   "draw":  {"when": "the {part} isn't drawn yet", "needs": "«Edit Mode», no «Select Linked All»",
+             "do": ["draw {outline} in «Right» (176 wide) with ctrl+right click", "press ctrl+l f g x {from} return e x {deep} return i {edge} return g x {edge} return ctrl+l alt+a alt+a"], "ends": true}}}

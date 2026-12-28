@@ -1,0 +1,12 @@
+{"says": "find the page about '{what}' at {at}",
+ "for": "looks something up on one site: searches it with its own search field, opens the result that fits best and gives you all the words of that page. For a rule, a fact or an article",
+ "blanks": {"what": "as few words as a person would type there"},
+ "context": ["Adverts stand above the results and are none of them."],
+ "look_for": {
+   "there": {"ask": "Has a result been opened, and is its page there now, with something to read on it? The page that a step of the job has led to is one, whatever it is. No for the home page of {at} and for a list of search results."}},
+ "options": {
+   "open":   {"when": "another page is in front", "do": ["open {at}"]},
+   "show":   {"when": "no field to search in shows, but a button for it", "do": ["click «Search|Open search» (button)"]},
+   "search": {"when": "it hasn't been searched for these words yet", "do": ["type {what} into «Search|*search*» (text field)", "press return"]},
+   "pick":   {"when": "the results of this search show: opens the one that fits {what} best", "do": ["click «*» (link)"], "then": "a page"},
+   "read":   {"when": "the page of that result is there", "needs": "there", "else": "wait", "do": ["read"], "ends": true}}}

@@ -1,0 +1,7 @@
+{"says": "find the way from {from} to {to} on the map",
+ "for": "shows how one gets from one place to another, and gives you how long that takes by car, by train and on foot",
+ "blanks": {"from": "a place, an address or a city", "to": "a place, an address or a city"},
+ "look_for": {
+   "there": {"ask": "Do ways from {from} to {to} show, each with how long it takes?"}},
+ "options": {
+   "read": {"when": "the ways from {from} to {to} show with their times", "needs": "there", "else": "wait", "do": ["read"], "ends": true}}}

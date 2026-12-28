@@ -69,6 +69,7 @@ import atomizer
 import book
 import clock
 import decide
+import drawn
 import eyes
 import goals
 import link
@@ -193,9 +194,12 @@ MENUS_S = 90.0        # s: a small step goes by menus read this long ago; to rea
 SHORT, ROOMY = 30, (0.12, 0.09)  # a name of so few letters doesn't need a box of this width and height
 NUMBER = re.compile(r"[$€£¥]\d[\d.,]*\+?|\d[\d.,:/+–-]*\d(?:am|pm|h|m|k|%|€)?", re.I)  # a price, a day, a time (and_seen)
 LEGIBLE = 0.5         # words in a picture that are read less surely than this are none: a logo, small print
+BESIDE = 0.03         # of the screen: words no further apart than this belong together
+SEVERAL = 3           # of a kind, one below the other, are a list
 UNREADABLE = 4        # so many times it looks again when an app tells nothing of itself
 NETWORK_S = 20.0      # s: so long a goal tries again when the network fails; a command says so at once
 LOOK_S = 2.0          # s: a look for a small step or a recipe may take so long; most take 0.1
+TITLE = 0.045         # of the screen's height: so much of a window can be its title bar
 ON_SCREEN_ALL = 250   # ... for a small step of a goal: a calendar has 230 things
 ON_SCREEN_LIMIT = 150  # names of things on screen sent when the picture isn't
 # The details of an action Jev leaned to without the picture (which key, menu command, app,
@@ -675,14 +679,39 @@ def phrases(text: str, limit: int = 240) -> list[str]:
 
 
 def keeps_back(T: list[eyes.Thing]) -> bool:
-    """Whether a page tells less of something that one compares, such as prices, than there is to see on it. An advert with
-    a price in its picture, on a page that tells the prices of its offers, isn't that."""
-    def numbers(some) -> Counter:
-        words = " ".join(f"{t.full or t.name} {t.holds} {t.beside}" for t in some).split()
-        return Counter("price" if re.search(r"[$€£¥]", w) else "number" for w in (w.strip("()[]|·•,;") for w in words) if NUMBER.fullmatch(w))
+    """Whether a page tells less of something that one compares, such as prices, than there is to see on it. They are compared
+    where they stand, in one column: the prices of a filter beside a list say nothing about those in the list. What stands far
+    from all that the page tells is no part of a list, such as the signs on a map, and an advert with a price in its
+    picture, on a page that tells the prices of its offers, isn't one either. But one price is enough if the words beside it
+    are told without it. An offer can also be told as one link with a name: several of a kind, one below the other, are a
+    list, and a column of prices beside it belongs to it."""
+    def numbers(some) -> list[tuple[str, eyes.Thing]]:
+        return [("price" if re.search(r"[$€£¥]", w) else "number", t) for t in some for w in (
+            w.strip("()[]|·•,;") for w in f"{t.full or t.name} {t.holds} {t.beside}".split()) if NUMBER.fullmatch(w)]
+
+    def apart(a: tuple, b: tuple, way: int) -> float:
+        return max(a[way] - b[way + 2], b[way] - a[way + 2], 0.0)
     here = [t for t in T if not t.own and not t.far]
-    told, seen = numbers(t for t in here if not t.drawn), numbers(t for t in here if t.drawn)
-    return any(n > told[kind] for kind, n in seen.items())
+    names, pictured = [t for t in here if not t.drawn], numbers(t for t in here if t.drawn)
+    rows = [t.box for t in names if sum(x.kind == t.kind and abs(x.box[0] - t.box[0]) < BESIDE for x in names) >= SEVERAL]
+    words = [t.box for t in names if t.kind in eyes.WORDS] + rows
+
+    def in_row(t: eyes.Thing) -> bool:
+        return any(not apart(t.box, row, 1) for row in rows)
+
+    def listed(t: eyes.Thing) -> bool:
+        return any(apart(t.box, w, 0) < BESIDE and apart(t.box, w, 1) < BESIDE for w in words) or in_row(t) and sum(
+            in_row(x) and min(abs(x.box[0] - t.box[0]), abs(x.box[2] - t.box[2])) < BESIDE / 2 for _, x in pictured) >= SEVERAL
+    told, seen = numbers(names), [(kind, t) for kind, t in pictured if listed(t)]
+
+    def column(some: list, kind: str, t: eyes.Thing) -> int:
+        return sum(k == kind and not apart(x.box, t.box, 0) for k, x in some)
+
+    def without(t: eyes.Thing) -> bool:  # "Per night $89" on the screen, and only "Per night" is told there
+        said = " ".join(x.name.lower() for x in here if not x.drawn and not apart(x.box, t.box, 0) and not apart(x.box, t.box, 1))
+        return any(w in said for w in re.findall(r"[^\W\d_]{3,}", t.name.lower()))
+    return any(n > sum(k == kind for k, _ in told) for kind, n in Counter(k for k, _ in seen).items()) or any(
+        column(seen, kind, t) > max(1, column(told, kind, t)) or kind == "price" and without(t) for kind, t in seen)
 
 
 def page_or_app(shot: mac_actions.Shot) -> str:
@@ -1824,7 +1853,8 @@ def screen_now(shot: mac_actions.Shot) -> dict:
     now = {"app_in_front": shot.app, "keyboard_focus": shot.focus,
            **{k: c.get(k) for k in ("window_title", "selected_text", "dialog")},
            "tabs_from_the_left": tabs[:20], "things_on_screen": list(targets(shot))[:140],
-           "text_on_screen": [t.text for t in shot.lines][:80]}
+           "text_on_screen": [t.text for t in shot.lines][:80],  # (of a document the names tell only its first and last
+           "what_the_document_says": max((t.text for t in shot.things), key=len, default="")[:goals.PAGE]}  # words)
     return {k: v for k, v in now.items() if v}
 
 
@@ -2524,6 +2554,7 @@ class Brain:
         self.pending: Pending | None = None   # a risky step waiting for "yes"
         self.pointer_placed = False           # the last action left the pointer on something
         self._front: tuple | None = None      # the app in front at the last small step (near)
+        self.reader = drawn.Reader(lambda img: self.mac.read_text(img))  # for windows that tell nothing of themselves
         self.changes: Counter = Counter()     # what changed by itself, where, and how often (meanwhile)
         self.let_go: dict = {}                # where sliders were let go, and what they were set to then
         self._last_key = None                 # what the last step of a command did (its key)
@@ -4143,10 +4174,10 @@ class Brain:
         self.show(text, secs)
 
     def show(self, text: str, secs: float) -> None:
-        """The same, only on the screen."""
+        """The same, only on the screen. It begins with a capital, as a job in words does not."""
         say = getattr(self.mac, "say", None)
         if say:
-            say(text, secs)
+            say(text[:1].upper() + text[1:], secs)
 
     def note_done(self, command: str, ok: bool, more: bool = False) -> None:
         """A command was carried out (`more`: said on top of the one before it): kept for
@@ -4424,9 +4455,11 @@ class Brain:
         while True:
             if self._stop.is_set():
                 return self.rest(goal, self.why or "Stopped.")
-            if goal.turns >= goals.MOST_JOBS:
-                return self.rest(goal, f"That was {goal.turns} jobs, and it isn't done yet.")
             if goal.plan and goal.plan[0].call and not goal.heard:  # a recipe looks by itself
+                last = goal.jobs[-1] if goal.jobs else None
+                if self.to_read(last) and not goal.has_seen(last):  # (what the job before it was to read is still in front)
+                    shot = shot if shot is not None and shot.things else self.look_now()
+                    goal.saw(*self.told(shot, True, goal.after(last)))
                 self.by_recipe(goal, shot)
                 if self.pending:
                     return self.wants_yes(goal)
@@ -4442,8 +4475,8 @@ class Brain:
             last, first, ready = goal.jobs[-1] if goal.jobs else None, None, False
             if goal.plan and not goal.heard:  # what comes next is known
                 ready, first, shot = self.go_on(goal, shot)
-                if ready and last and last.read:
-                    goal.saw(*self.told(shot, True, f"The screen after job {last.n}"))
+                if ready and self.to_read(last):
+                    goal.saw(*self.told(shot, True, goal.after(last)))
             elif goal.done and not goal.heard and last and last.worked and self.reached(
                     goal, shot, goal.done.say) and not goal.heard:
                 self.finish(goal, goal.done)
@@ -4459,7 +4492,6 @@ class Brain:
             job = goal.begin()
             if ready:
                 self.show(job.command, 30.0)
-            goal.turns += 1
             print(f"  job {job.n}: {job.command}")
             with clock.span("job", job.command):
                 ok = self.carry_out(job, shot, first)
@@ -4480,7 +4512,6 @@ class Brain:
         that same site is left out, and the language model hears of it."""
         job = goal.begin()
         self.show(job.command, 30.0)
-        goal.turns += 1
         print(f"  job {job.n}: {job.command}")
         self._after = None
         with clock.span("job", job.command):
@@ -4490,14 +4521,12 @@ class Brain:
         if ok is None:
             print("  put aside")
             goal.jobs.pop()
-            goal.turns -= 1
             goal.plan.insert(next((i for i, j in enumerate(goal.plan) if j.call and j.call.at == job.call.at),
                                   len(goal.plan)), job)
             goal.did = []
             return
         if not ok and self._stop.is_set():  # it goes on from here, with all it knows
             goal.jobs.pop()
-            goal.turns -= 1
             goal.plan.insert(0, job)
             goal.did = []
             return
@@ -4591,6 +4620,12 @@ class Brain:
         self.with_picture(shot)
         return in_words(shot, when, T), Image(*shot.crop(0, 0, 1, 1, goals.PICTURE_PX))
 
+    @staticmethod
+    def to_read(job: goals.Job | None) -> bool:
+        """The language model wants all the words of the screen as this job left it. A recipe that ends with reading has given
+        them to it already."""
+        return bool(job and job.read and not (job.call and atomizer.reads(job.call.recipe)))
+
     def at_rest(self, shot: mac_actions.Shot) -> mac_actions.Shot:
         """A page that came just now, once it is there: a look takes a tenth of a second, an answer of the language model
         that it has to wait for the page a second and more."""
@@ -4600,7 +4635,7 @@ class Brain:
                and time.time() - self.page_since[1] < goals.COMES_S):
             settle(goals.MOMENT, "a page on its way")
             last, shot = shot, self.near()
-            if shot.page == last.page and not eyes.loading(shot.things) and shows(last) and (
+            if shot.page == last.page and not eyes.loading(shot.things) and shows(last) and not self.atomizer.tabs.stale and (
                     abs(shows(shot) - shows(last)) <= 0.05 * shows(last)):
                 break
         return shot
@@ -4622,7 +4657,8 @@ class Brain:
         shot = self.at_rest(shot)
         while not self._stop.is_set():
             may_wait = waited < goals.LONGEST
-            told = goal.message(*self.told(shot, bool(goal.jobs and goal.jobs[-1].read)))
+            last = goal.jobs[-1] if goal.jobs else None
+            told = goal.message(*self.told(shot, self.to_read(last)), after=last.n if self.to_read(last) else None if last else 0)
             asks = re.sub(r"\d\d:\d\d\.", "", "".join(p.get("text", "picture") for p in told))
             if not goal.ways.open("asks", (asks, waited)):  # told the very same, it would answer the same:
                 if turn and turn.status == "done":         # so its word counts, or it is at its wits' end
@@ -4630,8 +4666,12 @@ class Brain:
                 else:
                     self.rest(goal, "I can't get any further with this.")
                 return shot
+            if goal.turns >= goals.MOST_ANSWERS:
+                self.rest(goal, "That was a lot of work, and it isn't done yet.")
+                return shot
             goal.ways.take("asks", (asks, waited))
             turn = self.ask_planner(goal, told, may_wait)
+            goal.turns += 1
             if turn is None:
                 break
             goal.answered(turn)
@@ -4640,6 +4680,12 @@ class Brain:
                 job.call = self.cook.call(before.get(job.command, job.raw))
                 job.command = str(job.call) if job.call else book.in_words(job.raw) or job.command
                 job.running = job.call and under_way.get(job.command)
+            none = [j for j in turn.jobs if not j.call and book.NAME.fullmatch(j.raw)]
+            if none:  # (small steps would make something of it)
+                goal.plan = turn.jobs = [j for j in turn.jobs if j not in none]
+                goal.news.append("Left out, as there is no such recipe: " + ", ".join(j.raw for j in none) + ". Say such a job in words.")
+                if not goal.plan and turn.status == "next":
+                    continue
             self.log.save({"kind": "goal", "said": goal.said, "ms": round(self.planner.last_ms),
                            "told": "\n\n".join(p["text"] for p in told if p["type"] == "text"),
                            "answer": turn.raw, **turn.use, "decision": f"{turn.status}: " + (
@@ -4653,7 +4699,7 @@ class Brain:
             again = [j for j in goal.plan if not goal.ways.open(goal.stands(j), j.command)]
             if again:
                 goal.plan = turn.jobs = [j for j in goal.plan if j not in again]
-                goal.news.append("Not begun, as it got stuck before and nothing is different there now: "
+                goal.news.append("Not begun, as it led no further before and nothing is different there now: "
                                  + "; ".join(f"«{j.command}»" for j in again)
                                  + ". Go about it in another way, or close that part with the reason.")
                 print("  not begun again: " + "; ".join(j.command for j in again))
@@ -4918,6 +4964,8 @@ class Brain:
             T, unknown = eyes.things(nodes, page), getattr(nodes, "unknown", ())
             if unknown:
                 T += self.by_picture(shot, T, unknown)
+            elif not page and (box := self.silent(T, pid)):
+                T = self.by_eye(shot, box)
             shot.things, shot.page = [t for t in T if not t.far], eyes.address(nodes) if page else ""
             shot.beyond = [t for t in T if t.far] if beyond is None else beyond
             if shot.things:
@@ -4959,6 +5007,21 @@ class Brain:
         shot.window = (shot.context or {}).pop("window_frame", None)
         return shot
 
+    def silent(self, T: list[eyes.Thing], pid: int | None) -> tuple | None:
+        """The place of a window that tells nothing of what is in it, only its title at most: its app draws all of it by
+        itself. None: it tells something further down than its title goes, or it is still to come."""
+        box = self.mac.window_box(pid) if hasattr(self.mac, "window_box") else None
+        return box if box and not any(x.box[3] > box[1] + TITLE for x in T) else None
+
+    def by_eye(self, shot: mac_actions.Shot, box: tuple) -> list[eyes.Thing]:
+        """What is in such a window, read from its picture: words, fields with what they hold, and what has come over it
+        with the last step (drawn.py)."""
+        self.with_picture(shot)
+        with clock.span("picture", "its words"):
+            shot.letters = self.reader.read(shot.full, box)
+        shot.drawn, shot.look = (box,), self.reader.looks[0]
+        return list(shot.letters)
+
     def by_picture(self, shot: mac_actions.Shot, T: list, unknown: tuple) -> list[eyes.Thing]:
         """What stands in these parts of the window, which didn't tell in time what is in them: the words,
         read from a picture on this Mac. A person sees a page long before it has told all its names, and
@@ -4996,7 +5059,8 @@ class Brain:
             if x.sure < LEGIBLE or not _inside(area, *x.center):
                 continue
             told = " ".join(f"{t.full or t.name} {t.holds} {t.beside}" for t in near if not away(box, t)).lower()
-            if any(NUMBER.fullmatch(w) and w.lower() not in told for w in (w.strip("()[]|·•,;") for w in x.text.split())):
+            if any(NUMBER.fullmatch(w) and w.lower().strip("$€£¥") not in told for w in (  # ("$545" is "545 US dollars")
+                    w.strip("()[]|·•,;") for w in x.text.split())):
                 by = min(near, key=lambda t: (away(box, t), _area(t.box)))
                 at = next(n for n, t in enumerate(out) if t is by)
                 out.insert(at + (by.box[1] < box[3]), eyes.Thing(
@@ -5317,6 +5381,9 @@ class Brain:
             self.book.count(goal.recipe, True)
         elif turn.keep:
             kept = self.keep(goal, turn)
+        aside = getattr(self.mac, "aside", None)
+        if aside:
+            aside()
         self.tell(words + (" I'll know how next time." if kept else ""), 30.0 if goal.parts else 12.0)
         if kept:
             print(f"  learned: {kept.title}")
@@ -5928,6 +5995,7 @@ class Brain:
             self.stepped = (f"{key[0] if isinstance(key, tuple) else key} "
                             f"{to[0] if isinstance(to, tuple) else to}"[:120], time.time())
         self.acted = self.acted or time.time()
+        self.reader.step()
         with clock.span("act", str(key[0] if isinstance(key, tuple) else key)):
             try:
                 result = do()

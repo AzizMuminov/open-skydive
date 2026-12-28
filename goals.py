@@ -61,6 +61,7 @@ URL = "https://openrouter.ai/api/v1/chat/completions"
 OURS = "deepseek/deepseek-v4.1-flash-1214"
 MODEL = os.environ.get("GOAL_MODEL") or OURS
 EFFORT = "low"       # its thinking before an answer
+MOST_WRITTEN = 32000  # tokens of an answer with its thinking, mostly under 1,000. A new design takes 6,000 to 17,000: cut off, it starts anew
 KEEP_NOTHING = {"zdr": True, "data_collection": "deny"}  # only hosts that keep nothing they are sent
 HOSTS = ("fireworks/ultrafast", "friendli", "fireworks/ultrafast")  # for OURS, in this order. Not each host runs it
 #                      as well: with the same questions, modal, digitalocean and baseten often said nothing but
@@ -78,6 +79,8 @@ ONE_ACTION = 0.8     # ... unless the model is this sure that it takes one actio
 ALONE = 0.6          # this likely a goal: whatever else it says of the words ("this disk is always
 #                      full" asks for nothing, "find me a cheap flight" could be one search)
 REPLY = 0.5          # this sure that words said while a goal waits are for it
+NEEDED = 0.5         # "none of them" is less likely than this: a job is begun while the plan is still being made. In 40 goals
+#                      it was 0.8 and more where nothing was to be begun
 TRUE = 0.5           # a statement about the screen is true at or above this
 OTHER = 0.5          # the screen shows something else than the last sentence says at or above this
 OTHERWISE = ("The person is about to hear this: «{}». The screen shows otherwise for the thing it is "
@@ -373,6 +376,14 @@ class Turn:
 
 
 @dataclass
+class Ahead:
+    """What was begun for a goal while its plan was being made (agent.Brain.get_ready)."""
+    run: object               # how far that job is, for when its turn comes (atomizer.Running),
+    app: str = ""             # and what was in front before: the app,
+    tab: object = None        # and in a browser its tab (atomizer.Tab)
+
+
+@dataclass
 class Goal:
     """A goal under way, or waiting for the user: all that is known of it."""
     said: str                                   # in the user's words
@@ -384,6 +395,9 @@ class Goal:
     kind: str = ""                              # the memory's folder for the sites it needs, and
     known: list[str] = field(default_factory=list)      # what is known of them (notes.py),
     calls: list[str] = field(default_factory=list)      # the recipes that can be called for it (book.py),
+    folders: list[str] = field(default_factory=list)    # from these folders,
+    ahead: Ahead | None = None                          # and what was begun while its plan was being made
+    under_way: dict[str, object] = field(default_factory=dict)  # jobs that were stopped, by their words, and how far each is
     tabs: list[str] = field(default_factory=list)       # and which site is in which tab
     added: list[str] = field(default_factory=list)      # what the user said besides, in their words
     how_path: str = ""                          # its note about such work, and what that says
@@ -643,7 +657,7 @@ class Planner:
              may_wait: bool = True, stopped=lambda: False) -> Turn:
         """Its answer to what it is told. Asked again, from another host, when an answer can't be used:
         some hosts break the JSON. first: its first answer about a goal."""
-        body = {"model": self.model, "reasoning": {"effort": EFFORT}, "max_tokens": 16000,
+        body = {"model": self.model, "reasoning": {"effort": EFFORT}, "max_tokens": MOST_WRITTEN,
                 "messages": [{"role": "system", "content": ROLE}, {"role": "user", "content": told}],
                 "response_format": {"type": "json_schema", "json_schema": schema(first)},
                 "usage": {"include": True}}
@@ -796,6 +810,18 @@ def is_goal(a: dict, has_command: float, enough: float) -> bool:
     one = ((a.get("steps_needed") or {}).get("probabilities") or {}).get("1") or 0.0
     return sure >= SURE and sure > (p.get("nothing") or 0.0) and (
         sure >= ALONE or one < ONE_ACTION and has_command >= enough)
+
+
+def beginning(jev, goal: Goal, can: dict[str, str], state: dict) -> str:
+    """What the goal needs and can be begun while its plan is still being made: one of these jobs, or "". Several can be
+    right, such as a search on each of three sites: they count together against none, and the likeliest is taken."""
+    a = jev.ask({"the_goal": "; ".join([goal.line, *goal.heard]), **state}, {"begin": {"type": "choice", "criteria": {**can, "none": (
+        "none of them surely. The goal is about what is on the screen already or about something else, or something has to be found out first")},
+        "instructions": "Someone works on `the_goal` on a Mac. The plan with all details comes in a moment. Which of these is surely a part "
+                        "of it, so that it can be begun right now?"}})
+    p = {k: v or 0.0 for k, v in ((a.get("begin") or {}).get("probabilities") or {}).items()}
+    best = max(can, key=lambda k: p.get(k, 0.0), default="")
+    return best if best and p.get("none", 1.0) < NEEDED else ""
 
 
 def unmet(jev, goal: Goal, state: dict, images: dict | None, say: str = ""

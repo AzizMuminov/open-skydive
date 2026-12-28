@@ -2,7 +2,7 @@
  "says": "draw on in the colour {colour}",
  "for": "another colour for the parts of a 3D model that are drawn after this",
  "context": ["A new part gets the colour that was taken last once the drawing is left and begun again: that is what the two tabs are for."],
- "blanks": {"colour": "like #1e1e1e"},
+ "blanks": {"colour": "the next one, as #rrggbb"},
  "options": {
    "back":  {"when": "the drawing is closed («Object Mode»): opens it again, which has to be done before anything else", "needs": "«Object Mode», no «Front», no «User Perspective (Local)»",
              "do": ["click «View» in «Object Mode»", "pick «Area» (entry)", "pick «Toggle Quad View» (entry)", "point at «Right»", "press tab"], "then": "«Edit Mode»"},

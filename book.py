@@ -169,11 +169,16 @@ class Call:
             return re.sub(r"[^\w\s]+", "*", name) or m[0]
         return self.fill(re.sub(r"«[^»]*»", lambda m: BLANK.sub(loose, m[0]), text))
 
+    @property
+    def whole(self) -> bool:
+        """It has all the details that it can't be done without. Else it is only begun (Brain.get_ready)."""
+        return self.known(re.sub(r"\[[^\[\]]*\]|\{at\}", "", self.recipe.says)) and all(map(self.details.get, self.recipe.must))
+
     def __str__(self) -> str:
         """The job in words."""
         said = self.recipe.says or self.recipe.name.replace("_", " ")
         at = f" {place(self.at)}" if self.at and "{at}" not in said else ""
-        return " ".join(self.fill(said, words=False).split()) + at
+        return BLANK.sub("...", " ".join(self.fill(said, words=False).split())) + at
 
 
 def day_of(value: str) -> datetime.date | None:
@@ -190,6 +195,10 @@ def place(at: str) -> str:
 
 def site(address: str) -> str:
     return re.sub(r"^(?:\w+://)?(?:www\.)?", "", address.strip().lower()).split("?")[0].split("#")[0].rstrip("/")
+
+
+def host(address: str) -> str:
+    return site(address).partition("/")[0]
 
 
 def _name(host: str) -> str:
@@ -347,7 +356,17 @@ class Book:
         if recipe and details.get("at"):
             details["at"] = self.address(details["at"])
         call = Call(recipe, details) if recipe else None
-        return call if call and call.known(re.sub(r"\[[^\[\]]*\]|\{at\}", "", recipe.says)) and all(map(details.get, recipe.must)) else None
+        return call if call and call.whole else None
+
+    def beginnings(self, *folders: str) -> dict[str, Call]:
+        """What can be begun for such a goal while its details aren't known yet: every recipe of these folders that opens its
+        site or its app by itself. {"search_flights at kayak.com": the call with nothing but its place}"""
+        out = {}
+        for p in self.files:
+            r = None if p.endswith("/context") or not p.startswith(tuple(f"{x}/" for x in folders if x)) else self.recipe(p)
+            if r and r.at and any(o.do == ["open {at}"] for o in r.options.values()):  # (atomizer.OPEN)
+                out[f"{r.name} at {r.at}"] = Call(r, {"at": r.at})
+        return out
 
     def learn(self, planner, job: str, page: str, steps: list[str], folder: str, by: Recipe | None = None,
               tried: dict[str, str] | None = None, there: list[str] = (), never: list[str] = ()) -> str:

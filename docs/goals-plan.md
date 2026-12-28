@@ -28,7 +28,7 @@ each job into options, and Jev picks them one by one.
 | Papers in a folder: what is missing or doesn't fit together | finding a page on a site, the way on a map, and a note | 35 to 45 s; up to 75 s when a search leads astray |
 | A post for social media | a new document in TextEdit | 7 to 10 s; it is never posted |
 | Files in Finder: sorting a messy folder | none needed: a job is one of the app's own commands | 35 s for 24 files |
-| A 3D model in Blender, such as a dinosaur, a car or a plane | starting it, drawing a part, taking a colour, showing it, and a note with the usual widths of a body, a leg or a wheel: no model is stored, it designs each one | 80 to 95 s, 12 to 17 jobs |
+| A 3D model in Blender, such as a dinosaur, a car or a plane | starting it, drawing a part, taking a colour, showing it, and a note with the usual widths of a body, a leg or a wheel: no model is stored, it designs each one | about 90 s, 12 to 19 jobs; it thinks for 8 to 25 s of them, most of it while the model is being set up |
 | Mails | a note on how to go about it, no recipe | not tried: it takes your own mailbox |
 | Anything else | none yet, so it goes in small steps, and what worked becomes a recipe | 26 to 180 s |
 
@@ -46,6 +46,12 @@ each job into options, and Jev picks them one by one.
    search_hotels(at='booking.com', place='Chicago', from='2027-01-15', to='2027-01-17')
    read_results(at='booking.com', by='price')
    ```
+   **While it thinks, the ground is prepared.** Jev picks what the goal needs in any case from the recipes that open their site or
+   their app by themselves, or "none of them". That one is begun without its details: a website is only brought up, an app is set
+   up as far as that goes, such as the four views of a new 3D model. Nothing is filled in, checked, sent or ended that way. When
+   the plan is there, its job goes on in the same place, with all that was done for it. If the plan begins with what was in front
+   before ("this page", "this folder"), or if DeepSeek asks something, that comes to the front again first. A dinosaur that took
+   14.6 s to think up was begun only 2.4 s later than a model whose points were known.
 3. **The atomizer looks and offers.** Names on the page first; where a page doesn't tell them in time, the words from a
    picture. Only options whose things are there are offered.
 4. **Jev picks one,** in 0.1 s. `fill` is place and dates in one go: five moves from one pick.
@@ -173,7 +179,7 @@ often something may be done, no lines in a prompt against a fault, nothing for o
 | A way that only led to another page and back isn't taken there again | the same advert, opened over and over |
 | Only the clock ends something: 20 s without anything new in a recipe, 60 s in small steps | a job that is cut off although it goes well |
 | A job is told nothing of the goal | picking what comes after the job. On ten recorded lists it read four with the goal in the question, and all ten without |
-| A job is in one tab, known by its identity in macOS, and each tab says what it holds | the wrong tab, when titles change or are the same |
+| A job is in one tab, known by its identity in macOS or, where only one is open, by the page's own name, and each tab says what it holds | the wrong tab, when titles change or are the same |
 | A tab remembers the pages it showed: "Go back" says where it leads, and a page is there again once its title is | going back twice; clicks on the page that is just leaving |
 | The page of a result is the job's page, also when it belongs to another site or comes in a new tab | searching all over again, as the result was elsewhere |
 | A page with a new address that still shows the old things isn't there yet, for 2 s at most | reading the results of the last search |
@@ -234,6 +240,11 @@ often something may be done, no lines in a prompt against a fault, nothing for o
 | Its first answer that is of use counts, not the first one that comes: on something new it can think until there is no room left for the answer | a goal that ends with "has no job in it" |
 | The note on 3D models answers what it would puzzle over (which widths, how much to plan) and holds no finished model | half a minute of thinking for each new thing, or a model that is only a copy |
 | What differs only in its numbers is nothing new | waiting for ever on a page with a countdown |
+| A job can be begun before its details are known: an option is offered as soon as it has all that it fills in | standing still while DeepSeek thinks |
+| What was begun is a state of the goal, with what was in front before. It survives a stop, a lost request and a question, and it isn't used if another job has been at that place since | beginning twice, or a job about "this page" on another page |
+| Every job of a plan goes the same way, also the first one: put aside it comes back, stopped or broken off it goes on where it was | the first job after each answer that got lost |
+| Nothing that is prepared holds up the plan or a "stop" | waiting for a slow page that isn't needed yet |
+| What is said while a plan is made is heard before its first job begins | doing the very thing that was just ruled out |
 | What one screen can't show isn't held against the goal | "not done", as other tabs can't be seen |
 
 **Between you and it**

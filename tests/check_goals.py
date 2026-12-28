@@ -837,14 +837,15 @@ def answers() -> None:
         """It thinks about something new until there is no room for an answer. Another host is at the same question."""
         def _post(self, body):
             bodies.append(body["provider"])
-            time.sleep(0.1 if len(bodies) == 1 else 0.2)
-            return {**paid, "provider": "Fireworks", "choices": [{"message": {"content": ""}, "finish_reason": "length"}]} if len(bodies) == 1 else paid
+            first = len(bodies) == 1
+            time.sleep(0.02 if first else 0.1)
+            return {**paid, "provider": "Fireworks", "choices": [{"message": {"content": ""}, "finish_reason": "length"}]} if first else paid
     bodies.clear()
     slow, goals.SLOW_S = goals.SLOW_S, 0.05
     turn = Thinks("").next(told, True)
     goals.SLOW_S = slow
     same("an answer that was cut off is no answer: the next one that comes is taken, and its host may be asked again", (
-        turn.jobs[0].command, len(bodies), [x.get("ignore") for x in bodies]), (SHOTS, 2, [None, None]))
+        turn.jobs[0].command, len(bodies) > 1, {str(x.get("ignore")) for x in bodies}), (SHOTS, True, {"None"}))
 
     class Slow(goals.Planner):
         """The first host takes long."""

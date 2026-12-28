@@ -580,6 +580,11 @@ def address(nodes: list[Node]) -> str:
     return next((n.value for n in nodes if n.role == "AXWebArea" and n.value), "")
 
 
+def title(nodes: list[Node]) -> str:
+    """What the page in front calls itself. Its tab has the same name."""
+    return next((_clean(n.name) for n in nodes if n.role == "AXWebArea" and n.value), "")
+
+
 def loading(T: list[Thing]) -> bool:
     """The page is still loading: the browser's button stops it."""
     return any(t.kind == "button" and t.own and t.name.lower().startswith("stop") for t in T)

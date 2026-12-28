@@ -9,22 +9,25 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
+from dataclasses import replace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agent  # noqa: E402
 import atomizer  # noqa: E402
 import book  # noqa: E402
+import decide  # noqa: E402
 import eyes  # noqa: E402
 import goals  # noqa: E402
 import mac_actions  # noqa: E402
-from check_goals import Log, Mac, has, same, wrong  # noqa: E402
+from check_goals import Log, Look, Mac, has, same, wrong  # noqa: E402
 from mac_actions import Node, Shot  # noqa: E402
 
 atomizer.AGAIN_S = atomizer.STEADY = atomizer.A_MOMENT = 0.001
 atomizer.THERE_S = atomizer.LIST_S = atomizer.EFFECT_S = 0.05
-atomizer.PATIENCE, atomizer.REST_S = 0.6, 0.01
+atomizer.PATIENCE, atomizer.REST_S, atomizer.NOW_AND_THEN = 0.6, 0.01, 0.02
 goals.GLIDES = goals.SETTLE = 0
 TABLES = {
     "any page/context": {"context": ["Any page."]},
@@ -57,8 +60,9 @@ class Form(Mac):
     """A page with a field that brings a list, a calendar, and a button that opens a new tab."""
 
     def __init__(self, towns=("Rome, Italy", "Romeo, Michigan"), lies_over="", months=("March",), opens=True, slow=0,
-                 silent=0):
+                 silent=0, hides=False):
         super().__init__()
+        self.hides = hides  # a window with one tab doesn't show it
         self.tabs, self.front, self.typed, self.did = ["Start Page"], 0, "", []
         self.city, self.day, self.cursor, self.cal, self.month = "Oslo", "", False, False, 0
         self.towns, self.lies_over, self.months, self.opens = towns, lies_over, months, opens
@@ -67,7 +71,7 @@ class Form(Mac):
 
     def window_nodes(self, pid=None, beyond=False, letters=0, **_):
         out = [Node(1, "AXRadioButton", "AXTabButton", t, "1" if i == self.front else "",
-                    (.1 * i, .05, .1 * i + .09, .08)) for i, t in enumerate(self.tabs)]
+                    (.1 * i, .05, .1 * i + .09, .08)) for i, t in enumerate(self.tabs) if len(self.tabs) > self.hides]
         title, page = self.tabs[self.front], []
         self.coming = max(0, self.coming - 1)
         title = "" if self.coming else title
@@ -80,14 +84,17 @@ class Form(Mac):
                     ("AXButton", f"Friday, {self.months[self.month]} {d}, 2027", "", .5 + .004 * d) for d in (5, 12, 19)]
         elif title.startswith("Free"):
             page = [("AXLink", "Da Mario, 19:30", "", .3)]
+        elif title.startswith("Mail"):
+            page = [("AXButton", "Reply", "", .3)]
         if title == "Tables" and self.silent:
             self.silent -= 1
             out = mac_actions.Nodes([*out, Node(1, "AXWebArea", "", "", "https://www.tables.example/", (0., .13, 1., 1.))])
             out.unknown = ((0., .13, 1., 1.),)  # the browser's own row, and nothing of the page
             return out
-        url = {"Tables": "https://www.tables.example/"}.get(title, "https://www.tables.example/free" if page else "")
+        url = {"Tables": "https://www.tables.example/", "Mail: our trip": "https://mail.example/trip"}.get(
+            title, "https://www.tables.example/free" if page else "")
         if url:
-            out.append(Node(1, "AXWebArea", "", "", url, (0., .13, 1., 1.)))
+            out.append(Node(1, "AXWebArea", "", title * self.hides, url, (0., .13, 1., 1.)))
             out += [Node(2, r, "", n, v, (.4, y, .6, y + .03), cursor=n == "City" and self.cursor, part=(0., .13, 1., 1.))
                     for r, n, v, y in page]
         return out
@@ -99,7 +106,7 @@ class Form(Mac):
         return Shot(None, "", 1000, 1000, (0, 0, 1000, 1000))
 
     def app_context(self, pid=None):
-        return {"window_title": self.tabs[self.front]}
+        return {"window_title": self.tabs[self.front] + ", Private Browsing" * self.hides}
 
     def menu_items(self, budget=0.0, pid=None):
         return []
@@ -1121,6 +1128,369 @@ def rows_of_jobs():
     same("a last click waits for a yes", (bool(b.pending), "click Find" in page.did), (True, False))
 
 
+def pictured(page):
+    """A page whose picture the language model can get, too."""
+    page.no_shot, page.screenshot = (lambda p=p, j=j: Look(p, j, 1000, 1000, (0, 0, 1000, 1000)) for p, j in ((None, ""), ("a picture", "eA==")))
+    return page
+
+
+def begun_ahead():
+    """While the language model is still at its plan, the ground is prepared. The job of the plan goes on from there."""
+    class Thinks:
+        """Plays the language model: its plan comes once something has happened."""
+        model, last_ms = "made up", 1.0
+
+        def __init__(self, when, *jobs):
+            self.when, self.jobs, self.told = when, jobs, []
+
+        def next(self, told, *_):
+            self.told.append(told)
+            end = time.time() + 3
+            while not self.when() and time.time() < end:
+                time.sleep(.002)
+            return goals.Turn("next", [goals.Job(j, raw=j) for j in self.jobs], true_when=["A table is free"], raw="{}")
+
+    def dinner(page, model, when, *jobs):
+        b = brain(pictured(page), model)
+        b.goal, b.planner = goals.Goal("dinner in Rome on March 5", working=True, folders=["websites/food"]), Thinks(when, *(jobs or (CALL,)))
+        b.next_jobs(b.goal, page.no_shot())
+        ready = list(page.did)
+        while b.goal.plan and b.goal.plan[0].call and not b.pending:
+            b.by_recipe(b.goal, b._after)
+        return b, ready
+    could = {"find_table at tables.example": .8, "none": .2}
+    whole = ["type tables.example", "click City", "type Rome", "click Rome, Italy", "click Friday, March 5, 2027", "click Find"]
+    page = Form(towns=("Rome, Italy",))
+    late, options = [0], TABLES["websites/food/tables/find_table"]["options"]
+
+    def later():  # (the plan comes when nothing more could be prepared for a while)
+        late[0] += "Tables" in page.tabs
+        return late[0] > 40
+    options["unfold"] = {"when": "the form is folded", "do": ["click «People» (button)"]}
+    b, ready = dinner(page, model := Model("unfold", "fill", "start", look_right=.9, begin=could), later)
+    del options["unfold"]
+    same("the site is opened meanwhile, and nothing is clicked there before the details are known", (ready, page.did[1]), (whole[:1], "click People"))
+    page, late = Form(towns=("Rome, Italy",)), [0]
+    b, ready = dinner(page, model := Model("fill", "start", look_right=.9, begin=could), later)
+    same("the job of the plan goes on in that tab", (page.did, page.tabs, b.goal.jobs[0].worked), (whole, ["Start Page", "Tables", "Free tables"], True))
+    same("the model picks what to begin from the recipes that open their site by themselves", list(model.calls[0][1]["begin"]["criteria"]),
+         ["find_table at tables.example", "none"])
+    early = [q["next"]["criteria"] for state, q in model.calls if "in a moment" in str(state.get("details"))]
+    same("it hears that the details are still to come, and until then the last click isn't even offered", (len(early) > 0, "start" in str(early)), (True, False))
+    has("the job knows what was done for it before its turn", str(b.goal.jobs[0].went), "open", "fill", "start")
+    page = Form(towns=("Rome, Italy",))
+    b, ready = dinner(page, Model("fill", "start", look_right=.9, begin=could), lambda: True)
+    same("a plan that is there at once isn't held up", (page.did, len(page.tabs), b.goal.jobs[0].worked), (whole, 3, True))
+    for begin in ({"find_table at tables.example": .45, "none": .55}, {"find_table at tables.example": .1, "none": .9}):
+        page, late = Form(towns=("Rome, Italy",)), [0]
+        thinks = iter(range(40))
+        b, ready = dinner(page, Model("fill", "start", look_right=.9, begin=begin), lambda: next(thinks, None) is None)
+        same("nothing is begun that the goal may not need", (ready, page.did), ([], whole))
+    page, late = Form(towns=("Rome, Italy",), lies_over="Accept all cookies"), [0]
+    b, ready = dinner(page, Model("other", "fill", "start", look_right=.9, begin=could), later, "Open the website bars.example")
+    same("no small step before the details are there; another plan is followed", (ready, [j.command for j in b.goal.plan], bool(b.goal.ahead)),
+         (whole[:1], ["Open the website bars.example"], True))
+    page, late = Form(towns=("Rome, Italy",)), [0]
+    thinks = iter(range(40))
+    b, ready = dinner(page, Model("fill", "start", look_right=.9, risky=.9, begin=could), lambda: next(thinks, None) is None, "Open the website bars.example")
+    same("nothing that needs a yes is begun, and it isn't asked for", (ready, bool(b.pending)), ([], False))
+
+
+def ahead_and_the_rest():
+    """What can come in between while the ground is prepared, through the whole loop of a goal: a stop, an answer that doesn't come, a job
+    about the page or the folder in front, a question, a page of the person's own."""
+    TABLES["apps/studio/begin"] = {"at": "Studio", "says": "begin a model in {colour}", "for": "the beginning of every model", "blanks": {"colour": "a colour"}, "options": {
+        "open": {"when": "another app is in front", "do": ["open {at}"]},
+        "views": {"when": "there is one view", "do": ["click «Views» (button)"]},
+        "mirror": {"when": "it has no mirror", "needs": "views", "do": ["click «Mirror» (button)"]},
+        "colour": {"when": "it isn't {colour}", "needs": "mirror", "do": ["click «{colour}» (button)"]},
+        "empty": {"when": "it is {colour}", "needs": "colour", "do": ["click «Empty» (button)"], "ends": True}}}
+    MODEL, STEPS = "begin(at='Studio', colour='Green')", ["open Studio", "click Views", "click Mirror", "click Green", "click Empty"]
+
+    class World(Form):
+        """The browser, a document, and an app in which each click leaves its mark. comes: so many looks until its window is there."""
+        def __init__(self, app="Safari", comes=0, **more):
+            super().__init__(**more)
+            self.app, self.comes, self.made = app, comes, []
+
+        def front_app(self, was=None):
+            return self.app, 1
+
+        def open_app(self, name):
+            self.did.append(f"open {name}")
+            self.app = name
+            return "Opened."
+
+        def open_url(self, url):  # (as macOS does it, when another app is in front)
+            self.app = "Safari"
+            self.type_text(url.split("//")[1])
+            return self.press_keys("return")
+
+        def window_nodes(self, *a, **k):
+            if self.app == "Safari":
+                return super().window_nodes(*a, **k)
+            if self.app == "Studio" and self.comes:
+                self.comes -= 1
+                return []
+            names = [*("Views", "Mirror", "Green", "Red", "Empty"), *(f"has {x}" for x in self.made)] if self.app == "Studio" else ["invoice.pdf"]
+            return [Node(1, "AXButton", "", n, "", (.1, .1 + .05 * i, .3, .13 + .05 * i)) for i, n in enumerate(names)]
+
+        def click(self, shot, x, y, *a, **k):
+            if self.app == "Safari":
+                return super().click(shot, x, y, *a, **k)
+            self.made.append(next(n.name for n in self.window_nodes() if n.box[1] <= y <= n.box[3]))
+            self.did.append(f"click {self.made[-1]}")
+            return "Clicked."
+
+    class Thinks:
+        """Plays the language model: each answer comes once something has happened. A text is a job, an exception is raised."""
+        model, last_ms = "made up", 1.0
+
+        def __init__(self, *answers):
+            self.answers, self.told = list(answers), []
+
+        def next(self, told, *_):
+            self.told.append("\n".join(p.get("text", "(picture)") for p in told))
+            when, answer = self.answers.pop(0)
+            end = time.time() + 3
+            while not when() and time.time() < end:
+                time.sleep(.002)
+            if isinstance(answer, BaseException):
+                raise answer
+            return replace(answer, raw="{}") if isinstance(answer, goals.Turn) else goals.Turn(
+                "next", [goals.Job(j, raw=j) for j in answer], last="yes", true_when=["It is done"], raw="{}")
+
+    def goal(page, model, begin, *answers, said="a model of a table"):
+        b = brain(pictured(page), model)
+        b.planner, b.goal = Thinks(*answers), goals.Goal(said, working=True, folders=["websites/food", "apps"])
+        model.answers.setdefault("begin", {begin: .9, "none": .1})
+        b.about_goal, b.learn_from, b.reached = lambda goal: None, lambda goal: None, lambda goal, shot, say="": seen.append(("the end", front(page))) or True
+        carry = b.carry_out
+        b.carry_out = lambda job, shot, first=None: carry(job, shot, first) if job.call else seen.append((job.command, front(page))) or True
+        return b
+
+    def front(page):
+        return page.tabs[page.front] if page.app == "Safari" else page.app
+
+    def go(b):
+        b._stop, b.goal.resting = threading.Event(), False
+        return b._pursue(b.goal, None, None)
+    done, seen = goals.Turn("done", say="There it is."), []
+    STUDIO, TABLE = "begin at Studio", "find_table at tables.example"
+    at_once = lambda: True  # noqa: E731
+    picks = ["views", "mirror", "colour", "empty"]
+
+    page = World(comes=60)
+    b = goal(page, Model(*picks), STUDIO, (lambda: "Mirror" in page.made, [MODEL]), (at_once, done))
+    same("an app is set up as far as it goes without the details, also when its window takes a while to come", (go(b), page.did), (True, STEPS))
+    same("a tab of the browser isn't its place", [x for x in b.atomizer.tabs.lines() if "model" in x or "Studio" in x], [])
+
+    page = World()
+    b = goal(page, Model(*picks), STUDIO, (lambda: b._stop.is_set(), done), (at_once, [MODEL]), (at_once, done))
+    click = page.click
+    page.click = lambda *a, **k: (click(*a, **k), page.made[-1] == "Mirror" and b._stop.set())[0]
+    same("a stop while it is prepared", (go(b), page.did), (False, STEPS[:3]))
+    page.click = click
+    same("and on: nothing is begun a second time", (go(b), page.did), (True, STEPS))
+
+    page = World()
+    b = goal(page, Model(begin={"none": .9, STUDIO: .1}), STUDIO, (lambda: b._stop.is_set(), done), (at_once, done))
+    threading.Timer(.1, lambda: b._stop.set()).start()
+    same("a question that got no answer is asked again, though nothing has changed", (go(b), go(b)), (False, True))
+
+    page = World()
+    b = goal(page, model := Model(*picks), STUDIO, (lambda: "Mirror" in page.made, goals.PlannerError("no answer")), (at_once, [MODEL]), (at_once, done))
+    try:
+        go(b)
+    except goals.PlannerError:
+        page.did.append("(on)")
+    same("nor when the plan didn't come", (go(b), page.did), (True, [*STEPS[:3], "(on)", *STEPS[3:]]))
+
+    page = World(towns=("Rome, Italy",))
+    b = goal(page, Model("fill", "start", look_right=.9), TABLE, (lambda: "Tables" in page.tabs, goals.PlannerError("no answer")), (at_once, [CALL]), (at_once, done))
+    try:
+        go(b)
+    except goals.PlannerError:
+        go(b)
+    has("the page that the goal was said at isn't lost when something else is in front", b.planner.told[1], "The screen when the goal was said: Safari is in front, window «Start Page»",
+        "The screen now: Safari is in front, window «Tables»", "(picture)")
+
+    page = World()
+    b, ask = goal(page, model := Model(*picks), STUDIO, (lambda: lost == [1], [MODEL]), (at_once, done)), model.ask
+    lost = []
+
+    def loses(state, questions, images=None):
+        if page.made == ["Views"] and not lost:
+            lost.append(1)
+            raise decide.DecisionError("the network")
+        return ask(state, questions, images)
+    model.ask = loses
+    same("nor when a request got lost in between", (go(b), page.did), (True, STEPS))
+
+    for app, own in (("Safari", "Start Page"), ("Preview", "Preview")):
+        seen.clear()
+        page = World(app, towns=("Rome, Italy",))
+        b = goal(page, Model("back", "fill", "start", look_right=.9), TABLE, (lambda: "Tables" in page.tabs, ["Open the programme on this page", CALL]), (at_once, done))
+        same(f"a job about what was in front finds it there again ({app}), and the begun one goes on afterwards", (go(b), seen[0], len(page.tabs), page.did.count("type tables.example")),
+             (True, ("Open the programme on this page", own), 3, 1))
+    page = World()
+    b = goal(page, Model(*picks), STUDIO, (lambda: "Mirror" in page.made, ["Open the programme on this page", MODEL]), (at_once, done))
+    same("an app is opened again for it", (go(b), page.did), (True, [*STEPS[:3], "open Safari", "open Studio", *STEPS[3:]]))
+    seen.clear()
+    page = World()
+    b = goal(page, Model(), TABLE, (lambda: "Tables" in page.tabs, done))
+    same("so does the check of an answer that was on the page all along", (go(b), seen), (True, [("the end", "Start Page")]))
+
+    page = World(towns=("Rome, Italy",))
+    b = goal(page, Model("back", "fill", "start", look_right=.9), TABLE, (lambda: "Tables" in page.tabs, goals.Turn("ask", question="Which day?")), (at_once, [CALL]), (at_once, done))
+    same("it asks, with the person's own page in front again", (go(b), b.goal.ask, front(page)), (False, "Which day?", "Start Page"))
+    b.goal.ask, b.goal.heard = "", ["March 5"]
+    go(b)
+    has("the language model gets the page that the goal was said at", b.planner.told[1], "The screen now: Safari is in front, window «Start Page»")
+    same("the page is opened once", (len(page.tabs), page.did.count("type tables.example")), (3, 1))
+
+    page = World(towns=("Rome, Italy",))
+    b = goal(page, model := Model("back", "fill", "start", look_right=.9), TABLE, (lambda: "Tables" in page.tabs, ["Open the programme on this page"]), (at_once, [CALL]), (at_once, done))
+    g, press = b.goal, page.press_keys
+    page.press_keys = lambda keys: (press(keys), keys == "return" and g.heard.append("but not at Tables"))[0]
+    seen.clear()
+    go(b)
+    same("what is said while the plan is made is heard before anything is begun", ("Open the programme on this page" in str(seen), "but not at Tables" in b.planner.told[1]), (False, True))
+    g = goals.Goal("dinner", folders=["websites/food"], heard=["but not at Tables"])
+    goals.beginning(model, g, {TABLE: "a table"}, {})
+    same("also when it is picked what to prepare", model.calls[-1][0]["the_goal"], "dinner; but not at Tables")
+
+    for stops in (False, True):  # the decision model takes long: neither the plan nor a stop waits for it
+        page = World(towns=("Rome, Italy",))
+        b, ask, took = goal(page, model := Model("fill", "start", look_right=.9), TABLE, (lambda: stops and b._stop.is_set(), [CALL]) if stops else (at_once, [CALL]), (at_once, done)), model.ask, []
+        model.ask = lambda state, q, images=None: ("begin" in q and time.sleep(.5), ask(state, q, images))[1]
+        by = b.by_recipe
+        b.by_recipe = lambda *a: (took.append(time.time() - began), by(*a))[1]
+        stops and threading.Timer(.05, lambda: b._stop.set()).start()
+        began = time.time()
+        go(b)
+        same(f"a slow pick holds up nothing, a stop: {stops}", (took[0] if took else time.time() - began) < .3, True)
+
+    page = World(towns=("Rome, Italy",), slow=200)
+    b, began, took = goal(page, Model("fill", "start", look_right=.9), TABLE, (lambda: page.did, [CALL]), (at_once, done)), time.time(), []
+    by = b.by_recipe
+    b.by_recipe = lambda *a: (took.append(time.time() - began), by(*a))[1]
+    g = b.goal
+    go(b)
+    same("nor does a page that is still loading, and it doesn't count as a failure", (took[0] < .4, g.jobs[0].tried.get("open", "")), (True, ""))
+
+    seen.clear()  # a window with one tab, which it doesn't show: the page's own name tells which one it was
+    page = World(towns=("Rome, Italy",), hides=True)
+    page.tabs = ["Mail: our trip"]
+    b = goal(page, Model("back", "fill", "start", look_right=.9), TABLE, (lambda: "Tables" in page.tabs, ["Open the programme on this page", CALL]), (at_once, done))
+    same("a page that was alone in its window is found again", (go(b), seen[0], page.did[-1], len([x for x in page.did if x == "type tables.example"])), (
+        True, ("Open the programme on this page", "Mail: our trip"), "click Find", 1))
+    has("and the language model was told it", b.planner.told[0], "window «Mail: our trip»")
+
+    tabs, shot = atomizer.Tabs(), Shot(None, "", 1000, 1000, (0, 0, 1000, 1000))
+    shot.app = "Safari"
+
+    def window(title, page="", *row):  # a look at a window: its title, the address, and its tabs if it shows them
+        shot.things, shot.page, shot.context = [eyes.Thing(n, "tab", "", (0, 0, .1, .1), state="in front" if n == title else "", own=True, el=el)
+                                                for n, el in row], page, {"window_title": title}
+        return tabs.see(shot)
+    one = window("Mail: our trip", "https://mail.example/trip")
+    same("one tab is the same one, also when its name isn't known at a look, or when it went on to another page",
+         [window("", "https://mail.example/trip") is one, one.title, window("Mail: all", "https://mail.example/all") is one, one.before], [True, "Mail: our trip", True, "Mail: our trip"])
+    two = window("Tables", "https://www.tables.example/", ("Mail: all", "a"), ("Tables", "b"))
+    same("when a second one comes, both are shown, and the first is known", (two is one, tabs.row[0] is one, one.el), (False, True, "a"))
+    same("when that is closed, the other one is left", (window("Mail: all", "https://mail.example/all") is one, one.el, window("Mail: new", "https://mail.example/new") is one), (True, None, True))
+
+    for front_ in (True, False):  # an older tab of that site, from another job, isn't its own
+        page = World(towns=("Rome, Italy",))
+        page.tabs, page.front = ["Free tables for Bern", "Start Page"], 1
+        first = [CALL] if front_ else ["Open the programme on this page", CALL]
+        b = goal(page, model := Model(*([] if front_ else ["back"]), "fill", "start", look_right=.9), TABLE, (lambda: "Tables" in page.tabs, first), (at_once, done))
+        b.atomizer.look()
+        b.atomizer.tabs.row = [atomizer.Tab("Free tables for Bern", page="https://www.tables.example/free", at="tables.example", job="find a table in Bern"), atomizer.Tab("Start Page")]
+        go(b)
+        same(f"it goes on in its own tab, and isn't sent back when that is in front ({front_})", (page.did[-1], page.tabs[-1], [x for x in page.did if "Bern" in x], any(
+            "back" in q["next"]["criteria"] for _, q in model.calls if "next" in q)), ("click Find", "Free tables", [], not front_))
+
+    page = World(towns=("Rome, Italy",))
+    page.tabs, page.city = ["Tables"], "Lisbon, for my mother"
+    b = goal(page, Model("fill", "start", look_right=.9), TABLE, (iter([0] * 60 + [1]).__next__, ["Open the website bars.example"]), (at_once, done))
+    g = b.goal
+    go(b)
+    same("a page of that site that is there already can be the person's own: nothing is done there ahead", (page.did, page.city, g.ahead), ([], "Lisbon, for my mother", None))
+
+    page = World(towns=("Rome, Italy",))
+    b = goal(page, Model("read", "fill", "start", look_right=.9), TABLE, (lambda: "Tables" in page.tabs, ["read_it(at='tables.example')", CALL]), (at_once, done))
+    g = b.goal
+    go(b)
+    same("another job was at that place in between: the begun one starts anew, as nothing is as it was left", ([j.worked for j in g.jobs], g.jobs[1].running.steps[0].split(":")[0]), ([True, True], "fill"))
+    del TABLES["apps/studio/begin"]
+
+
+def the_first_job():
+    """The first job of an answer goes the same way as those after it: put aside it comes back, and stopped it goes on."""
+    for how in ("later", "stopped"):
+        b, order = brain(pictured(Form(towns=("Rome, Italy",))), Model()), []
+        jobs = [goals.Job(c, raw=c) for c in (CALL, "read_it(at='bars.example')")]
+        turns = [goals.Turn("next", jobs, last="yes", true_when=["It is done"], raw="{}"), goals.Turn("done", say="There it is.", raw="{}")]
+        b.planner = type("P", (), {"last_ms": 1.0, "next": lambda self, *a: turns.pop(0)})()
+        b.goal, b.about_goal, b.learn_from, b.reached = goals.Goal("dinner"), lambda goal: None, lambda goal: None, lambda *a: True
+
+        def run(job, shot=None, more=(), until=None):
+            order.append(job.call.at.split(".")[0])
+            job.running = job.running or f"what is known of {order[-1]}"
+            if len(order) == 1:
+                return None if how == "later" else (b._stop.set(), False)[1]
+            order[-1] += f", {job.running}" if order[-1] == order[0] else ""
+            return True
+        b.atomizer.run = run
+        for _ in range(2):
+            b._stop = threading.Event()
+            if b._pursue(b.goal, None, None):
+                break
+        again = "tables, what is known of tables"
+        same(f"the first job of an answer, {how}", order, ["tables", "bars", again] if how == "later" else ["tables", again, "bars"])
+
+    ASK = goals.Turn("ask", question="For how many?", raw="{}")
+    for how, between in (("a lost request", None), ("a stop", None), ("a stop just as a step begins", None), ("a stop, and a question first", ASK)):
+        page, lost = pictured(Form(towns=("Rome, Italy",))), []
+        b = brain(page, model := Model("fill", "start", look_right=.9))
+        turns = [goals.Turn("next", [goals.Job(CALL, raw=CALL)], last="yes", true_when=["It is done"], raw="{}"), *([between, goals.Turn(
+            "next", [goals.Job(CALL, raw=CALL)], last="yes", raw="{}")] if between else []), goals.Turn("done", say="There it is.", raw="{}")]
+        b.planner = type("P", (), {"last_ms": 1.0, "next": lambda self, *a: turns.pop(0)})()
+        b.goal, b.about_goal, b.learn_from, b.reached = goals.Goal("dinner"), lambda goal: None, lambda goal: None, lambda *a: True
+        ask, click, g = model.ask, page.click, b.goal
+
+        def breaks(state, questions, images=None):
+            if how == "a lost request" and page.city.startswith("Rome") and not lost:
+                lost.append(1)
+                raise decide.DecisionError("the network")
+            return ask(state, questions, images)
+
+        def stops(*a, **k):
+            said = click(*a, **k)
+            begins = how == "a stop just as a step begins"
+            if how != "a lost request" and (begins or page.city.startswith("Rome")) and not lost:
+                lost.append(1)
+                b._stop.set()
+                model.picks.insert(0, "fill" if begins else "date")
+            return said
+        model.ask, page.click = breaks, stops
+        for more in ("and quickly", "for two", ""):  # (then the language model is asked first)
+            b._stop, g.resting, g.ask = threading.Event(), False, ""
+            try:
+                if b._pursue(g, None, None):
+                    break
+            except decide.DecisionError:
+                pass
+            g.heard += [more] if between else []
+        same(f"a job goes on after {how}, with all it knows", (page.did.count("type Rome"), [j.worked for j in g.jobs], str(g.jobs[-1].went).count("fill") > 0), (1, [True], True))
+
+    b = brain(Form(), Model())
+    b._after, b._pursue = "the last look of the goal before", lambda goal, shot, after: b._after
+    same("a goal doesn't begin with an old look", b.pursue(goals.Goal("dinner")), None)
+
+
 def names_as_written():
     b = brain(Form(), Model())
     call = b.cook.call(CALL.replace("Rome", "St. John\u2019s (Canada) | East"))
@@ -1141,11 +1511,17 @@ def calls():
     same("in words", str(b.cook.call(CALL)), "find a table in Rome on Friday, March 5, 2027 at tables.example")
     has("for the language model", next(x for x in b.cook.names("websites/food") if x.startswith("find_table")), "find_table(at, city (a city), date (a day like 2027-05-31), people)", "Known at tables.example")
     same("another country's address is the same site", book.same_site("https://www.kayak.co.uk/flights", "kayak.com"), True)
+    ours, shot = atomizer.Running(book.Call(book.Recipe("x"), {"at": "kayak.co.uk"})), Shot(None, "", 1000, 1000, (0, 0, 1000, 1000))
+    shot.app, homes = "Safari", []
+    for shot.page, at in (("https://www.kayak.com/", "kayak.com"), ("https://www.kayak.co.uk/", "kayak.com"), ("https://www.kayak.com/", "kayak.co.uk"), ("https://www.kayak.com/", ""), ("", "kayak.co.uk"), ("", "kayak.com")):
+        b.atomizer.tabs.front = atomizer.Tab("KAYAK", page=shot.page, at=at)
+        homes.append(b.atomizer.home(ours, shot))
+    same("but a page that was opened for one country isn't the one of another, unless the site leads there by itself", homes, [False, True, True, True, True, False])
     same("another part of it isn't", book.same_site("https://www.google.com/search?q=a", "google.com/travel"), False)
 
 
 if __name__ == "__main__":
-    for check in (calls, names_as_written, in_one_go, several_fit, surprises, slow_pages, missed_click, not_known, no_circles, by_meaning, learns, repairs, by_eye, nothing_of_it, behind, another_address, led_elsewhere, in_an_app, called, told, conditions, rows_of_jobs):
+    for check in (calls, names_as_written, in_one_go, begun_ahead, ahead_and_the_rest, the_first_job, several_fit, surprises, slow_pages, missed_click, not_known, no_circles, by_meaning, learns, repairs, by_eye, nothing_of_it, behind, another_address, led_elsewhere, in_an_app, called, told, conditions, rows_of_jobs):
         check()
     print("\n".join(wrong) or "Recipes: one pick, all its moves, and no step after a surprise.")
     sys.exit(bool(wrong))

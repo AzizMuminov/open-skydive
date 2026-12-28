@@ -4411,6 +4411,7 @@ class Brain:
         if goal.app and self.mac.front_app()[0] != goal.app:  # back to where it was, before something came up
             self.mac.open_app(goal.app)
         goal.app, self._front, self.came, self.why, self.stepped = "", None, None, "", ("", 0.0)
+        self._after = None  # (the last look of what was done before isn't the screen now)
         goal.working, goal.resting, goal.ask, goal.turns = True, False, "", 0
         goal.times.go()
         if not self.busy:  # (by itself, not for something that was just said)
@@ -4452,6 +4453,7 @@ class Brain:
             goal.over(goal.open, ok)
             shot = None
         about = None if goal.answers or goal.recipe else self.workers.submit(self.about_goal, goal)
+        new = False  # the plan has just come, and the person has been told what it does now
         while True:
             if self._stop.is_set():
                 return self.rest(goal, self.why or "Stopped.")
@@ -4460,7 +4462,8 @@ class Brain:
                 if self.to_read(last) and not goal.has_seen(last):  # (what the job before it was to read is still in front)
                     shot = shot if shot is not None and shot.things else self.look_now()
                     goal.saw(*self.told(shot, True, goal.after(last)))
-                self.by_recipe(goal, shot)
+                self.by_recipe(goal, shot, new)
+                new = False
                 if self.pending:
                     return self.wants_yes(goal)
                 shot = self._after
@@ -4487,9 +4490,10 @@ class Brain:
                     return True
                 if goal.ask or goal.resting:
                     return False
-            if not goal.plan or self._stop.is_set():
+                new = True
+            if not goal.plan or goal.heard or self._stop.is_set() or goal.plan[0].call:
                 continue
-            job = goal.begin()
+            job, new = goal.begin(), False
             if ready:
                 self.show(job.command, 30.0)
             print(f"  job {job.n}: {job.command}")
@@ -4506,16 +4510,27 @@ class Brain:
             goal.over(job, ok)
             shot = None
 
-    def by_recipe(self, goal: goals.Goal, shot: mac_actions.Shot | None) -> None:
+    def by_recipe(self, goal: goals.Goal, shot: mac_actions.Shot | None, new: bool = False) -> None:
         """The next job, which is a recipe with its details. One that has to wait for its page goes to the
         end of the row with all it knows, but before what follows on that same site. Where one fails, the others go on: only what was to follow on
         that same site is left out, and the language model hears of it."""
         job = goal.begin()
-        self.show(job.command, 30.0)
+        self.take_over(goal, job)
+        if not new:
+            self.show(job.command, 30.0)
         print(f"  job {job.n}: {job.command}")
         self._after = None
-        with clock.span("job", job.command):
-            ok = self.carry_out(job, shot)
+
+        def put_back() -> None:  # it goes on from here, with all it knows
+            goal.jobs.pop()
+            goal.plan.insert(0, job)
+            goal.did = []
+        try:
+            with clock.span("job", job.command):
+                ok = self.carry_out(job, shot)
+        except decide.DecisionError:
+            put_back()
+            raise
         if self.pending:
             return
         if ok is None:
@@ -4525,10 +4540,8 @@ class Brain:
                                   len(goal.plan)), job)
             goal.did = []
             return
-        if not ok and self._stop.is_set():  # it goes on from here, with all it knows
-            goal.jobs.pop()
-            goal.plan.insert(0, job)
-            goal.did = []
+        if not ok and self._stop.is_set():
+            put_back()
             return
         goal.over(job, ok)
         goal.tabs = self.atomizer.tabs.lines()
@@ -4651,14 +4664,15 @@ class Brain:
             return shot
         if goal.plan and goal.answers:
             goal.news.append("Not done yet: " + "; ".join(f"«{j.command}»" for j in goal.plan) + ".")
-        under_way = {j.command: j.running for j in goal.plan if j.running}  # (it was stopped there)
+        goal.under_way.update({j.command: j.running for j in goal.plan if j.running})  # (it was stopped there)
         goal.plan.clear()  # from here on the language model says what comes next
         since, waited, goal.done, turn = time.time(), 0.0, None, None
         shot = self.at_rest(shot)
         while not self._stop.is_set():
             may_wait = waited < goals.LONGEST
             last = goal.jobs[-1] if goal.jobs else None
-            told = goal.message(*self.told(shot, self.to_read(last)), after=last.n if self.to_read(last) else None if last else 0)
+            words, picture = self.told(shot, self.to_read(last))
+            told = goal.message(words, picture, after=last.n if self.to_read(last) else None if last or goal.ahead else 0)
             asks = re.sub(r"\d\d:\d\d\.", "", "".join(p.get("text", "picture") for p in told))
             if not goal.ways.open("asks", (asks, waited)):  # told the very same, it would answer the same:
                 if turn and turn.status == "done":         # so its word counts, or it is at its wits' end
@@ -4669,17 +4683,19 @@ class Brain:
             if goal.turns >= goals.MOST_ANSWERS:
                 self.rest(goal, "That was a lot of work, and it isn't done yet.")
                 return shot
-            goal.ways.take("asks", (asks, waited))
-            turn = self.ask_planner(goal, told, may_wait)
+            turn = self.ask_planner(goal, told, may_wait, () if goal.jobs or goal.answers or goal.recipe else (shot, picture))
             goal.turns += 1
             if turn is None:
                 break
+            goal.ways.take("asks", (asks, waited))  # (a question that got no answer can be asked again)
             goal.answered(turn)
+            if last and turn.status != "wait":
+                last.read = False  # (it has been)
             before = {j.command: j.raw for j in goal.jobs if j.call}  # (a job is the same one by its words)
             for job in turn.jobs:
                 job.call = self.cook.call(before.get(job.command, job.raw))
                 job.command = str(job.call) if job.call else book.in_words(job.raw) or job.command
-                job.running = job.call and under_way.get(job.command)
+                job.running = job.call and goal.under_way.pop(job.command, None)
             none = [j for j in turn.jobs if not j.call and book.NAME.fullmatch(j.raw)]
             if none:  # (small steps would make something of it)
                 goal.plan = turn.jobs = [j for j in turn.jobs if j not in none]
@@ -4696,6 +4712,10 @@ class Brain:
                   + (f"\n  found: {turn.found}" if turn.found else "")
                   + "".join(f"\n  | {row}" for w in goal.results() for row in w.split("\n")[1:]
                             if turn.parts))
+            if goal.ahead and not goal.jobs and not (turn.jobs and turn.jobs[0].call):
+                self.atomizer.back_to(goal.ahead.app, goal.ahead.tab)  # "this page" is the one that was in front then
+                self._after = None
+                shot = self.look_now()
             again = [j for j in goal.plan if not goal.ways.open(goal.stands(j), j.command)]
             if again:
                 goal.plan = turn.jobs = [j for j in goal.plan if j not in again]
@@ -4766,7 +4786,8 @@ class Brain:
         goal.kind, goal.how_path = self.look_up([(goal.said, "websites"), (goal.said, "goals")])
         goal.known = self.notes.sites(goal.kind) if goal.kind else []
         how = self.notes.note(goal.how_path) if goal.how_path else None
-        goal.calls = self.cook.names(goal.kind, *(how.recipes if how else ()), "apps")
+        goal.folders = [goal.kind, *(how.recipes if how else ()), "apps"]
+        goal.calls = self.cook.names(*goal.folders)
         goal.how = self.notes.says(goal.how_path)
 
     def prepare(self, jobs: list[goals.Job]) -> None:
@@ -4848,9 +4869,10 @@ class Brain:
             self.notes.save(note)
 
     @clock.timed("plan", lambda turn: turn.status if turn else "stopped")
-    def ask_planner(self, goal: goals.Goal, told: list[dict], may_wait: bool) -> goals.Turn | None:
+    def ask_planner(self, goal: goals.Goal, told: list[dict], may_wait: bool, first: tuple = ()) -> goals.Turn | None:
         """The language model's answer; None when the user said to stop, which doesn't wait for
-        it."""
+        it. first: nothing was done yet, and this is the screen, and its picture if it goes along: while it thinks, the
+        ground is prepared."""
         answer: Future = Future()
 
         def ask() -> None:
@@ -4860,10 +4882,56 @@ class Brain:
             except BaseException as e:
                 answer.set_exception(e)
         threading.Thread(target=ask, daemon=True, name="planner").start()
+        if first:
+            self.get_ready(goal, answer, *first)
         while not answer.done():
             if self._stop.wait(0.02):
                 return None
         return answer.result()
+
+    def get_ready(self, goal: goals.Goal, plan: Future, shot: mac_actions.Shot, picture: Image | None = None) -> None:
+        """While the language model is still at its plan, what the goal surely needs is begun: the decision model picks it from
+        the recipes that open their site or their app by themselves, and it goes as far as that can without its details, such as
+        setting up a new model or bringing up the page with the form. The job of the plan goes on from there (take_over).
+        What was begun before a stop goes on, too, instead of a second one."""
+        can, jev = self.cook.beginnings(*goal.folders) if not goal.ahead else {}, self._early_jev()
+
+        def pick() -> str:  # on a connection of its own: neither the plan nor a stop waits for it
+            try:
+                return goals.beginning(jev, goal, {k: c.recipe.use for k, c in can.items()}, screen_now(shot)) if can else ""
+            finally:
+                self._early_done(jev, asked=True)
+        picked = self.workers.submit(pick)
+        while not picked.done() and not plan.done() and not self._stop.wait(0.02):
+            pass
+        try:
+            name = "" if plan.done() or self._stop.is_set() else picked.result()
+            if name:
+                goal.ahead = goals.Ahead(atomizer.Running(can[name]), shot.app, self.atomizer.tabs.see(shot))
+                goal.pages = [(words, picture) for words, _ in goal.pages]  # (the screen of the goal, soon not in front any more)
+            if goal.ahead and not plan.done():
+                job = goals.Job(str(goal.ahead.run.call), call=goal.ahead.run.call, running=goal.ahead.run)
+                print(f"  meanwhile: {job.command}")
+                with clock.span("job", job.command):
+                    self.atomizer.run(job, None, until=plan.done)
+        except decide.DecisionError as e:
+            print(f"  (no more is prepared: {e})")
+            if goal.ahead:
+                self.atomizer.aside(goal.ahead.run, None)
+        self._after, goal.did = None, []
+        if goal.ahead and not goal.ahead.run.steps:
+            goal.ahead = None  # nothing was done, so there is nothing to go on with
+
+    @staticmethod
+    def take_over(goal: goals.Goal, job: goals.Job) -> None:
+        """The ground was prepared for this job: it goes on from there, now with its details. Not if another job has been at that
+        place since: then nothing there is as it was left."""
+        run = goal.ahead and goal.ahead.run
+        if not run or not job.call or job.running or not book.same_site(job.call.at, run.call.at) and job.call.at != run.call.at:
+            return
+        if job.call.recipe.paths == run.call.recipe.paths:
+            job.running, run.call = run, replace(run.call, details=job.call.details)
+        goal.ahead = None
 
     def in_new_tab(self, shot: mac_actions.Shot, what: str) -> str:
         """Go somewhere in the browser in front as a person does: the button (or the menu command)
@@ -4979,6 +5047,9 @@ class Brain:
         if self.changes:
             for t in shot.things:
                 t.restless = self.changes[home_page(shot.page), t.place] > 1
+        front = next((t.name for t in shot.things if t.kind == "tab" and t.own and t.state), "") or (
+            eyes.title(nodes) if page else "")  # (a window with one tab doesn't show it)
+        shot.context = {"window_title": front}
         self.atomizer.tabs.told(shot)
         if self.atomizer.tabs.late and time.time() - self.page_since[1] < goals.COMES_S and not self._stop.is_set():
             settle(goals.MOMENT, "the page it went back to")
@@ -4993,9 +5064,8 @@ class Brain:
                          for t in shot.things if t.kind not in eyes.WORDS and not t.covered]
         shot.lines = [mac_actions.TextLine(t.name, *t.box) for t in shot.things
                       if t.kind in eyes.WORDS and not t.covered]
-        front = next((t.name for t in shot.things if t.kind == "tab" and t.own and t.state), "")
         if quick:
-            shot.context, shot.cut = {"window_title": front}, 120
+            shot.cut = 120
             return shot
         with clock.span("look", "the menus"):
             shot.menus = [i for i in m.menu_items(MENUS_S if page else 0.0, pid)  # (an app's change

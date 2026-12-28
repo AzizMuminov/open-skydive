@@ -34,6 +34,7 @@ one small step of its own (Brain.in_steps), and where nothing of the recipe is o
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime
 import re
@@ -64,6 +65,8 @@ SLOW_S = 0.45        # a look that takes longer isn't taken again while the mode
 YES = 0.5
 CLEARLY = 0.6        # what an option needs is there, this surely: then it doesn't wait for it any more
 SURE, SETTLED_S = 0.75, 1.0  # less sure than that, an option that ends the job waits until the page is still
+NOW_AND_THEN = 1.0   # s: so often it looks whether something more can be prepared, while the plan is being made
+OPEN = ["open {at}"]  # the moves of an option that brings up the place of its job, and nothing else
 TOLD = 6000          # letters of what is on the screen are told, a line of a list as one row,
 MORE = 120           # of what stands further down so many things, where it is in doubt
 LETTERS = 70         # and so many of each name
@@ -160,6 +163,7 @@ class Running:
     below: list = field(default_factory=list)            # what stands further down on the page, where something that the
     looked: tuple = ()                                   # job calls by its name isn't in view, and as of when
     asked: int = 0
+    tab: Tab | None = None                               # the tab in which it was put aside
     led: tuple | None = None                             # a step led on to another page, whosever that is: the tab in which
     #                                                      it was done, and those that there were
 
@@ -431,13 +435,14 @@ class Tabs:
         if not row and shot.drawn:
             return self.front  # not known, so nothing is gone
         self.row, front = [], None
-        for t in row or [None]:  # (a window with one tab doesn't show it)
+        for t in row or [None]:  # (a window with one tab doesn't show it: that is the same one, whatever it shows now)
             title = t.name if t else str((shot.context or {}).get("window_title") or "")
             el = t.el if t else None
             tab = next((k for k in old if el is not None and k.el == el), None) or next(
-                (k for k in old if k.title == title and (k.el is None or el is None)), None) or Tab(title)
-            old = [k for k in old if k is not tab]
-            tab.changed, tab.el = tab.changed or tab.title != title, el or tab.el
+                (k for k in old if k.title == title and (k.el is None or el is None)), None) or (
+                old[0] if not t and len(old) == 1 and old[0].el is None else Tab(title))
+            old, title = [k for k in old if k is not tab], title or tab.title
+            tab.changed, tab.el = tab.changed or tab.title != title, el or (tab.el if t else None)
             if t is None or t.state == "in front":
                 front = tab
                 tab.shows(shot.page, title, frozenset(
@@ -503,6 +508,7 @@ class Atomizer:
     def __init__(self, brain, guards: dict[str, tuple[dict, float, str]]):
         self.brain, self.guards, self.tabs = brain, guards, Tabs()
         self.eye = False  # the window in front draws all of it by itself: only its picture tells what is there (drawn.py)
+        self.enough = None  # once this is so, a page that was only opened ahead isn't waited for any longer (run: until)
 
     def look(self, beyond: bool = False):
         began = time.time()
@@ -597,6 +603,8 @@ class Atomizer:
         at, tab = run.call.at, self.tabs.front
         if not at or shot.app.lower() == at.lower():
             return True
+        if tab and tab.at and book.host(at) not in (book.host(tab.at), book.host(shot.page)):
+            return False  # it was opened for another site, or for the same one in another country
         return in_browser(shot) and (book.same_site(shot.page, at) or bool(
             not shot.page and tab and book.same_site(tab.at or tab.page, at)))
 
@@ -615,7 +623,7 @@ class Atomizer:
 
     def stands(self, run: Running, shot) -> tuple[State, list[str]]:
         """The state that the job is in on this screen, and the options that can be done from there."""
-        call, out, can, here = run.call, [], [], self.here(run, shot)
+        call, out, can, here, whole = run.call, [], [], self.here(run, shot), run.call.whole
         now = held(shot) if here else {}
         for name, left in list(run.done.items()):  # a field that holds something else than it left there
             if any(k in now and now[k] != v for k, v in left.items()):
@@ -628,6 +636,13 @@ class Atomizer:
             if (run.is_done(name) or not moves
                     or not all(map(call.known, [o.when, *(m for _, m in call.moves(name, run.best))]))):
                 continue
+            if not whole and (o.ends or "." in call.at and o.do != OPEN or not call.known(
+                    call.recipe.look_for.get(o.needs, {}).get("ask", ""))):
+                continue  # its details are still to come: nothing that checks them, sends them or ends the job, and on a
+                #           website nothing but its page, which can be the person's own if it is there already
+            if o.do == OPEN and "back" in call.recipe.options and self.can(f"go to {call.at}", run, shot, here) or (
+                    name == "back" and run.tab and run.tab is self.tabs.front and in_browser(shot)):
+                continue  # (it has its tab already, or is in it)
             if here and all(self.needless(move, shot) for _, move in moves):
                 continue  # (what it is for is there already)
             if len(call.parts(name, run.best)) > 1 and len({part for part, _ in moves}) < 2:
@@ -687,7 +702,8 @@ class Atomizer:
         offers = [n for n in offers if n not in not_yet]
         state = {
             "the_job": str(call),  # (not the goal: that draws it on to what comes after this job)
-            "details": {k: v if len(v) <= LETTERS else v[:LETTERS] + "..." for k in call.details if k != "at" for v in [call.fill("{" + k + "}")]},
+            "details": {k: v if len(v) <= LETTERS else v[:LETTERS] + "..." for k in call.details if k != "at" for v in [call.fill("{" + k + "}")]}
+            if call.whole else "they come in a moment: until then only what needs none of them",
             **({"good_to_know": r.context} if r.context else {}),
             **({"found_before": run.found} if run.found else {}),
             "done_of_the_job": {n: run.brought.get(n) or "done" for n in run.done} or "nothing yet",
@@ -748,7 +764,7 @@ class Atomizer:
         """What an option comes after, such as sorting the list before it is read, isn't done and isn't there: some pages show
         the button for it a moment after the rest."""
         o = run.call.recipe.options
-        first = [n for n in o if o[n].thing == o[name].after and run.call.known(o[n].when)]
+        first = [n for n in o if o[name].after and o[n].thing == o[name].after and run.call.known(o[n].when)]
         return bool(first) and not any(map(run.is_done, first)) and not any(n in offers for n in first)
 
     def met(self, run: Running, a: dict, name: str) -> bool:
@@ -980,6 +996,7 @@ class Atomizer:
                 return None  # (it was in front there)
             mine, lines = [i for i in self.tabs.of(run.call.at) if i < len(row) and self.tabs.row[i] is not self.tabs.front
                            ], self.tabs.lines()
+            mine = [i for i in mine if self.tabs.row[i] is run.tab] or mine  # (another job's tab of that site isn't its own)
             if not mine:
                 raise Surprise(f"no tab with {run.call.at} is there")
             self.press(*self.one_of(run, f"the tab with {run.call.at}", [row[i] for i in mine], shot,
@@ -1063,7 +1080,8 @@ class Atomizer:
         def came(shot) -> bool:
             if verb == "open":
                 self.tabs.belongs(self.tabs.see(shot), run.call.at)
-                return book.same_site(shot.page, run.call.at) or shot.app.lower() == run.call.at.lower()
+                return book.same_site(shot.page, run.call.at) or shot.app.lower() == run.call.at.lower() or bool(
+                    self.enough and self.enough())
             if verb in ("go", "return") or ends and not then:  # (in an app there is no other page)
                 return changed(shot) and (another(shot) or not in_browser(before))
             if then == "loading":
@@ -1158,16 +1176,20 @@ class Atomizer:
 
     # ------------------------------------------------------------ a job
 
-    def run(self, job, shot=None, more: list[str] = ()) -> bool | None:
+    def run(self, job, shot=None, more: list[str] = (), until=None) -> bool | None:
         """Carry out a job. Returns whether it is done, or None if it is put aside, as its page still needs a
-        while and others can go on."""
-        b, run = self.brain, job.running or Running(job.call)
+        while and others can go on. until: it is only begun, before its details are known: it goes as far as it can
+        without them, and looks now and then whether more can be done, until this is so (Brain.get_ready)."""
+        b, run, last = self.brain, job.running or Running(job.call), None
         job.running, call, run.since, run.went, run.seen = run, run.call, time.time(), None, None
+        self.enough = until
         shot = shot if shot is not None and shot.things and hasattr(shot, "took") else None
         while True:
+            if until and (b._stop.is_set() or until()):
+                return self.aside(run, shot or last) if run.steps else None
             if b._stop.is_set():
                 return self.over(run, job, shot, "stopped")
-            shot = shot or self.look()
+            shot = last = shot or self.look()
             self.tabs.see(shot)
             if run.went:
                 self.as_of_now(run, shot)
@@ -1182,6 +1204,12 @@ class Atomizer:
             offers = self.offers(run, shot)
             if here:
                 self.all_days(run, shot)
+            if until and not offers:  # the rest needs its details, or the window is still to come
+                end = time.time() + NOW_AND_THEN
+                while not until() and not b._stop.is_set() and time.time() < end:
+                    settle(0.05, "for the plan")
+                shot = None
+                continue
             if not here and not run.state.can:
                 return self.over(run, job, shot, f"stuck: nothing with {call.at} is open")
             if not run.state.can and run.state.place not in run.bare and not (
@@ -1204,9 +1232,12 @@ class Atomizer:
                 continue
             ms = b.jev.last_ms
             why = next((g[2] for k, g in self.guards.items() if here and g[2] and decide.noul(a, k) >= g[1]), "")
+            name, sure = self.pick(run, a, offers)
+            if until and (why or name not in (*offers, "wait") or any(
+                    decide.noul(a, k) >= g[1] for k, g in self.guards.items() if not g[2])):
+                return self.aside(run, shot) if run.steps else None
             if why:
                 return self.over(run, job, shot, why)
-            name, sure = self.pick(run, a, offers)
             short = name in offers and not self.met(run, a, name)  # what it needs isn't so
             wrong = (name in ("other", "stuck") or short) and self.filled(run) and "look_right" in a and (
                 decide.noul(a, "look_right") < YES)
@@ -1264,12 +1295,7 @@ class Atomizer:
                 b.log.save({**record, "did": name}, shot)
                 if name != "later":
                     return self.over(run, job, shot, "" if name == "done" else "stuck")
-                if here:
-                    self.tabs.belongs(self.tabs.front, call.at, str(call))
-                call.recipe.options.setdefault("back", book.Option(
-                    "back", ["go to {at}"], "this job was begun already, in another tab"))
-                b._after = shot
-                return None
+                return self.aside(run, shot)
             if name == "other":
                 b.log.save({**record, "did": "a small step"}, shot)
                 was, done = run.state, b.in_steps(str(call), None, list(run.steps), knows=call.recipe.context,
@@ -1286,11 +1312,39 @@ class Atomizer:
                 continue
             before = shot
             shot, ended, what = self.do(run, name, shot, times)
+            if b._stop.is_set():  # (it can be done when the job goes on)
+                run.ways.taken.discard((run.state, name))
             self.goes_on(run, here, shot)
             print(f"    -> {ended or 'done'}" + (f"; {what[:300]}" if what != eyes.NOTHING else ""))
             b.log.save({**record, "did": run.steps[-1], "result": ended or "done"}, before)
             if call.recipe.options[name].ends and not ended:
                 return self.over(run, job, shot, "")
+
+    def aside(self, run: Running, shot) -> None:
+        """The job goes on later, with all that this run knows; on a website in its own tab. Its place can be opened again then."""
+        call, run.waiting = run.call, 0.0
+        opens = {n for n, o in call.recipe.options.items() if o.do == OPEN}
+        run.ways.taken = {(state, way) for state, way in run.ways.taken if way not in opens}
+        if "." in call.at:
+            if shot and in_browser(shot) and self.here(run, shot):
+                run.tab = self.tabs.front
+                self.tabs.belongs(run.tab, call.at, str(call) if call.whole else "")
+            call.recipe.options.setdefault("back", book.Option("back", ["go to {at}"], "this job was begun already, in another tab", thing="back"))
+        self.brain._after = shot
+
+    def back_to(self, app: str, tab: Tab | None) -> None:
+        """An app that was in front before, and in a browser one of its tabs. If something else comes up at that moment, such as a
+        call, it is left alone: the next look finds out what it is (Brain.near)."""
+        b = self.brain
+        with contextlib.suppress(RuntimeError):
+            if app and b.mac.front_app()[0] != app:
+                b.do_step(lambda: b.mac.open_app(app), ("open_app", app))
+            shot, _ = self.until(lambda s: s.app == app, PATIENCE, "for the app")
+            if tab and self.tabs.see(shot) is not tab:
+                there = dict(zip(map(id, self.tabs.row), self.tabs.things(shot.things)))
+                if id(tab) in there:
+                    self.press(shot, there[id(tab)])
+                    self.until(lambda s: self.tabs.see(s) is tab, PATIENCE, "for the tab")
 
     def goes_on(self, run: Running, here: bool, shot) -> None:
         """A step on the page of the job has led to a new tab: the job is there now, also while that has no address."""

@@ -370,6 +370,9 @@ the language model has given its corner points.
   commands take no longer.
 - **Jobs.** The language model names as many jobs at once as it can, each a whole piece of work: a
   search on one site, "put all the invoices into a folder called Invoices". It never says what to click.
+  While it thinks, the ground is prepared: the decision model picks what the goal needs in any case, and
+  that website is opened, or that app is set up as far as it goes without the details. If the first job is
+  about the page or the folder you had in front, that comes back first.
 - **Recipes.** Work that comes up again has a recipe in `recipes/`: options for the decision model, such
   as "fill: place and dates". One pick does all the moves of an option. Some are for one site, such as
   the hotel search on Booking.com, some for any page: search it, open one of the results, go back to the
@@ -396,8 +399,8 @@ the language model has given its corner points.
   "go on". It never signs in and leaves "I'm not a robot" checks to you. When something else comes to the front by itself, such as a
   call, it touches nothing and waits for "go on".
 
-The language model is DeepSeek V4.1 Flash with little thinking (1 to 2 s an answer), on OpenRouter. A
-goal costs one to five US cents in all. `GOAL_MODEL` picks another model that reads pictures;
+The language model is DeepSeek V4.1 Flash with little thinking (1 to 2 s an answer, 10 s and more when it
+designs something new), on OpenRouter. A goal costs one to six US cents in all. `GOAL_MODEL` picks another model that reads pictures;
 `SKYDIVE_GOALS=off` leaves commands only. With `--local`, or a decision model that isn't on OpenRouter,
 there are no goals.
 

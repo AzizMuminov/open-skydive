@@ -1,7 +1,7 @@
 {"at": "Blender",
  "says": "start a new model in the colour {colour}",
  "for": "the beginning of every 3D model: an empty drawing in four views, with a mirror that makes both sides of the model the same, and its first colour. After it, its parts are drawn with draw_part",
- "blanks": {"colour": "like #8a8f96"},
+ "blanks": {"colour": "the main one, as #rrggbb"},
  "context": ["Every new scene in Blender comes with a cube. The cube is made into the model: it gets the mirror and the colour, then its points are deleted, and the parts are drawn instead."],
  "options": {
    "open":   {"when": "another app is in front", "do": ["open {at}"]},

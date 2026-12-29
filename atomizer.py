@@ -1202,6 +1202,8 @@ class Atomizer:
                 run.look(shot)
                 self.named_below(run, shot)
             offers = self.offers(run, shot)
+            if until and run.steps and not here:
+                offers = []  # (the person has gone elsewhere since: they are left alone until the plan is there)
             if here:
                 self.all_days(run, shot)
             if until and not offers:  # the rest needs its details, or the window is still to come

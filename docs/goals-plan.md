@@ -243,7 +243,7 @@ often something may be done, no lines in a prompt against a fault, nothing for o
 | A job can be begun before its details are known: an option is offered as soon as it has all that it fills in | standing still while DeepSeek thinks |
 | What was begun is a state of the goal, with what was in front before. It survives a stop, a lost request and a question, and it isn't used if another job has been at that place since | beginning twice, or a job about "this page" on another page |
 | Every job of a plan goes the same way, also the first one: put aside it comes back, stopped or broken off it goes on where it was | the first job after each answer that got lost |
-| Nothing that is prepared holds up the plan or a "stop" | waiting for a slow page that isn't needed yet |
+| Nothing that is prepared holds up the plan or a "stop", and whoever goes elsewhere meanwhile is left alone until the plan is there | waiting for a slow page that isn't needed yet, or a page that comes to the front again and again |
 | What is said while a plan is made is heard before its first job begins | doing the very thing that was just ruled out |
 | What one screen can't show isn't held against the goal | "not done", as other tabs can't be seen |
 

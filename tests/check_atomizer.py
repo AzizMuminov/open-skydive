@@ -1387,6 +1387,20 @@ def ahead_and_the_rest():
         True, ("Open the programme on this page", "Mail: our trip"), "click Find", 1))
     has("and the language model was told it", b.planner.told[0], "window «Mail: our trip»")
 
+    for app in ("Safari", "Preview"):  # (from another app, the browser is another state than the one it was opened in)
+        page, since = World(app, towns=("Rome, Italy",)), []
+        page.tabs = ["Mail: our trip"]
+
+        def reads_on():  # the person goes back to a page of their own while the plan is made
+            if "Tables" in page.tabs and not since:
+                page.front = 0
+                since.append((time.time(), len(page.did)))
+            return bool(since) and time.time() - since[0][0] > .15 and seen.append((front(page), page.did[since[0][1]:])) is None
+        seen.clear()
+        b = goal(page, Model("back", "fill", "start", look_right=.9), TABLE, (reads_on, [CALL]), (at_once, done))
+        same(f"who goes elsewhere meanwhile is left alone until the plan is there ({app})", (go(b), seen[0], page.did.count("type tables.example"), page.did[-1]), (
+            True, ("Mail: our trip", []), 1, "click Find"))
+
     tabs, shot = atomizer.Tabs(), Shot(None, "", 1000, 1000, (0, 0, 1000, 1000))
     shot.app = "Safari"
 
